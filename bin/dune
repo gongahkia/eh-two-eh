@@ -8,4 +8,5 @@
   paengi_snapshot
   paengi_store
   paengi_workspace
+  paengi_workspace_store
   unix))
