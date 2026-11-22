@@ -163,6 +163,12 @@ def _blocker(
         if error.code is Code.RESOURCE_LIMIT:
             return PauseReason.STATE_UNVERIFIED
         raise
+    except OSError:
+        return PauseReason.STATE_UNVERIFIED
+    except StoreError as error:
+        if error.code in ("StorageIO", "StorageFull"):
+            return PauseReason.STATE_UNVERIFIED
+        raise
     return None
 
 

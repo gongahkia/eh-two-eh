@@ -1,3 +1,4 @@
+import errno
 import importlib
 import os
 import signal
@@ -201,6 +202,33 @@ def test_sql_keeps_original_owner_and_progress_append_only(tracked):
         assert db.execute("SELECT serial FROM restore_operation_event").fetchall() == [
             (0,)
         ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError(errno.EIO, "fixture read fault"),
+        StoreError("StorageIO", "fixture read fault"),
+    ],
+)
+def test_unverified_state_pauses_and_retries_after_read_recovers(
+    tracked, monkeypatch, failure
+):
+    store, path, _, _ = tracked
+    store.start_operation(SPACE, key=KEY)
+
+    def unavailable(_identity):
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._metadata._files, "read", unavailable)
+        paused = store.retry_operation(SPACE, key=KEY, expected_serial=0)
+    assert paused.progress.reason is PauseReason.STATE_UNVERIFIED
+    with RestoreOperationReader.open(path, REPO) as reader:
+        check = reader.inspect_recovery(SPACE, KEY)
+        assert check.operation == paused and check.blocker is None
+    retry = store.retry_operation(SPACE, key=KEY, expected_serial=1)
+    assert retry.progress.phase is OperationPhase.PENDING_PREPARATION
 
 
 def _command(path, mode):
