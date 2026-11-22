@@ -7,7 +7,7 @@ from . import codec
 from .attachment_control import AttachmentBinding, NativeKey, _array, _bytes, _decode
 from .attachment_reader import AttachmentEvidence
 from .errors import Code, ContentError, require
-from .identities import Identity
+from .identities import Identity, SnapshotId
 from .observation import DEFAULT_LIMITS, ObservationEvidence, ObservedDirectory, RawPath
 from .restore_operation_progress import MAX_SERIAL
 from .restore_operation_store import RestoreOperation
@@ -117,7 +117,9 @@ def _plan_prefix(inputs: StageInputs, observation: bytes) -> list[codec.Value]:
     ]
 
 
-def _observation_prefix(inputs: StageInputs) -> list[codec.Value]:
+def _observation_prefix(
+    inputs: StageInputs, snapshot: SnapshotId | None = None
+) -> list[codec.Value]:
     intent = inputs.operation.plan.intent
     return [
         2,
@@ -125,7 +127,7 @@ def _observation_prefix(inputs: StageInputs) -> list[codec.Value]:
         intent.repository.raw,
         intent.workspace.raw,
         inputs.binding.value(),
-        inputs.checkpoint.working.raw,
+        (inputs.checkpoint.working if snapshot is None else snapshot).raw,
     ]
 
 
@@ -183,7 +185,7 @@ def _observation(
             ]
         )
     return [
-        *_observation_prefix(inputs),
+        *_observation_prefix(inputs, live.snapshot),
         _timestamp(evidence.started_ns),
         _timestamp(evidence.finished_ns),
         evidence.elapsed_ns,

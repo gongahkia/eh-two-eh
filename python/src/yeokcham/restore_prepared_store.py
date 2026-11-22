@@ -29,6 +29,7 @@ from .restore_operation_store import (
     RestoreOperation,
     RestoreRecoveryInspection,
     _append,
+    _at_serial,
     _blocker,
     _inputs,
     _lookup_operation,
@@ -142,26 +143,33 @@ def _lookup_prepared(
         (operation.identity.raw,),
     ).fetchone()
     if row is None:
-        if operation.progress.phase is OperationPhase.PREPARED:
+        if (
+            operation.progress.phase
+            in (OperationPhase.PREPARED, OperationPhase.APPLYING)
+            or operation.progress.action is OperationAction.APPLY_PAUSE
+        ):
             raise StoreError(
                 "InvalidStore", "Prepared operation lacks its ownership row"
             )
         return None
+    serial = row[2]
     if (
         staged is None
-        or operation.progress.phase is not OperationPhase.PREPARED
-        or row[:3]
+        or row[:2]
         != (
             operation.plan.intent.workspace.raw,
             staged.identity.raw,
-            operation.progress.serial,
         )
-        or operation.progress.serial <= staged.serial
+        or type(serial) is not int
+        or not staged.serial < serial <= operation.progress.serial
     ):
         raise StoreError(
             "InvalidStore", "Prepared owner differs from its Plan and event"
         )
-    return PreparedRestore(operation, staged, row[3])
+    prepared = _at_serial(db, operation, serial)
+    if prepared.progress.action is not OperationAction.PREPARE:
+        raise StoreError("InvalidStore", "Prepared owner lacks the Prepared event")
+    return PreparedRestore(prepared, staged, row[3])
 
 
 def _require_pending(

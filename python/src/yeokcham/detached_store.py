@@ -54,6 +54,8 @@ Write = Literal[
     "restore-retention",
     "restore-stage",
     "restore-prepared",
+    "restore-applying",
+    "restore-action",
 ]
 
 

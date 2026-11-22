@@ -18,6 +18,7 @@ class OperationPhase(StrEnum):
     PENDING_PREPARATION = "pending-preparation"
     PAUSED = "paused"
     PREPARED = "prepared"
+    APPLYING = "applying"
 
 
 class OperationAction(StrEnum):
@@ -25,6 +26,10 @@ class OperationAction(StrEnum):
     PAUSE = "pause"
     RETRY = "retry"
     PREPARE = "prepare"
+    APPLY = "apply"
+    APPLY_ACK = "apply-ack"
+    APPLY_PAUSE = "apply-pause"
+    APPLY_RESUME = "apply-resume"
 
 
 class PauseReason(StrEnum):
@@ -35,6 +40,8 @@ class PauseReason(StrEnum):
     STATE_INVALID = "state-invalid"
     STATE_UNVERIFIED = "state-unverified"
     STAGE_UNVERIFIED = "stage-unverified"
+    PAIR_UNVERIFIED = "pair-unverified"
+    DURABILITY_UNVERIFIED = "durability-unverified"
 
 
 @dataclass(frozen=True)
@@ -69,6 +76,24 @@ class OperationProgress:
             and self.reason is not PauseReason.STAGE_UNVERIFIED,
             Code.INVALID_CONTENT,
             "inconsistent Prepared event",
+        )
+        require(
+            (self.phase is OperationPhase.APPLYING)
+            == (
+                self.action
+                in (
+                    OperationAction.APPLY,
+                    OperationAction.APPLY_ACK,
+                    OperationAction.APPLY_RESUME,
+                )
+            )
+            and (self.action is OperationAction.APPLY_PAUSE)
+            == (
+                self.reason
+                in (PauseReason.PAIR_UNVERIFIED, PauseReason.DURABILITY_UNVERIFIED)
+            ),
+            Code.INVALID_CONTENT,
+            "inconsistent Applying event",
         )
 
     def projection(self) -> tuple[int, str, str, str | None]:

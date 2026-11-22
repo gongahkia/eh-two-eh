@@ -41,6 +41,10 @@ def save_directory(store, path, key):
 
 @pytest.fixture
 def operation(tmp_path):
+    yield from make_operation(tmp_path, RestorePreparedStore)
+
+
+def make_operation(tmp_path, writer):
     path, live, staging, desired = (
         tmp_path / name for name in ("store", "work", "provision", "target")
     )
@@ -52,7 +56,7 @@ def operation(tmp_path):
     (desired / "new" / "link").symlink_to("../f")
     (desired / "empty").mkdir()
     (desired / "convert").write_bytes(b"directory becomes file")
-    with RestorePreparedStore.initialize(path, REPO) as store:
+    with writer.initialize(path, REPO) as store:
         store.register_workspace(SPACE)
         attachment = store.attach(
             SPACE,
