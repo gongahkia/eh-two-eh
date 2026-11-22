@@ -39,6 +39,7 @@ from .restore_operation_store import (
 from .restore_prepared_store import _expected_serial
 from .restore_recovery_native import verify_recovery_retention
 from .restore_recovery_store import (
+    _latest_generation,
     _prior_evidence,
     _read_evidence,
     _verify_recovery_pins,
@@ -75,11 +76,12 @@ class _SafetyActionWriterMetadata(_SafetyReadyWriterMetadata):
 
 
 def _attempt(
-    db: sqlite3.Connection, context: _Application
+    db: sqlite3.Connection, context: _Application, generation: int
 ) -> tuple[int, int, bytes, bytes] | None:
     row: tuple[int, int, bytes, bytes] | None = db.execute(
-        "SELECT generation,ready_serial,intent,action FROM restore_safety_attempt WHERE operation=?",
-        (context.operation.identity.raw,),
+        """SELECT generation,ready_serial,intent,action FROM restore_safety_attempt
+           WHERE operation=? AND generation=?""",
+        (context.operation.identity.raw, generation),
     ).fetchone()
     return row
 
@@ -147,18 +149,18 @@ class _Move:
 def _move(
     db: sqlite3.Connection, context: _Application, *, ordered: bool
 ) -> _Move | None:
-    attempt = _attempt(db, context)
+    generation = _latest_generation(db, context)
+    attempt = _attempt(db, context, generation)
     ready = _ready_for_move(db, context, attempt)
     total = len(ready.plan.intent.actions)
     current = context.operation
     operation = current.identity.raw
-    generation = ready.plan.intent.generation
     ordinal = 0
     previous = None
     if ordered and attempt is not None:
         count = db.execute(
-            "SELECT action_count FROM restore_safety_attempt WHERE operation=?",
-            (operation,),
+            "SELECT action_count FROM restore_safety_attempt WHERE operation=? AND generation=?",
+            (operation, generation),
         ).fetchone()
         ordinal, last, serial = db.execute(
             "SELECT count(*),max(ordinal),max(serial) FROM restore_safety_pair WHERE operation=? AND generation=?",
@@ -261,10 +263,9 @@ def _pair(
     ).fetchone()
     if row is None:
         return None
-    attempt = _attempt(db, context)
+    attempt = _attempt(db, context, generation)
     if (
         attempt is None
-        or attempt[0] != generation
         or _at_serial(db, context.operation, row[1]).progress.action is not _ACK
     ):
         raise StoreError(
@@ -328,7 +329,7 @@ class RestoreSafetyActionStore(RestoreSafetyReadyStore):
     def _check_recovery_pause(
         self, db: sqlite3.Connection, context: _Application
     ) -> None:
-        if _attempt(db, context) is not None:
+        if _attempt(db, context, _latest_generation(db, context)) is not None:
             raise StoreError(
                 "RecoveryRequired",
                 "keep the Safety generation that owns its displaced files",
@@ -391,8 +392,11 @@ class RestoreSafetyActionStore(RestoreSafetyReadyStore):
                 if (
                     first_only
                     and db.execute(
-                        "SELECT 1 FROM restore_safety_pair WHERE operation=? AND serial<=? LIMIT 1",
-                        (current.identity.raw, expected_serial),
+                        """SELECT 1 FROM restore_safety_pair p JOIN restore_recovery_generation g
+                           USING(operation,generation) WHERE p.operation=? AND p.serial<=?
+                           AND g.generation=(SELECT max(generation) FROM restore_recovery_generation
+                                             WHERE operation=p.operation AND serial<=?) LIMIT 1""",
+                        (current.identity.raw, expected_serial, expected_serial),
                     ).fetchone()
                 ):
                     raise StoreError(

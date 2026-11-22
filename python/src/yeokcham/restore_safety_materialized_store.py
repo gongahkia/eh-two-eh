@@ -193,7 +193,7 @@ def _coverage(
             "InvalidStore" if materialized or len(rows) > len(actions) else "Stale",
             "Safety Materialized requires every action to be acknowledged",
         )
-    attempt = _attempt(db, context)
+    attempt = _attempt(db, context, generation)
     if actions:
         if attempt != _authority(ready):
             raise StoreError(
