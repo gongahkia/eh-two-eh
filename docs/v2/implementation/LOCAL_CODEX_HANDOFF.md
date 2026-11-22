@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.24 records **Done** for **Restore safety State** in fresh `attached-restore-safety-done-v1` stores. The writer verifies and syncs the numbered and earlier retained stages. One transaction records their final evidence, transfers all pins to completed ownership, and releases the Space. The original key and input serial replay the exact receipt after a later Save or restore. [Safety Done report](M2_3B24_RESTORE_SAFETY_DONE_REPORT.md) · [Safety Done API](../../../python/src/yeokcham/restore_safety_done_store.py)
+
 M2.3B.23 records **Switched** for **Restore safety State** in fresh `attached-restore-safety-switched-v1` stores. One transaction publishes any reserved safety and recovery Saves as children of the pre-restore Save, selects the exact safety occurrence, advances the version and records the original-key receipt. A retry at the original input serial replays the result. The Space stays owned for Done. [Safety Switched report](M2_3B23_RESTORE_SAFETY_SWITCHED_REPORT.md) · [Safety Switched API](../../../python/src/yeokcham/restore_safety_switched_store.py)
 
 M2.3B.22 records **Materialized** for **Restore safety State** in fresh `attached-restore-safety-materialized-v1` stores. It verifies every acknowledged pair, the complete live safety State and the originals in both the numbered slots and the earlier stage. One transaction records the proof and its pair references under the original key and serial. Verification failures pause under the same owner. [Safety Materialized report](M2_3B22_RESTORE_SAFETY_MATERIALIZED_REPORT.md) · [Safety Materialized API](../../../python/src/yeokcham/restore_safety_materialized_store.py)
@@ -52,12 +54,12 @@ M2.3B.4 passed writable admission, absent-only publication and original-token re
 
 The qualified host is Linux x86-64 `7.2.15-1-omarchy`, glibc 2.44, local noatime Btrfs `/home`, CPython 3.14.8 and the exact SQLite 3.54.0 build. Use an admitted test interpreter. Keep Btrfs fixtures and logs outside the checkout. Run pytest with `PYTHONPATH=python/src`, `PYTHONDONTWRITEBYTECODE=1`, a disposable `HYPOTHESIS_STORAGE_DIRECTORY`, `-p no:cacheprovider` and an external `--basetemp`. Run Ruff lint/format, strict mypy and `make docs-check`.
 
-Regression checks passed all 934 Python tests and 553 Hypothesis examples. The installed wheel replayed a lost Safety Switched reply with both Saves and the exact selected cursor. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
+Regression checks passed all 949 Python tests and 553 Hypothesis examples. The installed wheel replayed a lost Safety Done reply, preserved both retained stages, and admitted a later Save parented to the selected safety Save. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
 
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Read the Safety Switched report and the operation contract’s Recovery rules before implementing Done for this mode. Verify the retained originals in the numbered and earlier stages, record final retention, and release the Space in one transaction under the original key and serial.
+2. Use the Safety Done report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
