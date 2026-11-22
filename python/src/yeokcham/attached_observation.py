@@ -1,0 +1,60 @@
+"""Bounded read-only observation of an already admitted attachment."""
+
+import os
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
+
+from . import _attachment_linux as native
+from . import _observation_linux as linux
+from . import observation as obs
+from .attachment_control import AttachmentClaim, AttachmentSeal
+from .object_files import StoreError
+
+
+def observe_attached(
+    claim: AttachmentClaim,
+    seal: AttachmentSeal,
+    *,
+    limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
+    protected: frozenset[obs.NativeIdentity] = frozenset(),
+) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
+    """Observe an exact admitted binding while excluding its authenticated marker."""
+    root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+    first_marker: tuple[obs.NativeStamp, obs.NativeStamp] | None = None
+
+    @contextmanager
+    def bind() -> Iterator[tuple[int, ...]]:
+        nonlocal first_marker
+        with obs._operation((), binding=True):
+            obs._components(root)
+            try:
+                boot = native.boot_id()
+                if boot != seal.root.boot:
+                    raise obs._Refusal("Scope", (), "attachment boot changed")
+                with (
+                    native._anchor_chain(claim.parent, boot, protected) as parents,
+                    native._anchor(claim.staging, boot, protected) as staging,
+                    obs._fd(
+                        linux.open_at(parents[-1], claim.leaf, linux.DIRECTORY)
+                    ) as fd,
+                    native._marker_evidence(fd, boot, seal) as (marker, metadata),
+                ):
+                    if native._present(staging, claim.token.hex().encode("ascii")):
+                        raise obs._Refusal(
+                            "Scope", (), "attachment staging slot is occupied"
+                        )
+                    stamps = (
+                        obs._stamp(os.fstat(marker)),
+                        obs._stamp(os.fstat(metadata)),
+                    )
+                    if first_marker is None:
+                        first_marker = stamps
+                    elif stamps != first_marker:
+                        raise obs._Refusal("Unstable", (), "attachment marker changed")
+                    yield (*parents, fd)
+            except (native._Mismatch, StoreError, ValueError) as error:
+                raise obs._Refusal(
+                    "Scope", (), "cannot verify attached root and marker"
+                ) from error
+
+    return obs._observe_bound(root, bind, limits, protected, root_metadata=native._META)

@@ -8,7 +8,7 @@ import stat
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -20,6 +20,7 @@ from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
 RawPath = tuple[bytes, ...]
 NativeIdentity = tuple[int, int]
 Resolver = Callable[[StoredObjectId], bytes | None]
+_Bind = Callable[[], AbstractContextManager[tuple[int, ...]]]
 ObservationCode = Literal[
     "InvalidRoot",
     "Scope",
@@ -277,11 +278,10 @@ def _binding(
 
 def _recheck_binding(
     original: tuple[int, ...],
-    parts: RawPath,
-    protected: frozenset[NativeIdentity],
+    bind: _Bind,
 ) -> None:
     try:
-        with _binding(parts, protected) as fresh:
+        with bind() as fresh:
             for a, b in zip(original, fresh, strict=True):
                 if _stamp(os.fstat(a)).identity != _stamp(os.fstat(b)).identity:
                     raise _Refusal(
@@ -386,11 +386,13 @@ class _Scan:
         detached: _Detached,
         device: int,
         protected: frozenset[NativeIdentity],
+        root_metadata: bytes | None = None,
     ):
         self.detached = detached
         self.limits = detached.limits
         self.device = device
         self.protected = protected
+        self.root_metadata = root_metadata
         self.evidence: dict[RawPath, ObservedEntry] = {}
         self.memberships: dict[RawPath, tuple[bytes, ...]] = {}
         self.directories: set[NativeIdentity] = set()
@@ -439,6 +441,12 @@ class _Scan:
                 ):
                     raise _Refusal(Code.RESOURCE_LIMIT, path, "source path budget")
                 names.add(name)
+        if not path and self.root_metadata is not None:
+            if self.root_metadata not in names:
+                raise _Refusal(
+                    "Unstable", (), "verified attachment metadata disappeared"
+                )
+            names.remove(self.root_metadata)
         _reserved(names, path)
         return tuple(sorted(names))
 
@@ -568,26 +576,43 @@ class _Scan:
         return content.File(name, mode, cid)
 
 
-@contextmanager
 def observe_directory(
     root: bytes,
     *,
     limits: ObservationLimits = DEFAULT_LIMITS,
     _protected: frozenset[NativeIdentity] = frozenset(),
-) -> Iterator[ObservedDirectory | ObservationRefused]:
+) -> AbstractContextManager[ObservedDirectory | ObservationRefused]:
     """Yield verified detached objects for the context's lifetime."""
+    return _observe_bound(
+        root, lambda: _binding(_components(root), _protected), limits, _protected
+    )
+
+
+@contextmanager
+def _observe_bound(
+    root: bytes,
+    bind: _Bind,
+    limits: ObservationLimits,
+    protected: frozenset[NativeIdentity],
+    *,
+    root_metadata: bytes | None = None,
+) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
         try:
             _runtime()
-            parts = _components(root)
-            with _binding(parts, _protected) as chain:
+            with bind() as chain:
                 while True:
                     attempts += 1
                     with ExitStack() as attempt:
                         detached = attempt.enter_context(_spool(chain[0], limits))
                         started_ns, counter = time.time_ns(), time.monotonic_ns()
-                        scan = _Scan(detached, os.fstat(chain[-1]).st_dev, _protected)
+                        scan = _Scan(
+                            detached,
+                            os.fstat(chain[-1]).st_dev,
+                            protected,
+                            root_metadata,
+                        )
                         try:
                             with _operation(()):
                                 snapshot = scan.snapshot(chain[-1])
@@ -595,7 +620,7 @@ def observe_directory(
                                     snapshot, max_file_bytes=0
                                 )
                                 scan.recheck(chain[-1])
-                                _recheck_binding(chain, parts, _protected)
+                                _recheck_binding(chain, bind)
                                 _same(
                                     _stamp(os.fstat(chain[-1])),
                                     scan.evidence[()].stamp,
@@ -604,7 +629,7 @@ def observe_directory(
                         except _Refusal as error:
                             if error.code != "Unstable" or attempts >= _ATTEMPTS:
                                 raise
-                            _recheck_binding(chain, parts, _protected)
+                            _recheck_binding(chain, bind)
                             continue
 
                         evidence = ObservationEvidence(

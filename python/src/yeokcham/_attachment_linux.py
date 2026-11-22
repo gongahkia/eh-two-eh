@@ -102,11 +102,11 @@ def _key(fd: int, boot: bytes) -> NativeKey:
 
 
 @contextmanager
-def _anchor(
+def _anchor_chain(
     binding: AttachmentBinding,
     boot: bytes,
     protected: frozenset[obs.NativeIdentity],
-) -> Iterator[int]:
+) -> Iterator[tuple[int, ...]]:
     with obs._binding(binding.components, protected) as chain:
         for fd, expected in zip(chain[1:], binding.keys, strict=True):
             actual = _key(fd, boot)
@@ -115,6 +115,16 @@ def _anchor(
             if actual != expected:
                 raise _Mismatch(Placement.CHANGED_LOCATION)
         private_stat(chain[-1], directory=True)
+        yield chain
+
+
+@contextmanager
+def _anchor(
+    binding: AttachmentBinding,
+    boot: bytes,
+    protected: frozenset[obs.NativeIdentity],
+) -> Iterator[int]:
+    with _anchor_chain(binding, boot, protected) as chain:
         yield chain[-1]
 
 
