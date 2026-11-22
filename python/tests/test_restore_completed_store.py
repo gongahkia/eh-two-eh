@@ -1,12 +1,24 @@
 """Qualification of final retention, original-key replay and Space release."""
 
+import errno
+import importlib
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
 import test_restore_committed_store as committed
 import test_restore_materialized_store as materialized
 import test_restore_prepared_store as prepared
-from yeokcham.attachment_control import AttachmentClaimId, AttachmentSealId
+from yeokcham import codec, restore_materialized_native
+from yeokcham.attachment_control import (
+    AttachmentClaimId,
+    AttachmentSealId,
+    AttachmentToken,
+)
 from yeokcham.attachment_writer import AttachmentReceipt
 from yeokcham.object_files import StoreError
 from yeokcham.restore_apply_control import RestoreConfirmation
@@ -222,3 +234,229 @@ def test_unverified_original_keeps_the_space_owned_until_original_key_retry(oper
     assert complete(store) == paused
     assert complete(store, 11) == done
     assert (work.parent / "foreign-link").lstat().st_ino == foreign_inode
+
+
+def test_zero_action_restore_checks_the_empty_generation_and_releases_without_safety_save(
+    tmp_path,
+):
+    path, live, stage = (tmp_path / name for name in ("store", "live", "provision"))
+    live.mkdir(mode=0o700)
+    stage.mkdir(mode=0o700)
+    with RestoreCompletedStore.initialize(path, REPO) as store:
+        store.register_workspace(SPACE)
+        attachment = store.attach(
+            SPACE,
+            parent=live,
+            staging=stage,
+            leaf=b"report",
+            key=b"attach",
+            token=AttachmentToken(b"t" * 16),
+        )
+        target = prepared.plans.save(store, b"exact", b"selected")
+        (live / "report" / "f").write_bytes(b"exact")
+        store.record_plan(
+            expected=store.workspace(SPACE),
+            attachment=attachment,
+            target=target.capture,
+            target_state=target.snapshot,
+            key=KEY,
+        )
+        original = store.start_operation(SPACE, key=KEY)
+        store.retain_state(SPACE, key=KEY, capture_key=CHECKPOINT, expected_serial=0)
+        staged = prepared.stage(store)
+        assert staged.actions == ()
+        assert prepared.prepare(store, staged).reserved_sequence is None
+        store.begin_applying(
+            SPACE,
+            key=KEY,
+            expected_serial=1,
+            confirmation=RestoreConfirmation(
+                original.identity, staged.identity, staged.nonce
+            ),
+        )
+        materialized.materialize(store, 2)
+        switched = committed.commit(store, 3)
+        assert switched.receipt.safety is None
+        slots = prepared.generation(path, original)
+        foreign = slots / ".git"
+        foreign.write_bytes(b"foreign marker is still a retained-space conflict")
+        paused = complete(store, 4)
+        assert paused.receipt is None
+        assert paused.operation.progress.reason is PauseReason.RETENTION_UNVERIFIED
+        external = tmp_path / "foreign"
+        foreign.rename(external)
+        store.resume_completion(SPACE, key=KEY, expected_serial=5)
+        assert complete(store, 6).receipt.switched == switched.receipt
+        assert set(slots.iterdir()) == set()
+        assert (
+            external.read_bytes()
+            == b"foreign marker is still a retained-space conflict"
+        )
+    with RestoreCompletedReader.open(path, REPO) as reader:
+        assert len(reader.history(SPACE)) == 1
+
+
+@pytest.mark.parametrize("kind", ["after-sync-change", "sync-error"])
+def test_fresh_native_verification_requires_stable_receipts_and_successful_sync(
+    operation, monkeypatch, kind
+):
+    store, path, _, original, _, _, _ = operation
+    slot = prepared.generation(path, original) / "2"
+    if kind == "after-sync-change":
+
+        def change(event):
+            if event == "restore-retention-synced":
+                slot.write_bytes(b"external change after sync")
+
+        monkeypatch.setattr(store._metadata, "_event", change)
+        reason = PauseReason.RETENTION_UNVERIFIED
+    else:
+
+        def fail(_):
+            raise restore_materialized_native.ApplySyncError(
+                OSError(errno.EIO, "retained fsync failed")
+            )
+
+        monkeypatch.setattr(restore_materialized_native, "_fsync", fail)
+        reason = PauseReason.DURABILITY_UNVERIFIED
+    paused = complete(store)
+    assert paused.receipt is None
+    assert paused.operation.progress.reason is reason
+    assert _completed_pins(path, original) == []
+    assert slot.read_bytes() == (
+        b"external change after sync" if kind == "after-sync-change" else b"unsaved"
+    )
+    with pytest.raises(StoreError, match="Busy"):
+        prepared.plans.save(store, b"ordinary", b"blocked")
+
+
+def test_sql_pairs_done_release_with_exact_retention_and_terminal_event(operation):
+    store, path, _, original, staged, proof, switched = operation
+    op = original.identity.raw
+    generation = codec.encode(staged.stage.value())
+    retained = proof.proof.retained_state.raw
+    result = (op, 10, switched.operation.progress.serial, generation, retained)
+    insert = "INSERT INTO restore_completed VALUES(?,?,?,?,?)"
+    with closing(prepared.plans.connect(path)) as db:
+        assert db.execute("SELECT operation FROM restore_active_owner").fetchall() == [
+            (op,)
+        ]
+        for wrong in (
+            (op, 10, 8, generation, retained),
+            (op, 10, 9, b"other generation", retained),
+            (op, 10, 9, generation, b"x" * 32),
+            (op, 11, 9, generation, retained),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="Completed needs exact"):
+                db.execute(insert, wrong)
+        with pytest.raises(
+            sqlite3.IntegrityError, match="exact predecessor and authority"
+        ):
+            db.execute(
+                "INSERT INTO restore_operation_event VALUES(?,10,'complete','completed',NULL)",
+                (op,),
+            )
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(insert, result)
+        assert db.execute("SELECT operation FROM restore_active_owner").fetchall() == [
+            (op,)
+        ]
+        assert db.execute("SELECT * FROM restore_completed_pin").fetchall() == []
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            db.execute("COMMIT")
+        db.execute("ROLLBACK")
+        assert db.execute("SELECT * FROM restore_completed").fetchall() == []
+        expected_pins = db.execute(
+            "SELECT role,root FROM restore_operation_root WHERE operation=?", (op,)
+        ).fetchall()
+    assert complete(store).receipt is not None
+    with closing(prepared.plans.connect(path)) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("SELECT operation FROM restore_active_owner").fetchall() == []
+        assert db.execute("SELECT operation FROM restore_prepared").fetchall() == [
+            (op,)
+        ]
+        assert set(_completed_pins(path, original)) == set(expected_pins)
+        for sql in (
+            "DELETE FROM restore_completed",
+            "UPDATE restore_completed SET retained=zeroblob(32)",
+            "UPDATE space SET next_seq=next_seq+1",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(sql)
+
+
+@pytest.mark.parametrize(
+    "cut",
+    ("restore-complete-before-commit", "journal-sync", "restore-complete-committed"),
+)
+def test_interruption_recovers_retention_release_and_receipt_together(
+    operation, tmp_path, probe, cut
+):
+    store, path, work, original, _, _, switched = operation
+    state = store.workspace(SPACE)
+    slot = prepared.generation(path, original) / "2"
+    inode = slot.stat().st_ino
+    worker = """
+import os
+import signal
+import sys
+from pathlib import Path
+from yeokcham.identities import RepositoryId, WorkspaceId
+from yeokcham.restore_completed_store import RestoreCompletedStore
+with RestoreCompletedStore.open(Path(sys.argv[1]), RepositoryId(b'r'*32)) as store:
+    def die(event):
+        if event == sys.argv[2]:
+            os.kill(os.getpid(), signal.SIGKILL)
+    store._metadata._event = die
+    store.complete_restore(WorkspaceId(b'w'*16), key=b'original restore', expected_serial=9)
+"""
+    env = os.environ.copy()
+    if cut == "journal-sync":
+        shim = tmp_path / "complete.so"
+        importlib.import_module("persistent_attachment_boundaries").compile_faults(shim)
+        env.update(
+            LD_PRELOAD=str(shim),
+            M1B1_FAULT_FILE=str(path / "metadata.sqlite3-journal"),
+            M1B1_FAULT_MODE="kill-sync",
+        )
+    killed = subprocess.run(
+        [sys.executable, "-B", "-c", worker, str(path), cut],
+        capture_output=True,
+        check=False,
+        env=env,
+        timeout=30,
+    )
+    assert killed.returncode == -signal.SIGKILL, killed.stderr
+    if cut == "journal-sync":
+        assert b"SIGKILL at SQLite sync" in killed.stderr
+        with pytest.raises(StoreError, match="RecoveryRequired"):
+            RestoreCompletedReader.open(path, REPO)
+    (work / "after-death").write_bytes(b"later working data")
+    published = cut == "restore-complete-committed"
+    with RestoreCompletedStore.open(path, REPO) as reopened:
+        with closing(prepared.plans.connect(path)) as db:
+            assert db.execute("SELECT count(*) FROM restore_completed").fetchone() == (
+                int(published),
+            )
+            assert db.execute(
+                "SELECT count(*) FROM restore_active_owner"
+            ).fetchone() == (int(not published),)
+            assert db.execute(
+                "SELECT count(*) FROM restore_operation_event WHERE action='complete'"
+            ).fetchone() == (int(published),)
+        assert bool(_completed_pins(path, original)) is published
+        assert reopened.workspace(SPACE) == state
+        if not published:
+            with pytest.raises(StoreError, match="Busy"):
+                prepared.plans.save(reopened, b"ordinary", b"after recovery")
+        done = complete(reopened)
+        assert done.receipt.switched == switched.receipt
+        prepared.plans.save(reopened, b"ordinary", b"after recovery")
+        assert complete(reopened) == done
+    with RestoreCompletedReader.open(path, REPO) as reader:
+        assert reader.inspect_completed(SPACE, KEY) == done
+        assert reader.inspect_committed(SPACE, KEY) == switched
+    assert slot.stat().st_ino == inode
+    assert slot.read_bytes() == b"unsaved"
+    assert (work / "after-death").read_bytes() == b"later working data"
