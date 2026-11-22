@@ -140,10 +140,10 @@ CREATE TRIGGER close_no_delete BEFORE DELETE ON draft_close BEGIN SELECT RAISE(A
 """
 
 
-def install(connection: sqlite3.Connection) -> None:
+def install(connection: sqlite3.Connection, *, ddl: str = DDL) -> None:
     # executescript would implicitly commit an open initialization transaction
     statement = ""
-    for line in DDL.splitlines(keepends=True):
+    for line in ddl.splitlines(keepends=True):
         statement += line
         if sqlite3.complete_statement(statement):
             connection.execute(statement)

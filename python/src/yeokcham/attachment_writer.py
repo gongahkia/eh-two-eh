@@ -1,0 +1,556 @@
+"""Absent-only Space attachment with original-token recovery."""
+
+import hashlib
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from . import _attachment_linux as native
+from . import _observation_linux as linux
+from . import attachment_schema, codec, content
+from . import observation as obs
+from .attachment_control import (
+    CLAIM_DOMAIN,
+    INITIAL_STATE,
+    SEAL_DOMAIN,
+    AttachmentBinding,
+    AttachmentClaim,
+    AttachmentClaimId,
+    AttachmentSeal,
+    AttachmentSealId,
+    AttachmentToken,
+    _component,
+)
+from .attachment_reader import (
+    MAX_METADATA_BYTES,
+    AttachmentEvidence,
+    RecordedPhase,
+    _AttachmentMetadata,
+)
+from .detached_store import DB, DetachedStore, SpaceState, _configured
+from .errors import Code, ContentError
+from .identities import RepositoryId, TreeId, WorkspaceId
+from .object_files import StoreError, private_stat
+from .private_store import _key, _rollback_after_error
+
+_RENAME_NOREPLACE = 1
+
+
+@dataclass(frozen=True)
+class AttachmentReceipt:
+    """Verified result of this invocation's native and SQLite sync sequence."""
+
+    claim: AttachmentClaimId
+    seal: AttachmentSealId
+
+
+class _WritableMetadata(_AttachmentMetadata):
+    _allow_initialize = True
+    _install_schema = staticmethod(attachment_schema.install)
+
+    def __init__(
+        self, path: Path, repository: RepositoryId, timeout: float, read_only: bool
+    ) -> None:
+        if read_only:
+            raise ValueError("use AttachmentReader for read-only admission")
+        DetachedStore.__init__(self, path, repository, timeout, read_only=False)
+
+    def _check_sidecars(self, *, read_only: bool) -> None:
+        super()._check_sidecars(read_only=read_only)
+        if not read_only:
+            try:
+                journal = os.stat(
+                    DB + "-journal", dir_fd=self._files.root, follow_symlinks=False
+                )
+            except FileNotFoundError:
+                return
+            if (
+                journal.st_mode & 0o7777 != 0o600
+                or journal.st_dev != self._files.binding.st_dev
+            ):
+                raise StoreError("RecoveryRequired", "unqualified rollback journal")
+
+    def _check_member(self) -> None:
+        self._files.check_binding()
+        member = os.stat(DB, dir_fd=self._files.root, follow_symlinks=False)
+        if (member.st_dev, member.st_ino) != self._binding:
+            raise StoreError("InvalidStore", "attachment database binding changed")
+
+    @contextmanager
+    def _connected(self, *, read_only: bool) -> Iterator[sqlite3.Connection]:
+        if read_only:
+            with super()._connected(read_only=True) as db:
+                yield db
+            return
+        # Admit the frozen schema and repository from the pinned main image
+        # before SQLite can recover a rollback journal at the pathname.
+        with self._inspect_image(allow_rollback_journal=True):
+            pass
+        self._check_member()
+        with closing(
+            sqlite3.connect(
+                (self.path / DB).as_uri() + "?mode=rw&vfs=unix",
+                uri=True,
+                autocommit=True,
+                timeout=self.timeout,
+            )
+        ) as db:
+            self._check_member()
+            self._check_sidecars(read_only=False)
+            db.execute("PRAGMA trusted_schema=OFF")
+            _configured(db)
+            if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+                raise StoreError("InvalidStore", "unqualified attachment journal mode")
+            self._check_profile(db)
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            limit = MAX_METADATA_BYTES // page_size
+            if db.execute(f"PRAGMA max_page_count={limit}").fetchone() != (limit,):
+                raise ContentError(Code.RESOURCE_LIMIT, "attachment metadata page cap")
+            yield db
+
+    def _seal_database(self) -> None:
+        # No live SQLite connection here. Closing another fd for the same
+        # inode during a transaction can release its POSIX record locks.
+        with obs._fd(
+            os.open(DB, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self._files.root)
+        ) as fd:
+            private_stat(fd, directory=False)
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != self._binding or info.st_nlink != 1:
+                raise StoreError("InvalidStore", "attachment database binding changed")
+            try:
+                os.fsync(fd)
+                os.fsync(self._files.root)
+            except OSError as error:
+                raise StoreError(
+                    "UncertainCommit", "attachment database sync failed"
+                ) from error
+
+    def activate(self, evidence: AttachmentEvidence) -> AttachmentReceipt:
+        seal = evidence.seal
+        assert seal is not None
+        claim = evidence.claim
+        with self._files.locked("metadata-access", exclusive=True, read_only=True):
+            with self._connected(read_only=False) as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    if self._claim_evidence(db, claim.workspace) != evidence:
+                        raise StoreError(
+                            "RecoveryRequired", "original attachment evidence changed"
+                        )
+                    if evidence.phase is RecordedPhase.SEALED:
+                        db.execute(
+                            "INSERT INTO attachment_active VALUES(?,?)",
+                            (claim.identity.raw, seal.identity.raw),
+                        )
+                except BaseException as error:
+                    _rollback_after_error(db, error)
+                    raise
+                try:
+                    db.execute("COMMIT")
+                except (OSError, sqlite3.Error) as error:
+                    uncertain = StoreError(
+                        "UncertainCommit", "retry the original attachment token"
+                    )
+                    _rollback_after_error(db, uncertain)
+                    raise uncertain from error
+            self._seal_database()
+            with self._inspect_image() as db:
+                if self._claim_evidence(db, claim.workspace) != AttachmentEvidence(
+                    claim, seal, RecordedPhase.ACTIVATION
+                ):
+                    raise StoreError(
+                        "RecoveryRequired",
+                        "attachment activation could not be confirmed",
+                    )
+        return AttachmentReceipt(claim.identity, seal.identity)
+
+    def claim(
+        self,
+        space: WorkspaceId,
+        key: bytes,
+        token: AttachmentToken,
+        parent: AttachmentBinding,
+        staging: AttachmentBinding,
+        leaf: bytes,
+    ) -> AttachmentEvidence:
+        left, right = parent.value(), staging.value()
+        wire = codec.encode(
+            [
+                12,
+                1,
+                self.repository.raw,
+                space.raw,
+                token.raw,
+                key,
+                left,
+                leaf,
+                right,
+                INITIAL_STATE.raw,
+            ]
+        )
+        identity = hashlib.sha256(CLAIM_DOMAIN + wire).digest()
+        with self._transaction("attachment-claim") as db:
+            self._state(db, space)
+            try:
+                db.execute(
+                    "INSERT INTO attachment_claim VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        identity,
+                        space.raw,
+                        key,
+                        token.raw,
+                        codec.encode(left),
+                        codec.encode(right),
+                        leaf,
+                        INITIAL_STATE.raw,
+                        wire,
+                    ),
+                )
+            except sqlite3.IntegrityError as error:
+                if error.sqlite_errorcode in (
+                    sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+                    sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
+                ):
+                    raise StoreError(
+                        "RecoveryRequired", "attachment slot or token already claimed"
+                    ) from error
+                raise
+            evidence = self._claim_evidence(db, space)
+            assert evidence is not None
+        return evidence
+
+    def record_seal(
+        self,
+        evidence: AttachmentEvidence,
+        seal: AttachmentSeal,
+    ) -> AttachmentEvidence:
+        claim = evidence.claim
+        with self._transaction("attachment-seal") as db:
+            if self._claim_evidence(db, claim.workspace) != evidence:
+                raise StoreError(
+                    "RecoveryRequired", "original attachment claim changed"
+                )
+            db.execute(
+                "INSERT INTO attachment_seal VALUES(?,?,?,?,?,?)",
+                (
+                    claim.identity.raw,
+                    seal.identity.raw,
+                    codec.encode(seal.root.value()),
+                    codec.encode(seal.metadata.value()),
+                    codec.encode(seal.marker_key.value()),
+                    seal.marker,
+                ),
+            )
+        return AttachmentEvidence(claim, seal, RecordedPhase.SEALED)
+
+
+@contextmanager
+def _native_errors() -> Iterator[None]:
+    try:
+        yield
+    except native._Mismatch as error:
+        raise StoreError("RecoveryRequired", error.placement.value) from error
+    except (obs._Refusal, OSError, ValueError) as error:
+        raise StoreError(
+            "RecoveryRequired", f"attachment native check failed: {error}"
+        ) from error
+
+
+@contextmanager
+def _parents(
+    claim: AttachmentClaim,
+    protected: frozenset[obs.NativeIdentity],
+) -> Iterator[tuple[int, int, bytes]]:
+    boot = native.boot_id()
+    if boot != claim.parent.keys[0].boot:
+        raise native._Mismatch(native.Placement.RECOVERY_REQUIRED)
+    with (
+        native._anchor(claim.parent, boot, protected) as parent,
+        native._anchor(claim.staging, boot, protected) as staging,
+    ):
+        if linux.casefold(parent) or linux.casefold(staging):
+            raise native._Mismatch(native.Placement.RECOVERY_REQUIRED)
+        yield parent, staging, boot
+
+
+@contextmanager
+def _exact_image(
+    parent: int,
+    name: bytes,
+    boot: bytes,
+    seal: AttachmentSeal,
+) -> Iterator[tuple[int, int, int]]:
+    with (
+        obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as root,
+        native._marker_evidence(root, boot, seal) as (marker, metadata),
+    ):
+        with os.scandir(root) as entries:
+            first = next(entries, None)
+            if (
+                first is None
+                or os.fsencode(first.name) != native._META
+                or next(entries, None)
+            ):
+                raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
+        yield marker, metadata, root
+
+
+def _require_absent(parent: int, leaf: bytes) -> None:
+    if native._present(parent, leaf):
+        raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
+
+
+def _stage_image(
+    claim: AttachmentClaim,
+    protected: frozenset[obs.NativeIdentity],
+) -> AttachmentSeal:
+    stage_name = claim.token.hex().encode("ascii")
+    with _parents(claim, protected) as (parent, staging, boot):
+        _require_absent(parent, claim.leaf)
+        # A surviving unsealed stage is retained for recovery.
+        os.mkdir(stage_name, 0o700, dir_fd=staging)
+        with obs._fd(linux.open_at(staging, stage_name, linux.DIRECTORY)) as root:
+            root_key = native._key(root, boot)
+            seal_wire = codec.encode([11, 2, claim.identity.raw, root_key.value()])
+            identity = hashlib.sha256(SEAL_DOMAIN + seal_wire).digest()
+            marker_bytes = codec.encode(
+                [
+                    10,
+                    2,
+                    claim.repository.raw,
+                    claim.workspace.raw,
+                    claim.token.raw,
+                    identity,
+                ]
+            )
+            os.mkdir(native._META, 0o700, dir_fd=root)
+            with obs._fd(
+                linux.open_at(root, native._META, linux.DIRECTORY)
+            ) as metadata:
+                flags = (
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+                )
+                with obs._fd(
+                    os.open(native._MARKER, flags, 0o400, dir_fd=metadata)
+                ) as marker:
+                    if os.write(marker, marker_bytes) != len(marker_bytes):
+                        raise OSError("short attachment marker write")
+                    seal = AttachmentSeal.from_projection(
+                        claim,
+                        identity,
+                        codec.encode(root_key.value()),
+                        codec.encode(native._key(metadata, boot).value()),
+                        codec.encode(native._key(marker, boot).value()),
+                        marker_bytes,
+                    )
+                    for fd in (marker, metadata, root, staging):
+                        os.fsync(fd)
+        with _exact_image(staging, stage_name, boot, seal):
+            pass
+    return seal
+
+
+def _publish_staged(
+    evidence: AttachmentEvidence,
+    protected: frozenset[obs.NativeIdentity],
+) -> None:
+    claim, seal = evidence.claim, evidence.seal
+    assert seal is not None
+    stage_name = claim.token.hex().encode("ascii")
+    with _parents(claim, protected) as (parent, staging, boot):
+        if not native._present(staging, stage_name):
+            return
+        if evidence.phase is not RecordedPhase.SEALED:
+            raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
+        _require_absent(parent, claim.leaf)
+        with _exact_image(staging, stage_name, boot, seal):
+            # RENAME_NOREPLACE arbitrates the destination slot across stores.
+            linux._checked(
+                linux._LIBC.renameat2(
+                    staging, stage_name, parent, claim.leaf, _RENAME_NOREPLACE
+                )
+            )
+
+
+def _verify_installed(
+    evidence: AttachmentEvidence,
+    protected: frozenset[obs.NativeIdentity],
+    *,
+    sync: bool,
+) -> None:
+    claim, seal = evidence.claim, evidence.seal
+    assert seal is not None
+    with _parents(claim, protected) as (parent, staging, boot):
+        _require_absent(staging, claim.token.hex().encode("ascii"))
+        with _exact_image(parent, claim.leaf, boot, seal) as native_files:
+            if sync:
+                for fd in (*native_files, staging, parent):
+                    os.fsync(fd)
+
+
+def _capture_parent(
+    parts: tuple[bytes, ...],
+    boot: bytes,
+    protected: frozenset[obs.NativeIdentity],
+) -> AttachmentBinding:
+    with obs._binding(parts, protected) as chain:
+        private_stat(chain[-1], directory=True)
+        if linux.casefold(chain[-1]):
+            raise native._Mismatch(native.Placement.RECOVERY_REQUIRED)
+        return AttachmentBinding(
+            parts, tuple(native._key(fd, boot) for fd in chain[1:])
+        )
+
+
+def _store_overlap(
+    store: Path,
+    parent: AttachmentBinding,
+    staging: AttachmentBinding,
+) -> None:
+    directory = store.parent
+    parts = (
+        () if directory == Path("/home") else obs._components(os.fsencode(directory))
+    )
+    with obs._binding(parts, frozenset()) as chain:
+        keys = {native._key(fd, parent.keys[0].boot) for fd in chain[1:]}
+    if parent.keys[-1] in keys or staging.keys[-1] in keys:
+        raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
+
+
+class AttachmentWriter:
+    """Provision and recover an absent-only attachment under its Space lock."""
+
+    def __init__(self, metadata: _WritableMetadata):
+        self._metadata = metadata
+
+    @classmethod
+    def initialize(
+        cls, path: Path, repository: RepositoryId, *, timeout: float = 1
+    ) -> Self:
+        return cls(_WritableMetadata.initialize(path, repository, timeout=timeout))
+
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(_WritableMetadata.open(path, repository, timeout=timeout))
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._metadata.close()
+
+    def register_workspace(self, space: WorkspaceId) -> SpaceState:
+        return self._metadata.register_workspace(space)
+
+    @staticmethod
+    def _validate_request(key: bytes, token: AttachmentToken) -> None:
+        _key(key)
+        if type(token) is not AttachmentToken:
+            raise TypeError("AttachmentToken required")
+
+    def attach(
+        self,
+        space: WorkspaceId,
+        *,
+        parent: Path,
+        staging: Path,
+        leaf: bytes,
+        key: bytes,
+        token: AttachmentToken,
+    ) -> AttachmentReceipt:
+        """Attach a new child directory, or replay its exact original request."""
+        self._validate_request(key, token)
+        _component(leaf, first=True)
+        metadata = self._metadata
+        with metadata._writer(space), _native_errors():
+            parent_parts = obs._components(os.fsencode(parent))
+            stage_parts = obs._components(os.fsencode(staging))
+            obs._components(os.fsencode(parent) + b"/" + leaf)
+            with metadata._connection(read_only=False) as db:
+                evidence = metadata._claim_evidence(db, space)
+            if evidence is None:
+                protected = metadata._protected_directories()
+                boot = native.boot_id()
+                target = _capture_parent(parent_parts, boot, protected)
+                stage = _capture_parent(stage_parts, boot, protected)
+                _store_overlap(metadata.path, target, stage)
+                if (
+                    target.keys[0] != stage.keys[0]
+                    or target.keys[-1] in stage.keys
+                    or stage.keys[-1] in target.keys
+                ):
+                    raise StoreError(
+                        "RecoveryRequired", "overlapping attachment parents"
+                    )
+                with (
+                    native._anchor(target, boot, protected) as destination,
+                    native._anchor(stage, boot, protected) as scratch,
+                ):
+                    _require_absent(destination, leaf)
+                    _require_absent(scratch, token.hex().encode("ascii"))
+                tree = content.encode_tree([])
+                tree_id = codec.object_id(tree)
+                snapshot = content.encode_snapshot(TreeId(tree_id.raw))
+                objects = {tree_id: tree, codec.object_id(snapshot): snapshot}
+                metadata._publish(INITIAL_STATE, objects.get)
+                evidence = metadata.claim(space, key, token, target, stage, leaf)
+            original = evidence.claim
+            if (
+                original.parent.components,
+                original.staging.components,
+                original.leaf,
+            ) != (parent_parts, stage_parts, leaf):
+                raise StoreError(
+                    "RequestMismatch", "original attachment placement required"
+                )
+            return self._resume(evidence, key, token)
+
+    def resume(
+        self, space: WorkspaceId, *, key: bytes, token: AttachmentToken
+    ) -> AttachmentReceipt:
+        self._validate_request(key, token)
+        metadata = self._metadata
+        with metadata._writer(space), _native_errors():
+            with metadata._connection(read_only=False) as db:
+                evidence = metadata._claim_evidence(db, space)
+            if evidence is None:
+                raise StoreError("RecoveryRequired", "no original attachment claim")
+            return self._resume(evidence, key, token)
+
+    def _resume(
+        self,
+        evidence: AttachmentEvidence,
+        key: bytes,
+        token: AttachmentToken,
+    ) -> AttachmentReceipt:
+        claim = evidence.claim
+        if (claim.request, claim.token) != (key, token):
+            raise StoreError(
+                "RequestMismatch", "original attachment key and token required"
+            )
+        metadata = self._metadata
+        protected = metadata._protected_directories()
+        _store_overlap(metadata.path, claim.parent, claim.staging)
+        metadata._verify(claim.initial_state)
+        if evidence.seal is None:
+            evidence = metadata.record_seal(evidence, _stage_image(claim, protected))
+        _publish_staged(evidence, protected)
+        _verify_installed(evidence, protected, sync=True)
+        _verify_installed(evidence, protected, sync=False)
+        result = metadata.activate(evidence)
+        _verify_installed(evidence, protected, sync=False)
+        return result

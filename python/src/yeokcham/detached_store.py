@@ -41,7 +41,15 @@ DB = "metadata.sqlite3"
 DRAFT_DOMAIN = b"yeokcham/restore-draft/v1\0"
 Phase = Literal["pending", "completed"]
 Closure = Literal["verified", "missing", "invalid", "unverified"]
-Write = Literal["workspace", "pending", "completion", "draft", "close-draft"]
+Write = Literal[
+    "workspace",
+    "pending",
+    "completion",
+    "draft",
+    "close-draft",
+    "attachment-claim",
+    "attachment-seal",
+]
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,9 @@ class DetachedStore:
     """Separate admission for the fresh detached-pending profile."""
 
     profile = detached_schema.PROFILE
+    _marker_prefix = MARKER
+    _allow_initialize = True
+    _install_schema = staticmethod(detached_schema.install)
 
     def __init__(
         self, path: Path, repository: RepositoryId, timeout: float, read_only: bool
@@ -145,6 +156,8 @@ class DetachedStore:
     def initialize(
         cls, path: Path, repository: RepositoryId, *, timeout: float = 1
     ) -> Self:
+        if not cls._allow_initialize:
+            raise StoreError("InvalidStore", "profile is inspection-only")
         _repository(repository)
         if type(timeout) not in (float, int) or not 0 <= timeout <= 5:
             raise ValueError("lock timeout requires 0..5 seconds")
@@ -190,7 +203,7 @@ class DetachedStore:
                     _configured(connection)
                     connection.execute("BEGIN IMMEDIATE")
                     try:
-                        detached_schema.install(connection)
+                        cls._install_schema(connection)
                         connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
                         connection.execute(
                             f"PRAGMA user_version={detached_schema.SCHEMA_VERSION}"
@@ -209,7 +222,7 @@ class DetachedStore:
                 os.fsync(parent)
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                 with _fd(os.open("FORMAT", flags, 0o400, dir_fd=root)) as marker:
-                    raw = MARKER + repository.hex().encode() + b"\n"
+                    raw = cls._marker_prefix + repository.hex().encode() + b"\n"
                     if os.write(marker, raw) != len(raw):
                         raise OSError("short FORMAT write")
                     os.fsync(marker)
@@ -258,10 +271,11 @@ class DetachedStore:
                 or info.st_nlink != 1
             ):
                 raise StoreError("InvalidStore", "invalid FORMAT marker file")
-            raw = os.read(marker, len(MARKER) + 66)
-            if not raw.startswith(MARKER):
+            prefix = self._marker_prefix
+            raw = os.read(marker, len(prefix) + 66)
+            if not raw.startswith(prefix):
                 raise StoreError("InvalidStore", "unknown detached format profile")
-            if raw != MARKER + self.repository.hex().encode() + b"\n":
+            if raw != prefix + self.repository.hex().encode() + b"\n":
                 raise StoreError("IdentityMismatch", "FORMAT repository mismatch")
             if sync:
                 os.fsync(marker)

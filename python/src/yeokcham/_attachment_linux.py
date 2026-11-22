@@ -1,0 +1,223 @@
+"""Read-only native placement evidence for the qualified attachment reader."""
+
+import ctypes
+import errno
+import os
+import stat
+import struct
+from collections.abc import Iterator
+from contextlib import contextmanager
+from enum import StrEnum
+from pathlib import Path
+from uuid import UUID
+
+from . import _observation_linux as linux
+from . import observation as obs
+from .attachment_control import (
+    AttachmentBinding,
+    AttachmentClaim,
+    AttachmentSeal,
+    NativeKey,
+)
+from .object_files import StoreError, private_stat
+
+_AT_EMPTY_PATH = 0x1000
+_STATX_INO = 0x0100
+_STATX_MNT_ID_UNIQUE = 0x4000
+_META = b".yeokcham-v2"
+_MARKER = b"attachment.cbor"
+
+
+class Placement(StrEnum):
+    NO_CLAIM = "NoClaim"
+    NO_SEAL = "NoSeal"
+    STAGING = "MatchingStage"
+    DESTINATION = "MatchingDestination"
+    CHANGED_LOCATION = "ChangedLocation"
+    FOREIGN_OR_SUBSTITUTED = "ForeignOrSubstituted"
+    RECOVERY_REQUIRED = "RecoveryRequired"
+
+
+class _Mismatch(Exception):
+    def __init__(self, placement: Placement):
+        self.placement = placement
+
+
+class _FileHandle(ctypes.Structure):
+    _fields_ = [
+        ("size", ctypes.c_uint),
+        ("kind", ctypes.c_int),
+        ("payload", ctypes.c_ubyte * 128),
+    ]
+
+
+def boot_id() -> bytes:
+    return UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()).bytes
+
+
+def _mount_bytes(mount: int) -> bytes:
+    return mount.to_bytes(8, "big")
+
+
+def _key(fd: int, boot: bytes) -> NativeKey:
+    # Linux x86-64 statx has a 256-byte, uint64-aligned result. Verify
+    # the mask and cross-check the inode and device on the same descriptor.
+    result = (ctypes.c_uint64 * 32)()
+    mask = _STATX_INO | _STATX_MNT_ID_UNIQUE
+    linux._checked(
+        linux._LIBC.statx(fd, b"", _AT_EMPTY_PATH, mask, ctypes.byref(result))
+    )
+    (found,) = struct.unpack_from("=I", result)
+    (inode,) = struct.unpack_from("=Q", result, 0x20)
+    major, minor, mount = struct.unpack_from("=IIQ", result, 0x88)
+    info = os.fstat(fd)
+    if found & mask != mask or (inode, major, minor) != (
+        info.st_ino,
+        os.major(info.st_dev),
+        os.minor(info.st_dev),
+    ):
+        raise _Mismatch(Placement.RECOVERY_REQUIRED)
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+    handle, mount_id = _FileHandle(size=128), ctypes.c_int()
+    linux._checked(
+        linux._LIBC.name_to_handle_at(
+            fd,
+            b"",
+            ctypes.byref(handle),
+            ctypes.byref(mount_id),
+            _AT_EMPTY_PATH,
+        )
+    )
+    if (handle.size, handle.kind) != (20, 77):
+        raise _Mismatch(Placement.RECOVERY_REQUIRED)
+    return NativeKey(
+        boot,
+        _mount_bytes(mount),
+        major,
+        minor,
+        2 if stat.S_ISDIR(info.st_mode) else 0,
+        bytes(handle.payload[:20]),
+    )
+
+
+@contextmanager
+def _anchor(
+    binding: AttachmentBinding,
+    boot: bytes,
+    protected: frozenset[obs.NativeIdentity],
+) -> Iterator[int]:
+    with obs._binding(binding.components, protected) as chain:
+        for fd, expected in zip(chain[1:], binding.keys, strict=True):
+            actual = _key(fd, boot)
+            if actual.scope != expected.scope:
+                raise _Mismatch(Placement.RECOVERY_REQUIRED)
+            if actual != expected:
+                raise _Mismatch(Placement.CHANGED_LOCATION)
+        private_stat(chain[-1], directory=True)
+        yield chain[-1]
+
+
+def _present(parent: int, name: bytes) -> bool:
+    try:
+        os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+@contextmanager
+def _marker_evidence(
+    fd: int,
+    boot: bytes,
+    expected: AttachmentSeal,
+) -> Iterator[tuple[int, int]]:
+    private_stat(fd, directory=True)
+    if _key(fd, boot) != expected.root:
+        raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+    with (
+        obs._fd(linux.open_at(fd, _META, linux.DIRECTORY)) as metadata,
+        obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker,
+    ):
+        private_stat(metadata, directory=True)
+        info = os.fstat(marker)
+        if (
+            info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o400
+            or info.st_nlink != 1
+            or info.st_size != len(expected.marker)
+            or _key(metadata, boot) != expected.metadata
+            or _key(marker, boot) != expected.marker_key
+            or os.read(marker, 193) != expected.marker
+        ):
+            raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+        with os.scandir(metadata) as entries:
+            first = next(entries, None)
+            if (
+                first is None
+                or os.fsencode(first.name) != _MARKER
+                or next(entries, None)
+            ):
+                raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+        if obs._stamp(os.fstat(marker)) != obs._stamp(info):
+            raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+        yield marker, metadata
+
+
+def _read_slot(parent: int, name: bytes, boot: bytes, seal: AttachmentSeal) -> None:
+    try:
+        with (
+            obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as root,
+            _marker_evidence(root, boot, seal),
+        ):
+            pass
+    except StoreError as error:
+        raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED) from error
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, linux.WRONG_TYPE):
+            raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED) from error
+        raise
+
+
+def inspect(
+    claim: AttachmentClaim,
+    seal: AttachmentSeal,
+    protected: frozenset[obs.NativeIdentity],
+) -> Placement:
+    """Compare current placement twice. Both matches are diagnostic only."""
+    try:
+        boot = boot_id()
+        if boot != seal.root.boot:
+            return Placement.RECOVERY_REQUIRED
+        stage_name = claim.token.hex().encode("ascii")
+        observed = None
+        for _ in range(2):
+            with (
+                _anchor(claim.parent, boot, protected) as parent,
+                _anchor(claim.staging, boot, protected) as staging,
+            ):
+                live = _present(parent, claim.leaf)
+                staged = _present(staging, stage_name)
+                if not live and not staged:
+                    return Placement.CHANGED_LOCATION
+                if live and staged:
+                    return Placement.FOREIGN_OR_SUBSTITUTED
+                if live:
+                    _read_slot(parent, claim.leaf, boot, seal)
+                    current = Placement.DESTINATION
+                else:
+                    _read_slot(staging, stage_name, boot, seal)
+                    current = Placement.STAGING
+                if observed is not None and observed is not current:
+                    return Placement.CHANGED_LOCATION
+                observed = current
+        assert observed is not None
+        return observed
+    except _Mismatch as error:
+        return error.placement
+    except obs._Refusal as error:
+        if error.code in ("InvalidRoot", "Unstable", "Scope"):
+            return Placement.CHANGED_LOCATION
+        return Placement.RECOVERY_REQUIRED
+    except (OSError, StoreError, ValueError):
+        return Placement.RECOVERY_REQUIRED
