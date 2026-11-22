@@ -242,14 +242,23 @@ class NativeApplication:
                     "RecoveryRequired", "expected empty restore name is occupied"
                 )
             return
+        self._check_entries(parent, name, sample.entries, sync=sync)
 
+    def _check_entries(
+        self,
+        parent: int,
+        name: bytes,
+        entries: dict[obs.RawPath, obs.ObservedEntry],
+        *,
+        sync: bool = False,
+    ) -> None:
         children: dict[obs.RawPath, list[obs.RawPath]] = {}
-        for path in sample.entries:
+        for path in entries:
             if path:
                 children.setdefault(path[:-1], []).append(path)
 
         def verify(at: int, leaf: bytes, path: obs.RawPath) -> None:
-            entry = sample.entries[path]
+            entry = entries[path]
             mode = entry.stamp.mode
             flags = (
                 linux.DIRECTORY
