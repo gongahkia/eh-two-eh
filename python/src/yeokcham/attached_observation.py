@@ -11,16 +11,12 @@ from .attachment_control import AttachmentClaim, AttachmentSeal, NativeKey
 from .object_files import StoreError
 
 
-def observe_attached(
+def _attachment_binding(
     claim: AttachmentClaim,
     seal: AttachmentSeal,
-    *,
-    limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
-    protected: frozenset[obs.NativeIdentity] = frozenset(),
-    include_native_keys: bool = False,
-) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
-    """Observe an exact admitted binding while excluding its authenticated marker."""
-    root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+    root: bytes,
+    protected: frozenset[obs.NativeIdentity],
+) -> obs._Bind:
     first_marker: tuple[obs.NativeStamp, obs.NativeStamp] | None = None
 
     @contextmanager
@@ -58,6 +54,20 @@ def observe_attached(
                     "Scope", (), "cannot verify attached root and marker"
                 ) from error
 
+    return bind
+
+
+def observe_attached(
+    claim: AttachmentClaim,
+    seal: AttachmentSeal,
+    *,
+    limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
+    protected: frozenset[obs.NativeIdentity] = frozenset(),
+    include_native_keys: bool = False,
+) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
+    """Observe an exact admitted binding while excluding its authenticated marker."""
+    root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+
     def key(fd: int) -> NativeKey:
         try:
             found = native._key(fd, seal.root.boot, allow_symlink=True)
@@ -71,7 +81,7 @@ def observe_attached(
 
     return obs._observe_bound(
         root,
-        bind,
+        _attachment_binding(claim, seal, root, protected),
         limits,
         protected,
         root_metadata=native._META,
