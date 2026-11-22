@@ -314,9 +314,11 @@ def _verify(
     )
 
 
-def _check_reserved(
-    state: SpaceState, inputs: StageInputs, prepared: PreparedRestore
-) -> None:
+def _prepared_next(
+    inputs: StageInputs,
+    prepared: PreparedRestore,
+    recovery_reservation: int | None = None,
+) -> int | None:
     intent = inputs.operation.plan.intent
     checkpoint = inputs.checkpoint
     reserve = (
@@ -333,6 +335,25 @@ def _check_reserved(
         if reserve is None
         else (None if reserve == MAX_SEQUENCE - 1 else reserve + 1)
     )
+    if recovery_reservation is None:
+        return next_sequence
+    if (
+        next_sequence is None
+        or not next_sequence <= recovery_reservation < MAX_SEQUENCE
+    ):
+        raise StoreError(
+            "InvalidStore", "Recovery reservation differs from the Prepared allocator"
+        )
+    return (
+        None if recovery_reservation == MAX_SEQUENCE - 1 else recovery_reservation + 1
+    )
+
+
+def _check_reserved(
+    state: SpaceState, inputs: StageInputs, prepared: PreparedRestore
+) -> None:
+    next_sequence = _prepared_next(inputs, prepared)
+    intent = inputs.operation.plan.intent
     if (state.version, state.cursor, state.next_sequence) != (
         intent.version,
         intent.source,

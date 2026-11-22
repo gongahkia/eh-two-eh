@@ -35,7 +35,7 @@ from .restore_operation_progress import (
     PauseReason,
 )
 from .restore_operation_store import RestoreOperation, _append, _at_serial
-from .restore_prepared_store import _check_reserved, _expected_serial
+from .restore_prepared_store import _expected_serial
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntent, RecoveryMode
 from .restore_recovery_native import stage_digest, survey_recovery
 from .restore_staged_plan import _MAX_CONTROL, _decode_control, _digest
@@ -202,7 +202,7 @@ def _require_pause(db: sqlite3.Connection, context: _Application, serial: int) -
         raise StoreError("Stale", "Recovery needs the exact pause before Materialized")
     if serial == MAX_SERIAL:
         raise StoreError("Exhausted", "restore operation event serial exhausted")
-    _check_reserved(context.state, context.inputs, context.prepared)
+    context.check_recovery_space()
 
 
 def _latest_generation(db: sqlite3.Connection, context: _Application) -> int:

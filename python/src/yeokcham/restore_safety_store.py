@@ -134,17 +134,19 @@ def _read_plan(
         ) from error
 
 
-def _check_capacity(context: _Application, source: SnapshotId) -> None:
+def _reservation(
+    context: _Application, source: SnapshotId, available: int | None
+) -> int | None:
     intent = context.operation.plan.intent
     if intent.version == MAX_SEQUENCE:
         raise StoreError("Exhausted", "Space version exhausted")
-    if (
-        source not in (intent.source_state, context.inputs.checkpoint.working)
-        and context.state.next_sequence is None
-    ):
+    if source in (intent.source_state, context.inputs.checkpoint.working):
+        return None
+    if available is None:
         raise StoreError(
             "Exhausted", "no sequence available for the displaced Recovery State"
         )
+    return available
 
 
 def _verify_safety(
@@ -154,10 +156,12 @@ def _verify_safety(
     number: int,
     pairs: tuple[_ProofRow, ...],
     earlier: tuple[bytes, ...],
+    *,
+    published: bool = False,
 ) -> None:
     draft = plan.draft
     intent = draft.intent
-    _check_capacity(context, draft.observed_state)
+    _reservation(context, draft.observed_state, context.state.next_sequence)
     metadata._verify(plan.staged_state)
     retained = _read_evidence(metadata, plan.staged_evidence)
     if safety_stage_digest(retained) != plan.staged_digest:
@@ -169,7 +173,7 @@ def _verify_safety(
     target = load_state(intent.safety, resolve, target=True)
     paths, affected = action_paths(source, target)
     stage = survey_safety_stage(
-        metadata, context, number, intent.nonce, plan.stage, paths
+        metadata, context, number, intent.nonce, plan.stage, paths, published=published
     )
     if (stage.snapshot, stage.evidence) != (plan.staged_state, retained):
         raise StoreError("Stale", "Safety stage changed before confirmation")
@@ -181,7 +185,14 @@ def _verify_safety(
         path, image, _, _, _ = _array(raw, 5)
         live_keys[decode_path(path)] = decode_image(image).key
     again = survey_safety_stage(
-        metadata, context, number, intent.nonce, plan.stage, paths, sync=False
+        metadata,
+        context,
+        number,
+        intent.nonce,
+        plan.stage,
+        paths,
+        sync=False,
+        published=published,
     )
     if (again.snapshot, again.evidence) != (stage.snapshot, stage.evidence):
         raise StoreError("Stale", "Safety stage changed during confirmation")
@@ -262,7 +273,7 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
             safety = context.inputs.checkpoint.working
             target = load_state(safety, metadata._files.read, target=True)
             with survey_recovery(metadata, context) as survey:
-                _check_capacity(context, survey.observed)
+                _reservation(context, survey.observed, context.state.next_sequence)
                 source = load_state(survey.observed, survey.live.resolve)
                 paths, affected = action_paths(source, target)
                 metadata._publish(survey.observed, survey.live.resolve)

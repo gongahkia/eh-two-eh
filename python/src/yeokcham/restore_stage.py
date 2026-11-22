@@ -302,16 +302,17 @@ class PrivateStage:
                     )
             return StageSurvey(verified.snapshot, verified.evidence)
 
-    def locate(self, nonce: bytes) -> bytes:
+    def locate(self, nonce: bytes, *, generation: int = 0) -> bytes:
         candidate = self.candidate(nonce)
+        numbered = str(generation).encode("ascii")
         with self._owner() as parent:
             pending = native._present(parent, candidate)
-            published = native._present(parent, b"0")
+            published = native._present(parent, numbered)
         if pending == published:
             raise StoreError(
                 "RecoveryRequired", "restore stage has ambiguous or missing placement"
             )
-        return candidate if pending else b"0"
+        return candidate if pending else numbered
 
     def sync(self, leaf: bytes, expected: NativeKey, surveyed: StageSurvey) -> None:
         children: dict[obs.RawPath, list[obs.ObservedEntry]] = {}
@@ -358,10 +359,13 @@ class PrivateStage:
                 "RecoveryRequired", "staged evidence changed during sync"
             ) from error
 
-    def publish(self, leaf: bytes, expected: NativeKey) -> None:
+    def publish(self, leaf: bytes, expected: NativeKey, *, generation: int = 0) -> None:
+        numbered = str(generation).encode("ascii")
         with self._owner() as parent, self._generation(parent, leaf, expected):
-            if leaf != b"0":
+            if leaf != numbered:
                 linux._checked(
-                    linux._LIBC.renameat2(parent, leaf, parent, b"0", _RENAME_NOREPLACE)
+                    linux._LIBC.renameat2(
+                        parent, leaf, parent, numbered, _RENAME_NOREPLACE
+                    )
                 )
             os.fsync(parent)

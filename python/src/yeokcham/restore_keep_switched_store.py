@@ -32,7 +32,7 @@ from .restore_operation_store import (
     _at_serial,
     _lookup_operation,
 )
-from .restore_prepared_store import _check_reserved, _expected_serial
+from .restore_prepared_store import _expected_serial
 from .restore_recovery_store import (
     RecoveryGeneration,
     _prior_evidence,
@@ -70,8 +70,7 @@ def _after(sequence: int) -> int | None:
 
 def _select(context: _Application, proof: _KeepRow) -> _Selection:
     intent = context.operation.plan.intent
-    safety = context.prepared.reserved_sequence
-    available = intent.next_sequence if safety is None else _after(safety)
+    available = context.expected_next
     if proof.state == intent.source_state.raw:
         return _Selection(intent.source.sequence, None, available)
     if available is None:
@@ -197,7 +196,7 @@ def _verify(
     pairs: tuple[_ProofRow, ...],
     earlier: tuple[bytes, ...],
 ) -> None:
-    _check_reserved(context.state, context.inputs, context.prepared)
+    context.check_recovery_space()
     _load(metadata, context, proof, confirmed)
     _verify_recovery_pins(
         metadata, context, confirmed.draft, proof.generation, pairs, earlier

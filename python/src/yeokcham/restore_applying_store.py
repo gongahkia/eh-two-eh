@@ -46,6 +46,7 @@ from .restore_prepared_store import (
     _expected_serial,
     _lookup_prepared,
     _lookup_stage,
+    _prepared_next,
     _PreparedReaderMetadata,
     _PreparedWriterMetadata,
     _verify,
@@ -82,6 +83,18 @@ class _Application:
     prepared: PreparedRestore
     started: RestoreOperation | None
     acknowledged: int
+    recovery_reservation: int | None
+
+    @property
+    def expected_next(self) -> int | None:
+        return _prepared_next(self.inputs, self.prepared, self.recovery_reservation)
+
+    def check_recovery_space(self) -> None:
+        intent = self.operation.plan.intent
+        if self.state != SpaceState(
+            intent.workspace, intent.version, intent.source, self.expected_next
+        ):
+            raise StoreError("Stale", "Recovery Space preimage changed")
 
     @property
     def total(self) -> int:
@@ -137,6 +150,7 @@ def _lookup(
         return None
     assert found is not None
     _, inputs, state = found
+    recovery_reservation = metadata._latest_recovery_reservation(db, op.identity.raw)
     row = db.execute(
         "SELECT serial,confirmation,actions FROM restore_applying WHERE operation=?",
         (op.identity.raw,),
@@ -150,7 +164,7 @@ def _lookup(
             *_RECOVERY_ACTIONS,
         ):
             raise StoreError("InvalidStore", "Applying operation lacks confirmation")
-        return _Application(op, inputs, state, prepared, None, 0)
+        return _Application(op, inputs, state, prepared, None, 0, recovery_reservation)
     serial, wire, actions = row
     if (
         not prepared.operation.progress.serial < serial <= op.progress.serial
@@ -202,7 +216,9 @@ def _lookup(
         )
     ):
         raise StoreError("InvalidStore", "invalid Applying progress or proof sequence")
-    return _Application(op, inputs, state, prepared, started, count)
+    return _Application(
+        op, inputs, state, prepared, started, count, recovery_reservation
+    )
 
 
 def _required(

@@ -53,6 +53,12 @@ class _AttachmentMetadata(DetachedStore):
     _allow_initialize = False
     _expected_schema = staticmethod(attachment_schema.expected_schema)
 
+    @staticmethod
+    def _latest_recovery_reservation(
+        db: sqlite3.Connection, operation: bytes
+    ) -> int | None:
+        return None
+
     def __init__(
         self, path: Path, repository: RepositoryId, timeout: float, read_only: bool
     ) -> None:

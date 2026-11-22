@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from . import _attachment_linux as native
 from .attachment_control import NativeKey
 from .attachment_reader import _AttachmentMetadata
 from .attachment_writer import _native_errors
@@ -41,21 +40,21 @@ def survey_safety_stage(
     paths: tuple[ActionPath, ...],
     *,
     sync: bool = True,
+    published: bool = False,
 ) -> SafetySurvey:
     private = _private_stage(metadata, context.inputs)
-    leaf = private.candidate(nonce)
+    leaf = str(generation).encode("ascii") if published else private.candidate(nonce)
     members = {
         _slot(ordinal)
         for ordinal, action in enumerate(paths)
         if action.after is not None
     }
-    numbered = str(generation).encode("ascii")
     with _native_errors():
+        if private.locate(nonce, generation=generation) != leaf:
+            raise StoreError(
+                "RecoveryRequired", "Safety stage has unexpected placement"
+            )
         with private._owner() as owner, private._generation(owner, leaf, key) as stage:
-            if native._present(owner, numbered):
-                raise StoreError(
-                    "RecoveryRequired", "numbered Recovery stage already occupied"
-                )
             _members(stage, members)
         first = private.survey(leaf, key)
         if first.snapshot != stage_snapshot(paths):
@@ -81,6 +80,10 @@ def survey_safety_stage(
             )
         with private._owner() as owner, private._generation(owner, leaf, key) as stage:
             _members(stage, members)
+        if private.locate(nonce, generation=generation) != leaf:
+            raise StoreError(
+                "RecoveryRequired", "Safety stage placement changed during verification"
+            )
     keys = _keys(last.evidence, key)
     evidence = _encode(
         [

@@ -32,7 +32,7 @@ from .restore_operation_store import (
     _at_serial,
     _lookup_operation,
 )
-from .restore_prepared_store import _check_reserved, _expected_serial
+from .restore_prepared_store import _expected_serial
 from .restore_recovery_control import RecoveryMode
 from .restore_recovery_store import (
     RecoveryGeneration,
@@ -215,7 +215,7 @@ class RestoreKeepCurrentReader(RestoreRecoveryReader):
                 result = _load(metadata, context, row, confirmed)
                 if verify:
                     if context.operation.progress.action not in _SWITCHED:
-                        _check_reserved(context.state, context.inputs, context.prepared)
+                        context.check_recovery_space()
                     _requalify(
                         metadata,
                         context,
@@ -324,7 +324,7 @@ class RestoreKeepCurrentStore(RestoreRecoveryStore):
             proof = None
             observation_id = None
             try:
-                _check_reserved(context.state, context.inputs, context.prepared)
+                context.check_recovery_space()
                 observation = _requalify(
                     metadata,
                     context,
