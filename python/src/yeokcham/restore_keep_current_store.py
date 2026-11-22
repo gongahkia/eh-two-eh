@@ -51,9 +51,15 @@ from .restore_staged_plan import _decode_control, _digest, _observation_prefix
 _SUCCESS = OperationAction.RECOVERY_MATERIALIZE
 _PAUSE = OperationAction.RECOVERY_MATERIALIZE_PAUSE
 _RESUME = OperationAction.RECOVERY_MATERIALIZE_RESUME
+_SWITCHED = (
+    OperationAction.RECOVERY_COMMIT,
+    OperationAction.RECOVERY_COMPLETE,
+    OperationAction.RECOVERY_COMPLETE_PAUSE,
+    OperationAction.RECOVERY_COMPLETE_RESUME,
+)
 _PROVEN = (
     _SUCCESS,
-    OperationAction.RECOVERY_COMMIT,
+    *_SWITCHED,
     OperationAction.RECOVERY_COMMIT_PAUSE,
     OperationAction.RECOVERY_COMMIT_RESUME,
 )
@@ -203,7 +209,7 @@ class RestoreKeepCurrentReader(RestoreRecoveryReader):
                 row, confirmed = record
                 result = _load(metadata, context, row, confirmed)
                 if verify:
-                    if context.operation.progress.phase is not OperationPhase.COMMITTED:
+                    if context.operation.progress.action not in _SWITCHED:
                         _check_reserved(context.state, context.inputs, context.prepared)
                     _requalify(
                         metadata,

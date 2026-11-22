@@ -64,6 +64,7 @@ Write = Literal[
     "restore-recovery",
     "restore-keep-current",
     "restore-keep-switch",
+    "restore-keep-done",
 ]
 
 

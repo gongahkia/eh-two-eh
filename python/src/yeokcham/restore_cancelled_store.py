@@ -220,6 +220,7 @@ class RestoreCancelledStore(RestoreCompletedStore):
                             OperationAction.RECOVERY_MATERIALIZE,
                             OperationAction.RECOVERY_COMMIT_RESUME,
                             OperationAction.RECOVERY_COMMIT,
+                            OperationAction.RECOVERY_COMPLETE_RESUME,
                         )
                         or not eligible
                     ):

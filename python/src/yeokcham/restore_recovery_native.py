@@ -2,13 +2,15 @@
 
 import os
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
+from . import codec
 from . import observation as obs
 from .attached_observation import observe_attached
+from .attachment_control import _array
 from .attachment_reader import _AttachmentMetadata
 from .attachment_writer import _native_errors
 from .errors import Code, ContentError
@@ -18,8 +20,10 @@ from .restore_apply_native import NativeApplication, _fsync, _original_keys
 from .restore_applying_store import _Application
 from .restore_materialized_native import MaterializationProblem, _survey_errors
 from .restore_prepared_store import _private_stage
-from .restore_stage import load_state, surveyed
+from .restore_stage import PrivateStage, load_state, surveyed
 from .restore_staged_plan import (
+    StagedRestore,
+    _decode_control,
     _digest,
     _encode,
     _keys,
@@ -69,6 +73,99 @@ def _matches(before: obs.ObservedDirectory, after: obs.ObservedDirectory) -> boo
 
 
 @contextmanager
+def _stage_binding(
+    private: PrivateStage, staged: StagedRestore
+) -> Iterator[tuple[int, ...]]:
+    if private.locate(staged.nonce) != b"0":
+        raise StoreError("RecoveryRequired", "unverified earlier restore stage")
+    with (
+        obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+        private._owner() as owner,
+        private._generation(owner, b"0", staged.stage) as generation,
+    ):
+        if native._present(generation, b".git"):
+            raise StoreError(
+                "RecoveryRequired", "unverified entry in earlier restore stage"
+            )
+        yield system, owner, generation
+
+
+def _observe_stage(
+    private: PrivateStage, staged: StagedRestore
+) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
+    return obs._observe_bound(
+        b"earlier restore stage",
+        lambda: _stage_binding(private, staged),
+        obs.DEFAULT_LIMITS,
+        frozenset(),
+        native_key=private._key,
+    )
+
+
+def _stage_evidence(context: _Application, stage: obs.ObservedDirectory) -> bytes:
+    staged = context.prepared.staged
+    stamp = stage.evidence.root
+    state = load_state(stage.snapshot, stage.resolve)
+    keys = _keys(stage.evidence, staged.stage)
+    return _encode(
+        [
+            1,
+            context.operation.identity.raw,
+            0,
+            staged.stage.value(),
+            stage.snapshot.raw,
+            [
+                stamp.mode,
+                stamp.links,
+                _timestamp(stamp.modified_ns),
+                _timestamp(stamp.changed_ns),
+            ],
+            _observation_entries(state, stage.evidence, keys),
+        ]
+    )
+
+
+def stage_inventory(raw: bytes) -> list[codec.Value]:
+    """Compare retained names, identities and bytes across separate surveys."""
+    row = _array(_decode_control(raw), 7)
+    stamp, entries = _array(row[5], 4), _array(row[6])
+    return [*row[:5], stamp[:2], [_array(entry, 5)[:3] for entry in entries]]
+
+
+def verify_recovery_retention(
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    expected: SnapshotId,
+    historical: bytes,
+) -> bytes:
+    """Sync and resample the exact earlier stage under the Keep current owner."""
+    staged = context.prepared.staged
+    inventory = stage_inventory(historical)
+    with _survey_errors("retention"):
+        native_app = NativeApplication(
+            metadata, context.inputs, staged, retained_only=True
+        )
+        private = native_app.private
+        with _observe_stage(private, staged) as result:
+            stage = surveyed(result)
+            fresh = _stage_evidence(context, stage)
+            if stage.snapshot != expected or stage_inventory(fresh) != inventory:
+                raise MaterializationProblem(
+                    "retention", "earlier stage differs from the confirmed inventory"
+                )
+            with _stage_binding(private, staged) as chain:
+                _sync_tree(native_app, chain[-1], stage)
+                _fsync(chain[-2])
+            metadata._event("restore-keep-retention-synced")
+            with _observe_stage(private, staged) as again:
+                if not _matches(stage, surveyed(again)):
+                    raise MaterializationProblem(
+                        "retention", "earlier restore stage changed after sync"
+                    )
+    return fresh
+
+
+@contextmanager
 def survey_recovery(
     metadata: _AttachmentMetadata,
     context: _Application,
@@ -80,30 +177,9 @@ def survey_recovery(
     attachment = context.inputs.attachment
     assert attachment.seal is not None
 
-    @contextmanager
-    def bind_stage() -> Iterator[tuple[int, ...]]:
-        if private.locate(staged.nonce) != b"0":
-            raise StoreError("RecoveryRequired", "unverified earlier restore stage")
-        with (
-            obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
-            private._owner() as owner,
-            private._generation(owner, b"0", staged.stage) as generation,
-        ):
-            if native._present(generation, b".git"):
-                raise StoreError(
-                    "RecoveryRequired", "unverified entry in earlier restore stage"
-                )
-            yield system, owner, generation
-
     with (
         _native_errors(),
-        obs._observe_bound(
-            b"earlier restore stage",
-            bind_stage,
-            obs.DEFAULT_LIMITS,
-            frozenset(),
-            native_key=private._key,
-        ) as staged_result,
+        _observe_stage(private, staged) as staged_result,
         observe_attached(
             attachment.claim,
             attachment.seal,
@@ -114,7 +190,6 @@ def survey_recovery(
     ):
         stage = surveyed(staged_result)
         live = surveyed(live_result)
-        stage_state = load_state(stage.snapshot, stage.resolve)
         live_state = load_state(live.snapshot, live.resolve)
         stage_keys = _keys(stage.evidence, staged.stage)
         live_keys = _keys(live.evidence, attachment.seal.root)
@@ -131,30 +206,14 @@ def survey_recovery(
                 raise StoreError(
                     "RecoveryRequired", f"unlocated displaced original at {path!r}"
                 )
-        stamp = stage.evidence.root
-        stage_evidence = _encode(
-            [
-                1,
-                context.operation.identity.raw,
-                0,
-                staged.stage.value(),
-                stage.snapshot.raw,
-                [
-                    stamp.mode,
-                    stamp.links,
-                    _timestamp(stamp.modified_ns),
-                    _timestamp(stamp.changed_ns),
-                ],
-                _observation_entries(stage_state, stage.evidence, stage_keys),
-            ]
-        )
+        stage_evidence = _stage_evidence(context, stage)
         if sync:
             native_app = NativeApplication(
                 metadata, context.inputs, staged, retained_only=True
             )
             with _survey_errors("target"), native_app.binding() as chain:
                 _sync_tree(native_app, chain[-1], live)
-            with _survey_errors("retention"), bind_stage() as chain:
+            with _survey_errors("retention"), _stage_binding(private, staged) as chain:
                 _sync_tree(native_app, chain[-1], stage)
                 _fsync(chain[-2])
             metadata._event("restore-keep-current-synced")
@@ -174,13 +233,7 @@ def survey_recovery(
                         "target", "live Recovery State changed after sync"
                     )
                 live = after
-        with obs._observe_bound(
-            b"earlier restore stage",
-            bind_stage,
-            obs.DEFAULT_LIMITS,
-            frozenset(),
-            native_key=private._key,
-        ) as rechecked:
+        with _observe_stage(private, staged) as rechecked:
             current = surveyed(rechecked)
             if not _matches(stage, current):
                 if sync:

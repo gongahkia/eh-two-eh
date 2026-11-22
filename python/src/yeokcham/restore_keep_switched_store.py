@@ -15,6 +15,7 @@ from .private_store import MAX_SEQUENCE, Capture, _key, _workspace_id
 from .restore_applying_store import _Application, _equal, _lookup, _ProofRow, _required
 from .restore_committed_store import CommitResult, RestoreReceipt
 from .restore_keep_current_store import (
+    _SWITCHED,
     RestoreKeepCurrentReader,
     RestoreKeepCurrentStore,
     _KeepReaderMetadata,
@@ -116,7 +117,7 @@ def _read_switch(
         (op.identity.raw,),
     ).fetchone()
     if row is None:
-        if op.progress.action is _SWITCH:
+        if op.progress.action in _SWITCHED:
             raise StoreError("InvalidStore", "Keep current Switched lacks its receipt")
         return None
     intent = op.plan.intent
@@ -127,21 +128,36 @@ def _read_switch(
             "InvalidStore", "Keep current switch lacks its recovery reservation"
         ) from error
     safety_seq = context.prepared.reserved_sequence
-    if op.progress.action is not _SWITCH or row != (
-        proof.generation,
-        op.progress.serial,
-        proof.digest,
-        intent.workspace.raw,
-        op.plan.key,
-        selection.target,
-        proof.state,
-        safety_seq,
-        selection.recovery,
-        intent.version + 1,
+    if (
+        op.progress.action not in _SWITCHED
+        or not 0 < row[1] <= op.progress.serial
+        or row
+        != (
+            proof.generation,
+            row[1],
+            proof.digest,
+            intent.workspace.raw,
+            op.plan.key,
+            selection.target,
+            proof.state,
+            safety_seq,
+            selection.recovery,
+            intent.version + 1,
+        )
     ):
         raise StoreError(
             "InvalidStore",
             "Keep current switch differs from its exact Materialized proof",
+        )
+    switched = _at_serial(db, op, row[1])
+    if switched.progress.action is not _SWITCH or _at_serial(
+        db, op, row[1] - 1
+    ).progress.action not in (
+        OperationAction.RECOVERY_MATERIALIZE,
+        _RESUME,
+    ):
+        raise StoreError(
+            "InvalidStore", "Keep current switch lacks its exact publication event"
         )
     if selection.recovery is None:
         target = metadata._capture(db, intent.source)
@@ -170,7 +186,7 @@ def _read_switch(
             "safety",
         )
     )
-    return CommitResult(op, RestoreReceipt(target, safety, row[-1]))
+    return CommitResult(switched, RestoreReceipt(target, safety, row[-1]))
 
 
 def _verify(
