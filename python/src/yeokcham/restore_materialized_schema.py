@@ -101,13 +101,13 @@ DDL = (
         1,
     )
     .replace(
-        "      AND ((NEW.action='prepare')=EXISTS(",
+        "      AND ((NEW.action='apply-ack')=EXISTS(",
         """      AND ((NEW.action='materialize')=EXISTS(
           SELECT 1 FROM restore_materialized m WHERE m.operation=NEW.operation AND m.serial=NEW.serial))
       AND (NEW.action NOT IN ('materialize-pause','materialize-resume') OR EXISTS(
           SELECT 1 FROM restore_applying a WHERE a.operation=NEW.operation
             AND a.actions=(SELECT count(*) FROM restore_applied_pair p WHERE p.operation=a.operation)))
-      AND ((NEW.action='prepare')=EXISTS(""",
+      AND ((NEW.action='apply-ack')=EXISTS(""",
         1,
     )
     + _PROOF

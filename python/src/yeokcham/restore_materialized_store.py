@@ -248,10 +248,11 @@ def _verify_closures(
 ) -> None:
     _check_reserved(context.state, context.inputs, context.prepared)
     checkpoint = context.inputs.checkpoint
-    for root in {checkpoint.working, checkpoint.target, checkpoint.baseline}:
-        metadata._verify(root)
+    roots = {checkpoint.working, checkpoint.target, checkpoint.baseline}
     for pair in pairs:
-        _load_pair(metadata, context, pair)
+        roots.add(_load_pair(metadata, context, pair).state)
+    for root in roots:
+        metadata._verify(root)
 
 
 def _native(
