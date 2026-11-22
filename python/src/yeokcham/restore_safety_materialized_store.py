@@ -53,6 +53,7 @@ from .restore_safety_action_native import safety_pair_stage_digest
 from .restore_safety_action_store import _action, _attempt, _authority, _Checkpoint
 from .restore_safety_materialized_native import (
     NativeSafetyMaterialization,
+    SafetyInventories,
     acknowledged_inventories,
 )
 from .restore_safety_moves_store import (
@@ -258,15 +259,12 @@ def _load(
     return MaterializationResult(outcome, proof)
 
 
-def _verify(
+def _verify_evidence(
     metadata: _AttachmentMetadata,
     context: _Application,
     coverage: _Coverage,
     predecessors: tuple[tuple[_ProofRow, ...], tuple[bytes, ...]],
-    *,
-    sync: bool,
-) -> bytes:
-    context.check_recovery_space()
+) -> tuple[bytes, bytes, SafetyInventories]:
     plan = coverage.ready.plan
     intent = plan.intent
     final_state = (
@@ -318,6 +316,24 @@ def _verify(
             yield action, proof, stage_post
 
     inventories = acknowledged_inventories(metadata, plan, live, stage, history())
+    return live, retained, inventories
+
+
+def _verify(
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    coverage: _Coverage,
+    predecessors: tuple[tuple[_ProofRow, ...], tuple[bytes, ...]],
+    *,
+    sync: bool,
+) -> bytes:
+    if context.operation.progress.action is not OperationAction.RECOVERY_SAFETY_COMMIT:
+        context.check_recovery_space()
+    plan = coverage.ready.plan
+    intent = plan.intent
+    live, retained, inventories = _verify_evidence(
+        metadata, context, coverage, predecessors
+    )
     older = verify_recovery_retention(
         metadata,
         context,

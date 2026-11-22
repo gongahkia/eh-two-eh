@@ -36,6 +36,7 @@ class RestoreReceipt:
     target: Capture
     safety: Capture | None
     version: int
+    recovery: Capture | None = None
 
     @property
     def label(self) -> Literal["Switched"]:

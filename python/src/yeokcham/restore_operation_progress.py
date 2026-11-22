@@ -56,6 +56,9 @@ class OperationAction(StrEnum):
     RECOVERY_SAFETY_MATERIALIZE = "recovery-safety-materialize"
     RECOVERY_SAFETY_MATERIALIZE_PAUSE = "recovery-safety-materialize-pause"
     RECOVERY_SAFETY_MATERIALIZE_RESUME = "recovery-safety-materialize-resume"
+    RECOVERY_SAFETY_COMMIT = "recovery-safety-commit"
+    RECOVERY_SAFETY_COMMIT_PAUSE = "recovery-safety-commit-pause"
+    RECOVERY_SAFETY_COMMIT_RESUME = "recovery-safety-commit-resume"
     RECOVERY_PAUSE = "recovery-pause"
     RECOVERY_MATERIALIZE = "recovery-materialize"
     RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
@@ -78,6 +81,9 @@ _RECOVERY_ACTIONS = (
     OperationAction.RECOVERY_SAFETY_MATERIALIZE,
     OperationAction.RECOVERY_SAFETY_MATERIALIZE_PAUSE,
     OperationAction.RECOVERY_SAFETY_MATERIALIZE_RESUME,
+    OperationAction.RECOVERY_SAFETY_COMMIT,
+    OperationAction.RECOVERY_SAFETY_COMMIT_PAUSE,
+    OperationAction.RECOVERY_SAFETY_COMMIT_RESUME,
     OperationAction.RECOVERY_PAUSE,
     OperationAction.RECOVERY_MATERIALIZE,
     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
@@ -168,6 +174,7 @@ class OperationProgress:
                     OperationAction.COMMIT_RESUME,
                     OperationAction.RECOVERY_MATERIALIZE,
                     OperationAction.RECOVERY_SAFETY_MATERIALIZE,
+                    OperationAction.RECOVERY_SAFETY_COMMIT_RESUME,
                     OperationAction.RECOVERY_COMMIT_RESUME,
                 )
             )
@@ -182,6 +189,7 @@ class OperationProgress:
                     OperationAction.COMMIT,
                     OperationAction.COMPLETE_RESUME,
                     OperationAction.RECOVERY_COMMIT,
+                    OperationAction.RECOVERY_SAFETY_COMMIT,
                     OperationAction.RECOVERY_COMPLETE_RESUME,
                 )
             )
@@ -244,7 +252,10 @@ class OperationProgress:
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
             )
-        elif self.action is OperationAction.RECOVERY_COMMIT_PAUSE:
+        elif self.action in (
+            OperationAction.RECOVERY_COMMIT_PAUSE,
+            OperationAction.RECOVERY_SAFETY_COMMIT_PAUSE,
+        ):
             valid = self.reason in (
                 PauseReason.EVIDENCE_UNAVAILABLE,
                 PauseReason.DURABILITY_UNVERIFIED,
