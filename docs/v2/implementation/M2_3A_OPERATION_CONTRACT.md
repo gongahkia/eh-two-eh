@@ -293,8 +293,8 @@ safety image. A differing verified recovery-source State that must first be
 preserved gets its own recovery reservation. Both the original safety Save
 and any recovery Save parent to the preoperation cursor. This preserves them
 as independent alternatives. It never asserts that one contains the other.
-The prototype exercises original selection only. SQL enforcement of these
-recovery reservation/result cases remains open.
+The attached Switched profiles enforce the original, keep-current and
+restore-safety selection rules in SQL. [Keep current Switched](M2_3B16_RESTORE_KEEP_SWITCHED_REPORT.md) · [Safety Switched](M2_3B23_RESTORE_SAFETY_SWITCHED_REPORT.md)
 Subsequent ordinary Save allocates independently and parents to the new
 cursor, including earlier targets, preserving both alternatives. Unchanged
 Save creates no occurrence. Exhaustion refuses before any destructive
