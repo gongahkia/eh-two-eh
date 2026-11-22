@@ -51,6 +51,7 @@ Write = Literal[
     "attachment-seal",
     "restore-plan",
     "restore-operation",
+    "restore-retention",
 ]
 
 
