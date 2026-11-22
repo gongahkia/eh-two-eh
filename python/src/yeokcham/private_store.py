@@ -396,10 +396,10 @@ class PrivateStore:
         self.close()
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
         with (
-            self.files.locked("metadata-access"),
-            self._connected() as c,
+            self.files.locked("metadata-access", read_only=read_only),
+            self._connected(read_only=read_only) as c,
         ):
             yield c
 
@@ -431,7 +431,7 @@ class PrivateStore:
             os.close(fd)
 
     @contextmanager
-    def _connected(self) -> Iterator[sqlite3.Connection]:
+    def _connected(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
         self.files.check_binding()
         info = os.stat(
             "metadata.sqlite3", dir_fd=self.files.root, follow_symlinks=False
@@ -444,13 +444,16 @@ class PrivateStore:
             or self.database_binding != (info.st_dev, info.st_ino)
         ):
             raise StoreError("InvalidStore", "database binding changed or not admitted")
+        mode = "ro" if read_only else "rw"
         c = sqlite3.connect(
-            (self.path / "metadata.sqlite3").as_uri() + "?mode=rw&vfs=unix",
+            (self.path / "metadata.sqlite3").as_uri() + f"?mode={mode}&vfs=unix",
             uri=True,
             autocommit=True,
             timeout=self.timeout,
         )
         with cleanup_preserving_error(c.close):
+            if read_only:
+                c.execute("PRAGMA query_only=ON")
             if c.execute("PRAGMA application_id").fetchone() != (
                 APPLICATION_ID,
             ) or c.execute("PRAGMA user_version").fetchone() != (SCHEMA_VERSION,):
@@ -840,6 +843,50 @@ class PrivateStore:
                 for r in rows
             )
 
+    def _snapshot_identity(
+        self, c: sqlite3.Connection, capture: CaptureId
+    ) -> SnapshotId:
+        row = c.execute(
+            "SELECT snapshot FROM capture WHERE workspace=? AND sequence=?",
+            (capture.workspace.raw, capture.sequence),
+        ).fetchone()
+        require(row is not None, Code.UNAVAILABLE, "missing capture")
+        assert row is not None
+        return SnapshotId(row[0])
+
+    @contextmanager
+    def _preview_history(
+        self, expected: WorkspaceState, target: CaptureId | None = None
+    ) -> Iterator[tuple[SnapshotId | None, SnapshotId | None]]:
+        # Hold publication protection across the caller's retained-object reads,
+        # but release the short SQLite read snapshot before traversing objects.
+        with _errors(), self.files.locked("publication", read_only=True):
+            try:
+                with self._connection(read_only=True) as c:
+                    c.execute("BEGIN")
+                    if self._state(c, expected.workspace) != expected:
+                        raise StoreError("Stale", "Space cursor or version changed")
+                    identities: tuple[SnapshotId | None, SnapshotId | None]
+                    if target is None:
+                        identities = (None, None)
+                    else:
+                        if target.workspace != expected.workspace:
+                            raise ValueError("target Save belongs to this Space")
+                        identities = (
+                            self._snapshot_identity(c, target),
+                            self._snapshot_identity(c, expected.cursor)
+                            if expected.cursor is not None
+                            else None,
+                        )
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK:
+                    raise StoreError(
+                        "RecoveryRequired",
+                        "SQLite journal requires separate store recovery",
+                    ) from error
+                raise
+            yield identities
+
     def read_snapshot(
         self, capture: CaptureId, *, max_file_bytes: int = 0
     ) -> dict[tuple[bytes, ...], content.Entry]:
@@ -847,13 +894,7 @@ class PrivateStore:
             raise TypeError("CaptureId required")
         with _errors(), self.files.locked("publication"):
             with self._connection() as c:
-                row = c.execute(
-                    "SELECT snapshot FROM capture WHERE workspace=? AND sequence=?",
-                    (capture.workspace.raw, capture.sequence),
-                ).fetchone()
-                require(row is not None, Code.UNAVAILABLE, "missing capture")
-                assert row is not None
-                snapshot = SnapshotId(row[0])
+                snapshot = self._snapshot_identity(c, capture)
             return content.Verifier(self.files.read).snapshot(
                 snapshot, max_file_bytes=max_file_bytes
             )

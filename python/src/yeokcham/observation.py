@@ -92,6 +92,7 @@ class ObservationEvidence:
     elapsed_ns: int
     attempts: int
     entries: tuple[ObservedEntry, ...]
+    ancestry: tuple[NativeIdentity, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -371,13 +372,12 @@ def _feeds(fd: int, size: int, path: RawPath) -> Iterator[bytes]:
         raise _Refusal("Unstable", path, "source ended before its observed length")
 
 
-def _ignore(data: bytes, path: RawPath) -> None:
+def _inert_ignore(data: bytes) -> bool:
     for raw in data.split(b"\n"):
         line = raw.removesuffix(b"\r").rstrip(b" ")
         if b"\0" in line or (line and not line.startswith(b"#")):
-            raise _Refusal(
-                "IgnoreUnsupported", path, "only blank and comment lines supported"
-            )
+            return False
+    return True
 
 
 class _Scan:
@@ -544,7 +544,12 @@ class _Scan:
                     stream = feeds()
                     if name == _IGNORE:
                         rules = b"".join(stream)
-                        _ignore(rules, path)
+                        if not _inert_ignore(rules):
+                            raise _Refusal(
+                                "IgnoreUnsupported",
+                                path,
+                                "only blank and comment lines supported",
+                            )
                         stream = iter([rules])
                     cid = content.write_content(
                         stream, self.detached.put, expected_size=start.size
@@ -610,6 +615,7 @@ def observe_directory(
                             time.monotonic_ns() - counter,
                             attempts,
                             tuple(row for path, row in scan.evidence.items() if path),
+                            tuple(_stamp(os.fstat(fd)).identity for fd in chain),
                         )
                         spool_lifetime.enter_context(attempt.pop_all())
                         break

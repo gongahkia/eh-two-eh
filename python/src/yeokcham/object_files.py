@@ -28,6 +28,7 @@ StorageCode = Literal[
     "RequestMismatch",
     "Exhausted",
     "UncertainCommit",
+    "RecoveryRequired",
     "StorageFull",
     "StorageIO",
 ]
@@ -293,18 +294,23 @@ class ObjectFiles:
                 raise StoreError("InvalidStore", "store child directory replaced")
 
     @contextmanager
-    def locked(self, name: str, *, exclusive: bool = False) -> Iterator[None]:
+    def locked(
+        self, name: str, *, exclusive: bool = False, read_only: bool = False
+    ) -> Iterator[None]:
         import fcntl
 
         self.check_binding()
-        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-        if name.startswith("workspace-"):
+        flags = (
+            (os.O_RDONLY if read_only else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK
+        )
+        if not read_only and name.startswith("workspace-"):
             flags |= os.O_CREAT
         fd = os.open(name, flags, 0o600, dir_fd=self.locks)
         with cleanup_preserving_error(lambda: os.close(fd)):
             private_stat(fd, directory=False)
-            os.fsync(fd)
-            os.fsync(self.locks)
+            if not read_only:
+                os.fsync(fd)
+                os.fsync(self.locks)
             deadline = time.monotonic() + self.timeout
             while True:
                 try:
@@ -335,28 +341,34 @@ class ObjectFiles:
                 raise ContentError(Code.INTEGRITY, "object symlink") from error
             raise io_error(error) from error
 
-    def _read_verified(self, fd: int, identity: StoredObjectId) -> bytes:
+    def _read_verified(
+        self, fd: int, identity: StoredObjectId, *, max_bytes: int = codec.MAX_OBJECT
+    ) -> bytes:
         info = os.fstat(fd)
         require(
             stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid(),
             Code.INTEGRITY,
             "object type/owner",
         )
-        require(
-            info.st_size <= codec.MAX_OBJECT, Code.RESOURCE_LIMIT, "object file size"
-        )
+        require(info.st_size <= max_bytes, Code.RESOURCE_LIMIT, "object file size")
         with os.fdopen(fd, "rb", closefd=False) as source:
             raw = source.read(info.st_size + 1)
         require(len(raw) == info.st_size, Code.INTEGRITY, "object size changed")
         validate_object(identity, raw)
         return raw
 
-    def read(self, identity: StoredObjectId) -> bytes | None:
+    def read(
+        self, identity: StoredObjectId, *, max_bytes: int = codec.MAX_OBJECT
+    ) -> bytes | None:
         fd = self._open_canonical(identity)
         if fd is None:
             return None
         with cleanup_preserving_error(lambda: os.close(fd)):
-            return self._read_verified(fd, identity)
+            if max_bytes == codec.MAX_OBJECT:
+                return self._read_verified(fd, identity)
+            return self._read_verified(
+                fd, identity, max_bytes=min(max_bytes, codec.MAX_OBJECT)
+            )
 
     def put(
         self, identity: StoredObjectId, length: int, feeds: Iterable[bytes]
