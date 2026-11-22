@@ -194,6 +194,11 @@ class NativeMaterialization(NativeApplication):
                 self._check_tree(generation, leaf, sample)
             obs._same(obs._stamp(os.fstat(generation)), retained.root, ())
 
+    def verify_retention(self, actions: tuple[RestoreAction, ...]) -> None:
+        retained = self._retained(actions, sync=True)
+        self.metadata._event("restore-retention-synced")
+        self._recheck_retained(retained)
+
     def verify(
         self,
         target: SnapshotId,

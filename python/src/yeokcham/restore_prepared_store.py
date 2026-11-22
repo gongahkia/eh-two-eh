@@ -205,17 +205,24 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     return _Scope(working, target, paths, affected)
 
 
-def _private(metadata: _AttachmentMetadata, inputs: StageInputs) -> PrivateStage:
+def _private_stage(metadata: _AttachmentMetadata, inputs: StageInputs) -> PrivateStage:
     claim, seal = inputs.attachment.claim, inputs.attachment.seal
     assert seal is not None
     with _native_errors():
         _store_overlap(metadata.path, claim.parent, claim.staging)
+    return PrivateStage(metadata._files, inputs.operation.identity, seal.root)
+
+
+def _private(metadata: _AttachmentMetadata, inputs: StageInputs) -> PrivateStage:
+    stage = _private_stage(metadata, inputs)
+    claim, seal = inputs.attachment.claim, inputs.attachment.seal
+    assert seal is not None
     placement = native.inspect(claim, seal, metadata._protected_directories())
     if placement is not native.Placement.DESTINATION:
         raise StoreError(
             "RecoveryRequired", f"restore attachment placement: {placement.value}"
         )
-    return PrivateStage(metadata._files, inputs.operation.identity, seal.root)
+    return stage
 
 
 def _survey_plan(

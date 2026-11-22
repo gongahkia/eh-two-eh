@@ -25,7 +25,7 @@ from .restore_apply_control import (
     decode_path,
     post_pair,
 )
-from .restore_prepared_store import _private
+from .restore_prepared_store import _private, _private_stage
 from .restore_stage import StageState, load_state, surveyed
 from .restore_staged_plan import (
     StagedRestore,
@@ -93,12 +93,21 @@ def _private_modes(sample: _Sample | None) -> bool:
 
 class NativeApplication:
     def __init__(
-        self, metadata: _AttachmentMetadata, inputs: StageInputs, staged: StagedRestore
+        self,
+        metadata: _AttachmentMetadata,
+        inputs: StageInputs,
+        staged: StagedRestore,
+        *,
+        retained_only: bool = False,
     ):
         self.metadata = metadata
         self.inputs = inputs
         self.staged = staged
-        self.private = _private(metadata, inputs)
+        self.private = (
+            _private_stage(metadata, inputs)
+            if retained_only
+            else _private(metadata, inputs)
+        )
         self.protected = metadata._protected_directories()
         claim, seal = inputs.attachment.claim, inputs.attachment.seal
         assert seal is not None
