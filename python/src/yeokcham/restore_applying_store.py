@@ -22,6 +22,7 @@ from .restore_apply_control import (
     post_pair,
 )
 from .restore_apply_native import ApplySyncError, NativeApplication
+from .restore_materialized_native import NativeMaterialization
 from .restore_operation_progress import (
     MAX_SERIAL,
     OperationAction,
@@ -140,12 +141,19 @@ def _lookup(
         (op.identity.raw,),
     ).fetchone()
     if row is None:
-        if op.progress.phase is not OperationPhase.PREPARED:
+        if (
+            op.progress.phase
+            not in (
+                OperationPhase.PREPARED,
+                OperationPhase.CANCELLED,
+            )
+            and op.progress.action is not OperationAction.CANCEL_PAUSE
+        ):
             raise StoreError("InvalidStore", "Applying operation lacks confirmation")
         return _Application(op, inputs, state, prepared, None, 0)
     serial, wire, actions = row
     if (
-        serial != prepared.operation.progress.serial + 1
+        not prepared.operation.progress.serial < serial <= op.progress.serial
         or wire != _confirmation(prepared).encode(metadata.repository, space)
         or actions != len(prepared.staged.actions)
         or not (
@@ -173,6 +181,7 @@ def _lookup(
     ).fetchone()
     if (
         started.progress.action is not OperationAction.APPLY
+        or _at_serial(db, op, serial - 1).progress.phase is not OperationPhase.PREPARED
         or not 0 <= count <= actions
         or last != (None if count == 0 else count - 1)
         or (
@@ -434,7 +443,10 @@ class RestoreApplyingStore(RestorePreparedStore):
                     )
                 self._seal_replay()
                 return active.started
-            if expected_serial != active.operation.progress.serial:
+            if (
+                expected_serial != active.operation.progress.serial
+                or active.operation.progress.phase is not OperationPhase.PREPARED
+            ):
                 raise StoreError("Stale", "Applying needs the exact Prepared serial")
             started = _event(active, OperationAction.APPLY)
             _check_reserved(active.state, active.inputs, active.prepared)
@@ -475,9 +487,13 @@ class RestoreApplyingStore(RestorePreparedStore):
                 )
                 row = None
                 if replay is not None:
-                    if replay.progress.action not in (
-                        OperationAction.APPLY_ACK,
-                        OperationAction.APPLY_PAUSE,
+                    if (
+                        replay.progress.action
+                        not in (
+                            OperationAction.APPLY_ACK,
+                            OperationAction.APPLY_PAUSE,
+                        )
+                        or replay.progress.reason is PauseReason.CANCEL_REQUESTED
                     ):
                         raise StoreError(
                             "Stale", "original serial has a different transition"
@@ -575,12 +591,21 @@ class RestoreApplyingStore(RestorePreparedStore):
                 or current.progress.action is not OperationAction.APPLY_PAUSE
             ):
                 raise StoreError("Stale", "resume needs the current Applying pause")
-            if active.acknowledged >= active.total:
-                raise StoreError(
-                    "InvalidStore", "Applying pause lacks an outstanding action"
-                )
             outcome = _event(active, OperationAction.APPLY_RESUME)
-            if (
+            if active.acknowledged == active.total:
+                if current.progress.reason is not PauseReason.CANCEL_REQUESTED:
+                    raise StoreError(
+                        "InvalidStore", "Applying pause lacks an outstanding action"
+                    )
+                _check_reserved(active.state, active.inputs, active.prepared)
+                NativeMaterialization(
+                    metadata, active.inputs, active.prepared.staged
+                ).verify(
+                    active.inputs.checkpoint.target,
+                    tuple(active.action(ordinal) for ordinal in range(active.total)),
+                    sync=False,
+                )
+            elif (
                 _native(metadata, active).classify(active.action(active.acknowledged))
                 is PairClass.UNVERIFIED
             ):

@@ -244,9 +244,12 @@ class RestoreRetentionStore(RestoreOperationStore):
                     )
                 retained = _lookup_checkpoint(db, operation, capture_key)
                 if retained is None:
-                    if operation.progress.phase is OperationPhase.COMPLETED:
+                    if operation.progress.phase in (
+                        OperationPhase.COMPLETED,
+                        OperationPhase.CANCELLED,
+                    ):
                         raise StoreError(
-                            "Stale", "Completed restore retention is closed"
+                            "Stale", "terminal restore retention is closed"
                         )
                     if expected_serial != operation.progress.serial:
                         raise StoreError("Stale", "restore operation serial changed")

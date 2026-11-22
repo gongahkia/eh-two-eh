@@ -22,6 +22,7 @@ class OperationPhase(StrEnum):
     MATERIALIZED = "materialized"
     COMMITTED = "committed"
     COMPLETED = "completed"
+    CANCELLED = "cancelled"
 
 
 class OperationAction(StrEnum):
@@ -42,6 +43,9 @@ class OperationAction(StrEnum):
     COMPLETE = "complete"
     COMPLETE_PAUSE = "complete-pause"
     COMPLETE_RESUME = "complete-resume"
+    CANCEL = "cancel"
+    CANCEL_PAUSE = "cancel-pause"
+    CANCEL_RESUME = "cancel-resume"
 
 
 class PauseReason(StrEnum):
@@ -57,6 +61,7 @@ class PauseReason(StrEnum):
     TARGET_UNVERIFIED = "target-unverified"
     RETENTION_UNVERIFIED = "retention-unverified"
     EVIDENCE_UNAVAILABLE = "evidence-unavailable"
+    CANCEL_REQUESTED = "cancel-requested"
 
 
 @dataclass(frozen=True)
@@ -86,7 +91,7 @@ class OperationProgress:
             "inconsistent restore operation event",
         )
         require(
-            (self.action is OperationAction.PREPARE)
+            (self.action in (OperationAction.PREPARE, OperationAction.CANCEL_RESUME))
             == (self.phase is OperationPhase.PREPARED)
             and self.reason is not PauseReason.STAGE_UNVERIFIED,
             Code.INVALID_CONTENT,
@@ -132,10 +137,17 @@ class OperationProgress:
             Code.INVALID_CONTENT,
             "inconsistent Completed event",
         )
+        require(
+            (self.action is OperationAction.CANCEL)
+            == (self.phase is OperationPhase.CANCELLED),
+            Code.INVALID_CONTENT,
+            "inconsistent Cancelled event",
+        )
         if self.action is OperationAction.APPLY_PAUSE:
             valid = self.reason in (
                 PauseReason.PAIR_UNVERIFIED,
                 PauseReason.DURABILITY_UNVERIFIED,
+                PauseReason.CANCEL_REQUESTED,
             )
         elif self.action is OperationAction.MATERIALIZE_PAUSE:
             valid = self.reason in (
@@ -143,15 +155,22 @@ class OperationProgress:
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
             )
-        elif self.action is OperationAction.COMMIT_PAUSE:
+        elif self.action in (
+            OperationAction.COMMIT_PAUSE,
+            OperationAction.COMPLETE_PAUSE,
+        ):
             valid = self.reason in (
                 PauseReason.EVIDENCE_UNAVAILABLE,
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
+                PauseReason.CANCEL_REQUESTED,
+            ) or (
+                self.action is OperationAction.COMPLETE_PAUSE
+                and self.reason is PauseReason.RETENTION_UNVERIFIED
             )
-        elif self.action is OperationAction.COMPLETE_PAUSE:
+        elif self.action is OperationAction.CANCEL_PAUSE:
             valid = self.reason in (
-                PauseReason.RETENTION_UNVERIFIED,
+                PauseReason.PAIR_UNVERIFIED,
                 PauseReason.EVIDENCE_UNAVAILABLE,
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
@@ -161,6 +180,7 @@ class OperationProgress:
                 *materialization_reasons,
                 PauseReason.PAIR_UNVERIFIED,
                 PauseReason.DURABILITY_UNVERIFIED,
+                PauseReason.CANCEL_REQUESTED,
             )
         require(valid, Code.INVALID_CONTENT, "invalid restore verification reason")
 

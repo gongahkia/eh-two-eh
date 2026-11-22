@@ -59,6 +59,7 @@ Write = Literal[
     "restore-materialized",
     "restore-commit",
     "restore-complete",
+    "restore-cancel",
 ]
 
 

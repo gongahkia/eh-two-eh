@@ -26,7 +26,7 @@ from .restore_materialized_store import (
     _reason,
     _verify_closures,
 )
-from .restore_operation_progress import OperationAction, OperationPhase
+from .restore_operation_progress import OperationAction, OperationPhase, PauseReason
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _check_reserved, _expected_serial
 
@@ -215,9 +215,13 @@ class RestoreCommittedStore(RestoreMaterializedStore):
                 )
                 pairs: tuple[_ProofRow, ...] = ()
                 if replay is not None:
-                    if replay.progress.action not in (
-                        OperationAction.COMMIT,
-                        OperationAction.COMMIT_PAUSE,
+                    if (
+                        replay.progress.action
+                        not in (
+                            OperationAction.COMMIT,
+                            OperationAction.COMMIT_PAUSE,
+                        )
+                        or replay.progress.reason is PauseReason.CANCEL_REQUESTED
                     ):
                         raise StoreError(
                             "Stale", "original serial has a different transition"

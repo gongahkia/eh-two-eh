@@ -34,7 +34,7 @@ from .restore_materialized_store import (
     _reason,
     _verify_closures,
 )
-from .restore_operation_progress import OperationAction, OperationPhase
+from .restore_operation_progress import OperationAction, OperationPhase, PauseReason
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _expected_serial
 
@@ -245,7 +245,10 @@ class RestoreCompletedStore(RestoreCommittedStore):
                     if resume
                     else (OperationAction.COMPLETE, OperationAction.COMPLETE_PAUSE)
                 )
-                if replay.progress.action not in allowed:
+                if (
+                    replay.progress.action not in allowed
+                    or replay.progress.reason is PauseReason.CANCEL_REQUESTED
+                ):
                     raise StoreError(
                         "Stale", "original serial has a different transition"
                     )
