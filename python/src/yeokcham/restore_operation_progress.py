@@ -49,6 +49,18 @@ class OperationAction(StrEnum):
     CANCEL_RESUME = "cancel-resume"
     RECOVER = "recover"
     RECOVERY_PAUSE = "recovery-pause"
+    RECOVERY_MATERIALIZE = "recovery-materialize"
+    RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
+    RECOVERY_MATERIALIZE_RESUME = "recovery-materialize-resume"
+
+
+_RECOVERY_ACTIONS = (
+    OperationAction.RECOVER,
+    OperationAction.RECOVERY_PAUSE,
+    OperationAction.RECOVERY_MATERIALIZE,
+    OperationAction.RECOVERY_MATERIALIZE_PAUSE,
+    OperationAction.RECOVERY_MATERIALIZE_RESUME,
+)
 
 
 class PauseReason(StrEnum):
@@ -123,7 +135,11 @@ class OperationProgress:
         require(
             (
                 self.action
-                in (OperationAction.MATERIALIZE, OperationAction.COMMIT_RESUME)
+                in (
+                    OperationAction.MATERIALIZE,
+                    OperationAction.COMMIT_RESUME,
+                    OperationAction.RECOVERY_MATERIALIZE,
+                )
             )
             == (self.phase is OperationPhase.MATERIALIZED),
             Code.INVALID_CONTENT,
@@ -148,7 +164,13 @@ class OperationProgress:
             "inconsistent Cancelled event",
         )
         require(
-            (self.action is OperationAction.RECOVER)
+            (
+                self.action
+                in (
+                    OperationAction.RECOVER,
+                    OperationAction.RECOVERY_MATERIALIZE_RESUME,
+                )
+            )
             == (self.phase is OperationPhase.RECOVERY)
             and (self.action is OperationAction.RECOVERY_PAUSE)
             == (self.reason is PauseReason.RECOVERY_REQUESTED),
@@ -161,7 +183,10 @@ class OperationProgress:
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.CANCEL_REQUESTED,
             )
-        elif self.action is OperationAction.MATERIALIZE_PAUSE:
+        elif self.action in (
+            OperationAction.MATERIALIZE_PAUSE,
+            OperationAction.RECOVERY_MATERIALIZE_PAUSE,
+        ):
             valid = self.reason in (
                 *materialization_reasons,
                 PauseReason.DURABILITY_UNVERIFIED,

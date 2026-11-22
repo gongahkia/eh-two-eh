@@ -213,7 +213,12 @@ class RestoreCancelledStore(RestoreCompletedStore):
                         else origin is OperationPhase.PREPARED
                         or origin in _AFTER_CONFIRMATION
                     )
-                    if current.progress.serial != expected_serial or not eligible:
+                    if (
+                        current.progress.serial != expected_serial
+                        or current.progress.action
+                        is OperationAction.RECOVERY_MATERIALIZE
+                        or not eligible
+                    ):
                         raise StoreError(
                             "Stale", "Cancel needs the exact active restore serial"
                         )

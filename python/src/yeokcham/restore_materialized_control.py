@@ -8,6 +8,7 @@ from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
 from .observation import DEFAULT_LIMITS
 from .restore_apply_control import RestoreAction
 from .restore_operation_progress import MAX_SERIAL, RestoreOperationId
+from .restore_recovery_control import RecoveryIntentId
 from .restore_staged_plan import StagedPlanId, _digest, _encode
 
 
@@ -28,14 +29,30 @@ class MaterializedProof:
 
 def materialized_proof(
     operation: RestoreOperationId,
-    plan: StagedPlanId,
+    plan: StagedPlanId | RecoveryIntentId,
     state: SnapshotId,
     retained_state: SnapshotId,
     first_serial: int,
     last_serial: int,
     observation: bytes,
     pairs: tuple[bytes, ...],
+    *,
+    generation: int = 0,
 ) -> MaterializedProof:
+    require(
+        type(generation) is int
+        and (
+            (generation == 0 and type(plan) is StagedPlanId)
+            or (
+                0 < generation <= MAX_SERIAL
+                and type(plan) is RecoveryIntentId
+                and first_serial == last_serial
+                and not pairs
+            )
+        ),
+        Code.INVALID_CONTENT,
+        "invalid Materialized generation or intent",
+    )
     require(
         type(first_serial) is int
         and type(last_serial) is int
@@ -59,7 +76,7 @@ def materialized_proof(
             4,
             1,
             operation.raw,
-            0,
+            generation,
             plan.raw,
             first_serial,
             last_serial,

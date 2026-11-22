@@ -229,6 +229,7 @@ class RestoreCommittedStore(RestoreMaterializedStore):
                 elif (
                     current.progress.serial != expected_serial
                     or current.progress.phase is not OperationPhase.MATERIALIZED
+                    or proof is None
                 ):
                     raise StoreError(
                         "Stale", "Committed needs the exact Materialized serial"

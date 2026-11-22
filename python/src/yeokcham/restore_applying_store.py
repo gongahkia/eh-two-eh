@@ -24,6 +24,7 @@ from .restore_apply_control import (
 from .restore_apply_native import ApplySyncError, NativeApplication
 from .restore_materialized_native import NativeMaterialization
 from .restore_operation_progress import (
+    _RECOVERY_ACTIONS,
     MAX_SERIAL,
     OperationAction,
     OperationPhase,
@@ -144,10 +145,9 @@ def _lookup(
         if op.progress.phase not in (
             OperationPhase.PREPARED,
             OperationPhase.CANCELLED,
-            OperationPhase.RECOVERY,
         ) and op.progress.action not in (
             OperationAction.CANCEL_PAUSE,
-            OperationAction.RECOVERY_PAUSE,
+            *_RECOVERY_ACTIONS,
         ):
             raise StoreError("InvalidStore", "Applying operation lacks confirmation")
         return _Application(op, inputs, state, prepared, None, 0)
@@ -163,7 +163,6 @@ def _lookup(
                 OperationPhase.MATERIALIZED,
                 OperationPhase.COMMITTED,
                 OperationPhase.COMPLETED,
-                OperationPhase.RECOVERY,
             )
             or op.progress.action
             in (
@@ -171,7 +170,7 @@ def _lookup(
                 OperationAction.MATERIALIZE_PAUSE,
                 OperationAction.COMMIT_PAUSE,
                 OperationAction.COMPLETE_PAUSE,
-                OperationAction.RECOVERY_PAUSE,
+                *_RECOVERY_ACTIONS,
             )
         )
     ):
@@ -357,11 +356,7 @@ class RestoreApplyingReader(RestorePreparedReader):
             blocker = active.operation.progress.reason
             if (
                 active.acknowledged < active.total
-                and active.operation.progress.action
-                not in (
-                    OperationAction.RECOVER,
-                    OperationAction.RECOVERY_PAUSE,
-                )
+                and active.operation.progress.action not in _RECOVERY_ACTIONS
             ):
                 try:
                     classification = _native(metadata, active).classify(

@@ -19,6 +19,7 @@ from .object_files import StoreError
 from .observation import RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
 from .restore_operation_progress import (
+    _RECOVERY_ACTIONS,
     MAX_SERIAL,
     OperationAction,
     OperationPhase,
@@ -149,14 +150,13 @@ def _lookup_prepared(
             OperationPhase.COMMITTED,
             OperationPhase.COMPLETED,
             OperationPhase.CANCELLED,
-            OperationPhase.RECOVERY,
         ) or operation.progress.action in (
             OperationAction.APPLY_PAUSE,
             OperationAction.MATERIALIZE_PAUSE,
             OperationAction.COMMIT_PAUSE,
             OperationAction.COMPLETE_PAUSE,
             OperationAction.CANCEL_PAUSE,
-            OperationAction.RECOVERY_PAUSE,
+            *_RECOVERY_ACTIONS,
         ):
             raise StoreError(
                 "InvalidStore", "Prepared operation lacks its ownership row"
@@ -401,12 +401,13 @@ class RestorePreparedReader(RestoreRetentionReader):
                 op = _lookup_operation(metadata, db, space, key)
                 if op is None:
                     return None
-                if op.progress.phase in (
-                    OperationPhase.CANCELLED,
-                    OperationPhase.RECOVERY,
-                ) or op.progress.action in (
-                    OperationAction.CANCEL_PAUSE,
-                    OperationAction.RECOVERY_PAUSE,
+                if (
+                    op.progress.phase is OperationPhase.CANCELLED
+                    or op.progress.action
+                    in (
+                        OperationAction.CANCEL_PAUSE,
+                        *_RECOVERY_ACTIONS,
+                    )
                 ):
                     return RestoreRecoveryInspection(op, op.progress.reason)
                 found = None

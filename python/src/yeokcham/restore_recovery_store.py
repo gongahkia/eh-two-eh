@@ -45,6 +45,7 @@ _ORIGINS = (
     OperationAction.APPLY_PAUSE,
     OperationAction.MATERIALIZE_PAUSE,
     OperationAction.RECOVERY_PAUSE,
+    OperationAction.RECOVERY_MATERIALIZE_PAUSE,
 )
 
 
@@ -62,6 +63,12 @@ class RecoveryGeneration:
     operation: RestoreOperation
     draft: RecoveryDraft
     confirmation: RecoveryConfirmation
+
+
+class _RecoveryObservationChanged(StoreError):
+    def __init__(self, reason: PauseReason, detail: str):
+        super().__init__("Stale", detail)
+        self.reason = reason
 
 
 class _RecoveryReaderMetadata(_CancelledReaderMetadata):
@@ -180,32 +187,42 @@ def _require_pause(db: sqlite3.Connection, context: _Application, serial: int) -
     _check_reserved(context.state, context.inputs, context.prepared)
 
 
-def _inputs(
-    db: sqlite3.Connection, context: _Application
-) -> tuple[int, tuple[_ProofRow, ...], tuple[bytes, ...]]:
-    operation = context.operation.identity.raw
-    previous = db.execute(
-        """SELECT generation,digest FROM restore_recovery_generation
+def _latest_generation(db: sqlite3.Connection, context: _Application) -> int:
+    row = db.execute(
+        """SELECT generation FROM restore_recovery_generation
            WHERE operation=? ORDER BY generation DESC LIMIT 1""",
-        (operation,),
+        (context.operation.identity.raw,),
     ).fetchone()
-    number = 1 if previous is None else previous[0] + 1
-    if number > MAX_SERIAL:
-        raise StoreError("Exhausted", "restore Recovery generation exhausted")
+    return 0 if row is None else row[0]
+
+
+def _prior_evidence(
+    db: sqlite3.Connection, context: _Application, number: int
+) -> tuple[tuple[_ProofRow, ...], tuple[bytes, ...]]:
     pairs = tuple(
         _ProofRow(*row)
         for row in db.execute(
             """SELECT ordinal,serial,digest,state,observation,wire FROM restore_applied_pair
                WHERE operation=? ORDER BY ordinal""",
-            (operation,),
+            (context.operation.identity.raw,),
         )
     )
     earlier = tuple(row.digest for row in pairs)
-    if previous is not None:
+    if number > 1:
         prior = _generation(db, context, number - 1)
-        if prior is None or prior.draft.intent.identity.raw != previous[1]:
+        if prior is None:
             raise StoreError("InvalidStore", "missing prior Recovery generation")
-        earlier += (previous[1],)
+        earlier += (prior.draft.intent.identity.raw,)
+    return pairs, earlier
+
+
+def _inputs(
+    db: sqlite3.Connection, context: _Application
+) -> tuple[int, tuple[_ProofRow, ...], tuple[bytes, ...]]:
+    number = _latest_generation(db, context) + 1
+    if number > MAX_SERIAL:
+        raise StoreError("Exhausted", "restore Recovery generation exhausted")
+    pairs, earlier = _prior_evidence(db, context, number)
     return number, pairs, earlier
 
 
@@ -227,7 +244,9 @@ def _requalify(
     number: int,
     pairs: tuple[_ProofRow, ...],
     earlier: tuple[bytes, ...],
-) -> None:
+    *,
+    sync: bool = False,
+) -> bytes:
     intent = draft.intent
     if intent.generation != number or intent.evidence != tuple(
         sorted((*earlier, draft.stage_digest))
@@ -246,18 +265,25 @@ def _requalify(
             "InvalidStore", "Recovery evidence differs from its pinned digest"
         )
     stored = _array(_decode_control(live_wire), 12)
-    with survey_recovery(metadata, context) as fresh:
+    with survey_recovery(metadata, context, sync=sync) as fresh:
         observed = _array(_decode_control(fresh.observation), 12)
         if (
-            fresh.observed != intent.result
-            or fresh.stage.snapshot != draft.stage_state
+            fresh.stage.snapshot != draft.stage_state
             or fresh.stage_evidence != retained_wire
+        ):
+            raise _RecoveryObservationChanged(
+                PauseReason.RETENTION_UNVERIFIED,
+                "Recovery retained observation changed",
+            )
+        if (
+            fresh.observed != intent.result
             or observed[:6] != stored[:6]
             or observed[9:] != stored[9:]
         ):
-            raise StoreError(
-                "Stale", "Recovery observation changed before confirmation"
+            raise _RecoveryObservationChanged(
+                PauseReason.TARGET_UNVERIFIED, "Recovery live observation changed"
             )
+        return fresh.observation
 
 
 class RestoreRecoveryReader(RestoreCancelledReader):

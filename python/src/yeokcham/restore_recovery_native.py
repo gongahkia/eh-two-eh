@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 from . import _attachment_linux as native
@@ -14,8 +14,9 @@ from .attachment_writer import _native_errors
 from .errors import Code, ContentError
 from .identities import SnapshotId
 from .object_files import StoreError
-from .restore_apply_native import _original_keys
+from .restore_apply_native import NativeApplication, _fsync, _original_keys
 from .restore_applying_store import _Application
+from .restore_materialized_native import MaterializationProblem, _survey_errors
 from .restore_prepared_store import _private_stage
 from .restore_stage import load_state, surveyed
 from .restore_staged_plan import (
@@ -48,9 +49,31 @@ def stage_digest(raw: bytes) -> bytes:
     return _digest(b"restore-recovery-stage", b"v1", raw)
 
 
+def _sync_tree(
+    native_app: NativeApplication, root: int, tree: obs.ObservedDirectory
+) -> None:
+    evidence = tree.evidence
+    entries = {entry.path: entry for entry in evidence.entries}
+    entries[()] = obs.ObservedEntry((), evidence.root, None, evidence.root_key)
+    native_app._check_entries(root, b".", entries, sync=True)
+
+
+def _matches(before: obs.ObservedDirectory, after: obs.ObservedDirectory) -> bool:
+    left, right = before.evidence, after.evidence
+    return (before.snapshot, left.root, left.ancestry, left.entries) == (
+        after.snapshot,
+        right.root,
+        right.ancestry,
+        right.entries,
+    )
+
+
 @contextmanager
 def survey_recovery(
-    metadata: _AttachmentMetadata, context: _Application
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    *,
+    sync: bool = False,
 ) -> Iterator[RecoverySurvey]:
     staged = context.prepared.staged
     private = _private_stage(metadata, context.inputs)
@@ -87,6 +110,7 @@ def survey_recovery(
             include_native_keys=True,
             protected=metadata._protected_directories(),
         ) as live_result,
+        ExitStack() as fresh_live_lifetime,
     ):
         stage = surveyed(staged_result)
         live = surveyed(live_result)
@@ -124,6 +148,32 @@ def survey_recovery(
                 _observation_entries(stage_state, stage.evidence, stage_keys),
             ]
         )
+        if sync:
+            native_app = NativeApplication(
+                metadata, context.inputs, staged, retained_only=True
+            )
+            with _survey_errors("target"), native_app.binding() as chain:
+                _sync_tree(native_app, chain[-1], live)
+            with _survey_errors("retention"), bind_stage() as chain:
+                _sync_tree(native_app, chain[-1], stage)
+                _fsync(chain[-2])
+            metadata._event("restore-keep-current-synced")
+            with _survey_errors("target"):
+                after = surveyed(
+                    fresh_live_lifetime.enter_context(
+                        observe_attached(
+                            attachment.claim,
+                            attachment.seal,
+                            include_native_keys=True,
+                            protected=metadata._protected_directories(),
+                        )
+                    )
+                )
+                if not _matches(live, after):
+                    raise MaterializationProblem(
+                        "target", "live Recovery State changed after sync"
+                    )
+                live = after
         with obs._observe_bound(
             b"earlier restore stage",
             bind_stage,
@@ -132,17 +182,11 @@ def survey_recovery(
             native_key=private._key,
         ) as rechecked:
             current = surveyed(rechecked)
-            if (
-                current.snapshot,
-                current.evidence.root,
-                current.evidence.ancestry,
-                current.evidence.entries,
-            ) != (
-                stage.snapshot,
-                stamp,
-                stage.evidence.ancestry,
-                stage.evidence.entries,
-            ):
+            if not _matches(stage, current):
+                if sync:
+                    raise MaterializationProblem(
+                        "retention", "earlier restore stage changed after sync"
+                    )
                 raise ContentError(
                     Code.INTEGRITY, "earlier restore stage changed during survey"
                 )
