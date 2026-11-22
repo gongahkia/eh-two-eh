@@ -68,6 +68,7 @@ Write = Literal[
     "restore-safety-action",
     "restore-safety-materialized",
     "restore-safety-switch",
+    "restore-safety-done",
     "restore-keep-current",
     "restore-keep-switch",
     "restore-keep-done",

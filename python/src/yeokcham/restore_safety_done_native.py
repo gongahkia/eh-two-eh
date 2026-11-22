@@ -1,0 +1,87 @@
+"""Freshly verify and sync both retained Safety stages."""
+
+from . import codec
+from .attachment_reader import _AttachmentMetadata
+from .identities import SnapshotId
+from .restore_applying_store import _Application
+from .restore_materialized_native import MaterializationProblem, _survey_errors
+from .restore_recovery_native import verify_recovery_retention
+from .restore_safety_materialized_native import (
+    NativeSafetyMaterialization,
+    SafetyInventories,
+)
+from .restore_safety_materialized_store import _Coverage
+from .restore_staged_plan import _digest, _encode, _timestamp
+
+
+def numbered_digest(evidence: bytes) -> bytes:
+    return _digest(b"restore-safety-done-stage", b"v1", evidence)
+
+
+def verify_stages(
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    coverage: _Coverage,
+    retained: SnapshotId,
+    live: bytes,
+    historical: bytes,
+    inventories: SafetyInventories,
+) -> tuple[bytes, bytes]:
+    plan = coverage.ready.plan
+    expected = plan.draft.stage_state
+    earlier = verify_recovery_retention(metadata, context, expected, historical)
+    with _survey_errors("retention"):
+        native = NativeSafetyMaterialization(
+            metadata,
+            context.inputs,
+            plan,
+            live,
+            inventories,
+            retained_only=True,
+        )
+    numbered = native._retained(coverage.actions, sync=True)
+    metadata._event("restore-safety-retention-synced")
+    if (
+        verify_recovery_retention(metadata, context, expected, historical, sync=False)
+        != earlier
+    ):
+        raise MaterializationProblem(
+            "retention", "earlier originals changed while verifying both Safety stages"
+        )
+    native._recheck_retained(numbered)
+
+    root = numbered.root
+    slots: list[codec.Value] = []
+    for leaf, sample in sorted(numbered.slots.items()):
+        members: list[codec.Value] = []
+        for path, entry in sorted(sample.entries.items()):
+            assert entry.key is not None
+            stamp = entry.stamp
+            members.append(
+                [
+                    list(path),
+                    entry.key.value(),
+                    stamp.mode,
+                    stamp.size,
+                    _timestamp(stamp.modified_ns),
+                    _timestamp(stamp.changed_ns),
+                ]
+            )
+        slots.append([leaf, sample.image.value(), members])
+    evidence = _encode(
+        [
+            1,
+            plan.intent.operation.raw,
+            plan.intent.generation,
+            plan.stage.value(),
+            retained.raw,
+            [
+                root.mode,
+                root.links,
+                _timestamp(root.modified_ns),
+                _timestamp(root.changed_ns),
+            ],
+            slots,
+        ]
+    )
+    return evidence, earlier
