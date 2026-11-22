@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.22 records **Materialized** for **Restore safety State** in fresh `attached-restore-safety-materialized-v1` stores. It verifies every acknowledged pair, the complete live safety State and the originals in both the numbered slots and the earlier stage. One transaction records the proof and its pair references under the original key and serial. Verification failures pause under the same owner. [Safety Materialized report](M2_3B22_RESTORE_SAFETY_MATERIALIZED_REPORT.md) · [Safety Materialized API](../../../python/src/yeokcham/restore_safety_materialized_store.py)
+
 M2.3B.21 applies all confirmed **Restore safety State** actions in order in fresh `attached-restore-safety-moves-v1` stores. Before a later move, the writer verifies the earlier installed images and retained originals against the pinned live and numbered-stage evidence. Each acknowledgment records both inventories and replays under the original key and input serial. Drift leaves the Space owned by the same paused generation. [Ordered moves report](M2_3B21_RESTORE_SAFETY_MOVES_REPORT.md) · [Ordered moves API](../../../python/src/yeokcham/restore_safety_moves_store.py)
 
 M2.3B.20 applies and acknowledges the first **Restore safety State** action in fresh `attached-restore-safety-action-v1` stores. The writer verifies the numbered stage and live pre-pair, records the exact authority, and preserves any displaced original in its bound slot. An interrupted retry under the original key and serial recognizes the exact post-pair before acknowledgment. A mismatch or failed sync after authority pauses under the same generation. [First-action report](M2_3B20_RESTORE_SAFETY_ACTION_REPORT.md) · [First-action API](../../../python/src/yeokcham/restore_safety_action_store.py)
@@ -48,12 +50,12 @@ M2.3B.4 passed writable admission, absent-only publication and original-token re
 
 The qualified host is Linux x86-64 `7.2.15-1-omarchy`, glibc 2.44, local noatime Btrfs `/home`, CPython 3.14.8 and the exact SQLite 3.54.0 build. Use an admitted test interpreter. Keep Btrfs fixtures and logs outside the checkout. Run pytest with `PYTHONPATH=python/src`, `PYTHONDONTWRITEBYTECODE=1`, a disposable `HYPOTHESIS_STORAGE_DIRECTORY`, `-p no:cacheprovider` and an external `--basetemp`. Run Ruff lint/format, strict mypy and `make docs-check`.
 
-Regression checks passed all 902 Python tests and 553 Hypothesis examples. The installed wheel replayed a later Safety action after interruption and preserved the earlier exchange and both retained files. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
+Regression checks passed all 922 Python tests and 553 Hypothesis examples. The installed wheel replayed a lost Safety Materialized reply and verified both retained stages. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
 
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Read the Restore safety State ordered moves report and the operation contract’s Recovery rules before implementing Materialized for this mode. Independently verify the complete safety State, all acknowledged action pairs, and retained originals in every relevant stage. Keep the original owner and exact generation through the proof.
+2. Read the Safety Materialized report and the operation contract’s Recovery rules before implementing Switched for this mode. The exact Safety generation and its proof bind the original safety State and any reserved recovery Save. Keep the original owner and key through the metadata transition.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
