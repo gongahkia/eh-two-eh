@@ -21,6 +21,7 @@ class OperationPhase(StrEnum):
     APPLYING = "applying"
     MATERIALIZED = "materialized"
     COMMITTED = "committed"
+    COMPLETED = "completed"
 
 
 class OperationAction(StrEnum):
@@ -38,6 +39,9 @@ class OperationAction(StrEnum):
     COMMIT = "commit"
     COMMIT_PAUSE = "commit-pause"
     COMMIT_RESUME = "commit-resume"
+    COMPLETE = "complete"
+    COMPLETE_PAUSE = "complete-pause"
+    COMPLETE_RESUME = "complete-resume"
 
 
 class PauseReason(StrEnum):
@@ -117,10 +121,16 @@ class OperationProgress:
             "inconsistent Materialized event",
         )
         require(
-            (self.action is OperationAction.COMMIT)
+            (self.action in (OperationAction.COMMIT, OperationAction.COMPLETE_RESUME))
             == (self.phase is OperationPhase.COMMITTED),
             Code.INVALID_CONTENT,
             "inconsistent Committed event",
+        )
+        require(
+            (self.action is OperationAction.COMPLETE)
+            == (self.phase is OperationPhase.COMPLETED),
+            Code.INVALID_CONTENT,
+            "inconsistent Completed event",
         )
         if self.action is OperationAction.APPLY_PAUSE:
             valid = self.reason in (
@@ -135,6 +145,13 @@ class OperationProgress:
             )
         elif self.action is OperationAction.COMMIT_PAUSE:
             valid = self.reason in (
+                PauseReason.EVIDENCE_UNAVAILABLE,
+                PauseReason.DURABILITY_UNVERIFIED,
+                PauseReason.SPACE_CHANGED,
+            )
+        elif self.action is OperationAction.COMPLETE_PAUSE:
+            valid = self.reason in (
+                PauseReason.RETENTION_UNVERIFIED,
                 PauseReason.EVIDENCE_UNAVAILABLE,
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,

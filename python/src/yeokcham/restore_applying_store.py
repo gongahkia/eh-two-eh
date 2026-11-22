@@ -154,12 +154,14 @@ def _lookup(
                 OperationPhase.APPLYING,
                 OperationPhase.MATERIALIZED,
                 OperationPhase.COMMITTED,
+                OperationPhase.COMPLETED,
             )
             or op.progress.action
             in (
                 OperationAction.APPLY_PAUSE,
                 OperationAction.MATERIALIZE_PAUSE,
                 OperationAction.COMMIT_PAUSE,
+                OperationAction.COMPLETE_PAUSE,
             )
         )
     ):
@@ -183,6 +185,9 @@ def _lookup(
                 OperationAction.COMMIT,
                 OperationAction.COMMIT_PAUSE,
                 OperationAction.COMMIT_RESUME,
+                OperationAction.COMPLETE,
+                OperationAction.COMPLETE_PAUSE,
+                OperationAction.COMPLETE_RESUME,
             )
         )
     ):

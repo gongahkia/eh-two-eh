@@ -96,6 +96,9 @@ def _read_materialized(
         OperationAction.COMMIT,
         OperationAction.COMMIT_PAUSE,
         OperationAction.COMMIT_RESUME,
+        OperationAction.COMPLETE,
+        OperationAction.COMPLETE_PAUSE,
+        OperationAction.COMPLETE_RESUME,
     )
     if raw is None:
         if op.progress.action in materialized_actions:
@@ -322,7 +325,12 @@ class RestoreMaterializedReader(RestoreApplyingReader):
                 pairs = _coverage(db, active, materialized=True)
             result = _load_materialized(metadata, active, row, pairs)
             if verify:
-                if active.operation.progress.phase is not OperationPhase.COMMITTED:
+                if active.operation.progress.action not in (
+                    OperationAction.COMMIT,
+                    OperationAction.COMPLETE,
+                    OperationAction.COMPLETE_PAUSE,
+                    OperationAction.COMPLETE_RESUME,
+                ):
                     _check_reserved(active.state, active.inputs, active.prepared)
                 _verify_closures(metadata, active, pairs)
                 metadata._verify(SnapshotId(row.retained))

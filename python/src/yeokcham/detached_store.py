@@ -58,6 +58,7 @@ Write = Literal[
     "restore-action",
     "restore-materialized",
     "restore-commit",
+    "restore-complete",
 ]
 
 
@@ -645,7 +646,9 @@ class DetachedStore:
         content.Verifier(get).snapshot(snapshot, max_file_bytes=0)
         self._verify(snapshot)
 
-    def _admit_save(self, connection: sqlite3.Connection, space: WorkspaceId) -> None:
+    def _require_unowned(
+        self, connection: sqlite3.Connection, space: WorkspaceId
+    ) -> None:
         pass
 
     def append_capture(
@@ -674,7 +677,7 @@ class DetachedStore:
                         "RequestMismatch", "same key has different frozen arguments"
                     )
                 if request is None or request.result is None:
-                    self._admit_save(connection, space)
+                    self._require_unowned(connection, space)
                     if self._state(connection, space) != expected:
                         raise StoreError("Stale", "Space preimage changed")
                 if request is None:

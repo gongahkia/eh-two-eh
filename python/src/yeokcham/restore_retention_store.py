@@ -15,7 +15,7 @@ from .identities import RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .observation import ObservationRefused, RawPath
 from .private_store import _key, _workspace_id
-from .restore_operation_progress import MAX_SERIAL, RestoreOperationId
+from .restore_operation_progress import MAX_SERIAL, OperationPhase, RestoreOperationId
 from .restore_operation_store import (
     RestoreOperation,
     RestoreOperationReader,
@@ -244,6 +244,10 @@ class RestoreRetentionStore(RestoreOperationStore):
                     )
                 retained = _lookup_checkpoint(db, operation, capture_key)
                 if retained is None:
+                    if operation.progress.phase is OperationPhase.COMPLETED:
+                        raise StoreError(
+                            "Stale", "Completed restore retention is closed"
+                        )
                     if expected_serial != operation.progress.serial:
                         raise StoreError("Stale", "restore operation serial changed")
                     _, evidence = _inputs(metadata, db, operation)

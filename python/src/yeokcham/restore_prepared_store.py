@@ -86,16 +86,15 @@ class _PreparedWriterMetadata(_RetentionWriterMetadata):
     _marker_prefix = restore_prepared_schema.MARKER
     _expected_schema = staticmethod(restore_prepared_schema.expected_schema)
     _install_schema = staticmethod(restore_prepared_schema.install)
+    _active_owner = "restore_prepared"
 
-    def _admit_save(self, connection: sqlite3.Connection, space: WorkspaceId) -> None:
-        _require_unowned(connection, space)
-
-
-def _require_unowned(db: sqlite3.Connection, space: WorkspaceId) -> None:
-    if db.execute(
-        "SELECT 1 FROM restore_prepared WHERE space=?", (space.raw,)
-    ).fetchone():
-        raise StoreError("Busy", "Prepared restore owns the Space")
+    def _require_unowned(
+        self, connection: sqlite3.Connection, space: WorkspaceId
+    ) -> None:
+        if connection.execute(
+            f"SELECT 1 FROM {self._active_owner} WHERE space=?", (space.raw,)
+        ).fetchone():
+            raise StoreError("Busy", "Prepared restore owns the Space")
 
 
 def _stage_inputs(
@@ -148,10 +147,12 @@ def _lookup_prepared(
             OperationPhase.APPLYING,
             OperationPhase.MATERIALIZED,
             OperationPhase.COMMITTED,
+            OperationPhase.COMPLETED,
         ) or operation.progress.action in (
             OperationAction.APPLY_PAUSE,
             OperationAction.MATERIALIZE_PAUSE,
             OperationAction.COMMIT_PAUSE,
+            OperationAction.COMPLETE_PAUSE,
         ):
             raise StoreError(
                 "InvalidStore", "Prepared operation lacks its ownership row"
@@ -469,7 +470,7 @@ class RestorePreparedStore(RestoreRetentionStore):
                     )
                 found = _lookup_stage(metadata, db, op)
                 if found is None:
-                    _require_unowned(db, space)
+                    metadata._require_unowned(db, space)
                     state, inputs = _stage_inputs(metadata, db, op, capture_key)
                     _require_pending(op, state, expected_serial)
                     if inputs.checkpoint.serial != expected_serial:
@@ -560,7 +561,7 @@ class RestorePreparedStore(RestoreRetentionStore):
                     )
                 prepared = _lookup_prepared(db, op, staged)
                 if prepared is None:
-                    _require_unowned(db, space)
+                    metadata._require_unowned(db, space)
                     _require_pending(op, state, expected_serial)
             if prepared is not None:
                 if prepared.operation.progress.serial != expected_serial + 1:

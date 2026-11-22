@@ -73,18 +73,24 @@ def _read_committed(
            FROM restore_committed WHERE operation=?""",
         (op.identity.raw,),
     ).fetchone()
+    switched = op.progress.action in (
+        OperationAction.COMMIT,
+        OperationAction.COMPLETE_PAUSE,
+        OperationAction.COMPLETE_RESUME,
+        OperationAction.COMPLETE,
+    )
     if row is None:
-        if op.progress.phase is OperationPhase.COMMITTED:
+        if switched:
             raise StoreError("InvalidStore", "Committed operation lacks its result")
         return None
     intent = op.plan.intent
     reserved = context.prepared.reserved_sequence
     if (
         materialized is None
-        or op.progress.action is not OperationAction.COMMIT
-        or row
+        or not switched
+        or not 0 < row[0] <= op.progress.serial
+        or row[1:]
         != (
-            op.progress.serial,
             materialized.digest,
             intent.workspace.raw,
             op.plan.key,
@@ -96,6 +102,11 @@ def _read_committed(
     ):
         raise StoreError(
             "InvalidStore", "Committed result differs from the exact Materialized Plan"
+        )
+    committed = _at_serial(db, op, row[0])
+    if committed.progress.action is not OperationAction.COMMIT:
+        raise StoreError(
+            "InvalidStore", "restore result lacks the original switch event"
         )
     target = metadata._capture(db, intent.target)
     safety = None
@@ -113,7 +124,7 @@ def _read_committed(
             raise StoreError(
                 "InvalidStore", "safety Save differs from its restore reservation"
             )
-    return CommitResult(op, RestoreReceipt(target, safety, row[-1]))
+    return CommitResult(committed, RestoreReceipt(target, safety, row[-1]))
 
 
 def _verify_commit(
