@@ -258,6 +258,7 @@ def test_actual_rollback_recovery_after_sigkill_during_activation(
         AttachmentReader.open(job.store, REPO)
     assert journal.read_bytes() == before
     with AttachmentWriter.open(job.store, REPO) as writer:
+        assert writer._metadata.workspace(SPACE).cursor is None
         assert active_rows(job) == []
         result = retry(writer, job)
     assert active_rows(job) == [(result.claim.raw, result.seal.raw)]

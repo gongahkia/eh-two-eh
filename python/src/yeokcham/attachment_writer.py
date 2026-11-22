@@ -83,35 +83,56 @@ class _WritableMetadata(_AttachmentMetadata):
 
     @contextmanager
     def _connected(self, *, read_only: bool) -> Iterator[sqlite3.Connection]:
-        if read_only:
+        if read_only and not native._present(
+            self._files.root, (DB + "-journal").encode("ascii")
+        ):
             with super()._connected(read_only=True) as db:
                 yield db
             return
         # Admit the frozen schema and repository from the pinned main image
-        # before SQLite can recover a rollback journal at the pathname.
+        # before SQLite evaluates a rollback journal at the pathname.
         with self._inspect_image(allow_rollback_journal=True):
             pass
         self._check_member()
-        with closing(
-            sqlite3.connect(
-                (self.path / DB).as_uri() + "?mode=rw&vfs=unix",
-                uri=True,
-                autocommit=True,
-                timeout=self.timeout,
-            )
-        ) as db:
-            self._check_member()
-            self._check_sidecars(read_only=False)
-            db.execute("PRAGMA trusted_schema=OFF")
-            _configured(db)
-            if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
-                raise StoreError("InvalidStore", "unqualified attachment journal mode")
-            self._check_profile(db)
-            page_size = db.execute("PRAGMA page_size").fetchone()[0]
-            limit = MAX_METADATA_BYTES // page_size
-            if db.execute(f"PRAGMA max_page_count={limit}").fetchone() != (limit,):
-                raise ContentError(Code.RESOURCE_LIMIT, "attachment metadata page cap")
-            yield db
+        mode = "ro" if read_only else "rw"
+        try:
+            with closing(
+                sqlite3.connect(
+                    (self.path / DB).as_uri() + f"?mode={mode}&vfs=unix",
+                    uri=True,
+                    autocommit=True,
+                    timeout=self.timeout,
+                )
+            ) as db:
+                self._check_member()
+                self._check_sidecars(read_only=False)
+                db.execute("PRAGMA trusted_schema=OFF")
+                _configured(db, read_only=read_only)
+                if read_only:
+                    # SQLite may leave a cold journal after recovery. Only the
+                    # SQLite VFS can decide whether a read needs another recovery.
+                    db.execute("BEGIN")
+                if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+                    raise StoreError(
+                        "InvalidStore", "unqualified attachment journal mode"
+                    )
+                self._check_profile(db)
+                if not read_only:
+                    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                    limit = MAX_METADATA_BYTES // page_size
+                    if db.execute(f"PRAGMA max_page_count={limit}").fetchone() != (
+                        limit,
+                    ):
+                        raise ContentError(
+                            Code.RESOURCE_LIMIT, "attachment metadata page cap"
+                        )
+                yield db
+        except sqlite3.OperationalError as error:
+            if read_only and error.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise StoreError(
+                    "RecoveryRequired", "hot attachment journal"
+                ) from error
+            raise
 
     def _seal_database(self) -> None:
         # No live SQLite connection here. Closing another fd for the same
