@@ -26,9 +26,11 @@ from .restore_applying_store import (
     _lookup,
     _ProofRow,
     _publish_observation,
+    _read_evidence,
     _required,
 )
 from .restore_materialized_store import _event
+from .restore_numbered_retention import verify_numbered_stages
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import (
     RestoreOperation,
@@ -41,7 +43,6 @@ from .restore_recovery_native import verify_recovery_retention
 from .restore_recovery_store import (
     _latest_generation,
     _prior_evidence,
-    _read_evidence,
     _verify_recovery_pins,
 )
 from .restore_safety_action_native import NativeSafetyAction, safety_pair_stage_digest
@@ -228,6 +229,7 @@ def _native(
         )
     metadata._verify(plan.staged_state)
     verify_recovery_retention(metadata, context, plan.draft.stage_state, retained)
+    verify_numbered_stages(metadata, context, plan.draft.retained_stages, sync=True)
     previous = None
     if (checkpoint := move.previous) is not None:
         proof = _load_pair(
@@ -244,8 +246,18 @@ def _native(
                 "InvalidStore", "Safety checkpoint stage differs from its digest"
             )
         previous = (proof, stage_post)
+
+    def check_retained() -> None:
+        verify_numbered_stages(metadata, context, plan.draft.retained_stages)
+
     return NativeSafetyAction(
-        metadata, context.inputs, plan, live, stage, previous=previous
+        metadata,
+        context.inputs,
+        plan,
+        live,
+        stage,
+        previous=previous,
+        check_retained=check_retained if plan.draft.retained_stages else None,
     )
 
 
@@ -329,7 +341,10 @@ class RestoreSafetyActionStore(RestoreSafetyReadyStore):
     def _check_recovery_pause(
         self, db: sqlite3.Connection, context: _Application
     ) -> None:
-        if _attempt(db, context, _latest_generation(db, context)) is not None:
+        if (
+            not context.numbered_recovery
+            and _attempt(db, context, _latest_generation(db, context)) is not None
+        ):
             raise StoreError(
                 "RecoveryRequired",
                 "keep the Safety generation that owns its displaced files",
@@ -472,6 +487,7 @@ class RestoreSafetyActionStore(RestoreSafetyReadyStore):
                     draft.stage_state,
                     _read_evidence(metadata, draft.stage_evidence),
                 )
+                verify_numbered_stages(metadata, context, draft.retained_stages)
                 observation = _publish_observation(metadata, proof.observation)
             except (StoreError, ContentError, OSError) as error:
                 outcome = _event(

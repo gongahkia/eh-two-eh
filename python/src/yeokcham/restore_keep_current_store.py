@@ -17,6 +17,7 @@ from .restore_applying_store import (
     _equal,
     _lookup,
     _publish_observation,
+    _read_evidence,
     _required,
 )
 from .restore_materialized_control import MaterializedProof, materialized_proof
@@ -41,7 +42,6 @@ from .restore_recovery_store import (
     _generation,
     _latest_generation,
     _prior_evidence,
-    _read_evidence,
     _RecoveryObservationChanged,
     _RecoveryReaderMetadata,
     _RecoveryWriterMetadata,

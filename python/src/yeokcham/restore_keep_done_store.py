@@ -18,6 +18,7 @@ from .restore_applying_store import (
     _lookup,
     _ProofRow,
     _publish_observation,
+    _read_evidence,
     _required,
 )
 from .restore_committed_store import CommitResult
@@ -32,6 +33,7 @@ from .restore_keep_switched_store import (
     _select,
 )
 from .restore_materialized_store import _event, _reason
+from .restore_numbered_retention import verify_numbered_stages
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _expected_serial
@@ -39,7 +41,6 @@ from .restore_recovery_native import stage_digest, verify_recovery_retention
 from .restore_recovery_store import (
     RecoveryGeneration,
     _prior_evidence,
-    _read_evidence,
     _verify_recovery_pins,
 )
 
@@ -209,7 +210,10 @@ def _verify(
     contents = {proof.observation, draft.observation.raw, draft.stage_evidence.raw}
     contents.update(pair.observation for pair in pairs)
     _verify_pin_roots(metadata, roots, states, contents)
-    return verify_recovery_retention(metadata, context, draft.stage_state, historical)
+    verify_numbered_stages(metadata, context, draft.retained_stages, sync=True)
+    final = verify_recovery_retention(metadata, context, draft.stage_state, historical)
+    verify_numbered_stages(metadata, context, draft.retained_stages)
+    return final
 
 
 class RestoreKeepDoneReader(RestoreKeepSwitchedReader):

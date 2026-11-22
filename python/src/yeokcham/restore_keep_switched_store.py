@@ -25,6 +25,7 @@ from .restore_keep_current_store import (
     _record,
 )
 from .restore_materialized_store import _event, _reason
+from .restore_numbered_retention import verify_numbered_stages
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import (
     RestoreOperation,
@@ -201,6 +202,7 @@ def _verify(
     _verify_recovery_pins(
         metadata, context, confirmed.draft, proof.generation, pairs, earlier
     )
+    verify_numbered_stages(metadata, context, confirmed.draft.retained_stages)
 
 
 class RestoreKeepSwitchedReader(RestoreKeepCurrentReader):

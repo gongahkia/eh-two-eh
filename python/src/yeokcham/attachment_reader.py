@@ -51,6 +51,7 @@ class _AttachmentMetadata(DetachedStore):
     profile = attachment_schema.PROFILE
     _marker_prefix = attachment_schema.MARKER
     _allow_initialize = False
+    _numbered_recovery = False
     _expected_schema = staticmethod(attachment_schema.expected_schema)
 
     @staticmethod

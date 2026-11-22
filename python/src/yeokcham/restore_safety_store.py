@@ -22,6 +22,7 @@ from .restore_applying_store import (
     _lookup,
     _ProofRow,
     _publish_observation,
+    _read_evidence,
     _required,
 )
 from .restore_keep_done_store import (
@@ -31,6 +32,11 @@ from .restore_keep_done_store import (
     _KeepDoneWriterMetadata,
 )
 from .restore_materialized_store import _event, _verify_closures
+from .restore_numbered_retention import (
+    capture_numbered_stages,
+    prior_numbered_stages,
+    verify_numbered_stages,
+)
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import _append
 from .restore_prepared_store import _expected_serial, _private_stage
@@ -44,9 +50,9 @@ from .restore_recovery_store import (
     _generation,
     _inputs,
     _projection,
-    _read_evidence,
     _requalify,
     _require_pause,
+    _save_numbered_stages,
 )
 from .restore_safety_native import safety_stage_digest, survey_safety_stage
 from .restore_stage import PrivateStage, action_paths, load_state, stage_objects
@@ -196,6 +202,7 @@ def _verify_safety(
     )
     if (again.snapshot, again.evidence) != (stage.snapshot, stage.evidence):
         raise StoreError("Stale", "Safety stage changed during confirmation")
+    verify_numbered_stages(metadata, context, draft.retained_stages)
     actions = _actions(
         context.inputs, paths, live_keys, again.keys, plan.stage, generation=number
     )
@@ -257,6 +264,7 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 if existing is None:
                     _require_pause(db, context, expected_serial)
                     number, pairs, earlier = _inputs(db, context)
+                    prior_stages = prior_numbered_stages(db, context, number)
                     replay = None
                 elif existing.intent.mode is not RecoveryMode.RESTORE_SAFETY:
                     raise StoreError(
@@ -272,7 +280,14 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
             _verify_closures(metadata, context, pairs)
             safety = context.inputs.checkpoint.working
             target = load_state(safety, metadata._files.read, target=True)
-            with survey_recovery(metadata, context) as survey:
+            captured = capture_numbered_stages(metadata, context, prior_stages)
+            numbered = captured.stages
+            with survey_recovery(
+                metadata,
+                context,
+                numbered_keys=captured.retained_keys,
+                pending_originals=captured.pending_originals,
+            ) as survey:
                 _reservation(context, survey.observed, context.state.next_sequence)
                 source = load_state(survey.observed, survey.live.resolve)
                 paths, affected = action_paths(source, target)
@@ -310,7 +325,16 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                     survey.observation_digest,
                     safety,
                     safety,
-                    tuple(sorted((*earlier, prior_digest, staged.digest))),
+                    tuple(
+                        sorted(
+                            (
+                                *earlier,
+                                prior_digest,
+                                staged.digest,
+                                *(stage.digest for stage in numbered),
+                            )
+                        )
+                    ),
                     nonce,
                     RecoveryMode.RESTORE_SAFETY,
                     affected,
@@ -323,11 +347,13 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                     retained,
                     prior_digest,
                     survey.observed,
+                    numbered,
                 )
                 plan = SafetyPlan(
                     draft, stage_key, staged_state, staged_evidence, staged.digest
                 )
 
+            verify_numbered_stages(metadata, context, numbered)
             with metadata._transaction("restore-safety-draft") as db:
                 _equal(metadata, db, space, key, context)
                 db.execute(
@@ -341,6 +367,7 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                     "INSERT INTO restore_safety_stage VALUES(?,?,?,?,?,?,?,?)",
                     _stage_row(plan),
                 )
+                _save_numbered_stages(db, draft)
             return plan
 
     def begin_recovery(

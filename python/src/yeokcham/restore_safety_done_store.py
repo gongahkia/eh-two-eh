@@ -24,6 +24,7 @@ from .restore_committed_store import CommitResult
 from .restore_completed_store import CompletionReceipt, CompletionResult
 from .restore_keep_done_store import _pins, _verify_pin_roots
 from .restore_materialized_store import _event, _reason
+from .restore_numbered_retention import verify_numbered_stages
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_recovery_native import stage_digest
@@ -186,9 +187,12 @@ def _verify(
         *(item.stage.raw for item in coverage.checkpoints),
     }
     _verify_pin_roots(metadata, roots, states, contents)
-    return verify_stages(
+    verify_numbered_stages(metadata, context, plan.draft.retained_stages, sync=True)
+    final = verify_stages(
         metadata, context, coverage, retained, live, earlier, inventories
     )
+    verify_numbered_stages(metadata, context, plan.draft.retained_stages)
+    return final
 
 
 class RestoreSafetyDoneReader(RestoreSafetySwitchedReader):

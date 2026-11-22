@@ -10,7 +10,7 @@ from . import _observation_linux as linux
 from . import codec
 from . import observation as obs
 from .attached_observation import observe_attached
-from .attachment_control import _array
+from .attachment_control import NativeKey, _array
 from .attachment_reader import _AttachmentMetadata
 from .attachment_writer import _native_errors
 from .errors import Code, ContentError
@@ -174,6 +174,8 @@ def survey_recovery(
     context: _Application,
     *,
     sync: bool = False,
+    numbered_keys: frozenset[NativeKey] = frozenset(),
+    pending_originals: frozenset[NativeKey] = frozenset(),
 ) -> Iterator[RecoverySurvey]:
     staged = context.prepared.staged
     private = _private_stage(metadata, context.inputs)
@@ -201,7 +203,11 @@ def survey_recovery(
             for ordinal in range(context.total)
             if (action := context.action(ordinal)).before is not None
         }
-        accounted_for = {*live_keys.values(), *stage_keys.values()}
+        accounted_for = {*live_keys.values(), *stage_keys.values(), *numbered_keys}
+        if not pending_originals <= accounted_for:
+            raise StoreError(
+                "RecoveryRequired", "unlocated original from an interrupted Safety move"
+            )
         for path, key in _original_keys(staged.observation).items():
             if key not in accounted_for and any(
                 path[:length] in displaced for length in range(1, len(path) + 1)

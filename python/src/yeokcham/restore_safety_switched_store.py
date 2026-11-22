@@ -15,6 +15,7 @@ from .private_store import MAX_SEQUENCE, Capture, _key, _workspace_id
 from .restore_applying_store import _Application, _equal, _lookup, _required
 from .restore_committed_store import CommitResult, RestoreReceipt
 from .restore_materialized_store import _event, _reason
+from .restore_numbered_retention import verify_numbered_stages
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_recovery_store import _prior_evidence
@@ -317,6 +318,9 @@ class RestoreSafetySwitchedStore(RestoreSafetyMaterializedStore):
                 assert materialized.proof is not None
                 _verify_evidence(metadata, context, coverage, predecessors)
                 metadata._verify(materialized.proof.retained_state)
+                verify_numbered_stages(
+                    metadata, context, coverage.ready.plan.draft.retained_stages
+                )
             except (StoreError, ContentError, OSError) as error:
                 if resume:
                     raise

@@ -21,6 +21,7 @@ from .restore_applying_store import (
     _lookup,
     _ProofRow,
     _publish_observation,
+    _read_evidence,
     _required,
 )
 from .restore_materialized_control import (
@@ -30,6 +31,7 @@ from .restore_materialized_control import (
 )
 from .restore_materialized_native import MaterializationProblem, _survey_errors
 from .restore_materialized_store import MaterializationResult, _event, _reason
+from .restore_numbered_retention import verify_numbered_stages
 from .restore_operation_progress import (
     OperationAction,
     OperationPhase,
@@ -46,7 +48,6 @@ from .restore_recovery_native import verify_recovery_retention
 from .restore_recovery_store import (
     _latest_generation,
     _prior_evidence,
-    _read_evidence,
     _verify_recovery_pins,
 )
 from .restore_safety_action_native import safety_pair_stage_digest
@@ -339,6 +340,7 @@ def _verify(
     live, retained, inventories = _verify_evidence(
         metadata, context, coverage, predecessors
     )
+    verify_numbered_stages(metadata, context, plan.draft.retained_stages, sync=sync)
     older = verify_recovery_retention(
         metadata,
         context,
@@ -351,6 +353,7 @@ def _verify(
             metadata, context.inputs, plan, live, inventories
         )
     observation = native.verify(intent.result, coverage.actions, sync=sync)
+    verify_numbered_stages(metadata, context, plan.draft.retained_stages)
     if (
         verify_recovery_retention(
             metadata,

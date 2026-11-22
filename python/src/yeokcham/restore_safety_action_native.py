@@ -1,6 +1,7 @@
 """Classify a Safety action against both complete sealed inventories."""
 
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import codec
@@ -205,6 +206,7 @@ class NativeSafetyAction(NativeApplication):
         stage_evidence: bytes,
         *,
         previous: tuple[AppliedPair, bytes] | None = None,
+        check_retained: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             metadata,
@@ -220,6 +222,7 @@ class NativeSafetyAction(NativeApplication):
             self.live_inventory = _live_inventory(pair.observation)
             self.stage_inventory = _read_stage_inventory(plan, pair.ordinal, stage)
         self.plan = plan
+        self._check_retained = check_retained
         self._record_stage = False
         self._post_stage: bytes | None = None
 
@@ -236,8 +239,10 @@ class NativeSafetyAction(NativeApplication):
         return pair, self._post_stage
 
     def _rename(self, action: RestoreAction, live: int, stage: int) -> None:
-        if action.ordinal:
-            # Recheck the acknowledged prefix after syncing the current pair.
+        if self._check_retained is not None:
+            self._check_retained()
+        if action.ordinal or self._check_retained is not None:
+            # Recheck the current inventory after syncing or surveying older stages.
             with self._survey(action) as pre:
                 if self._classify(action, pre) is not PairClass.PRE:
                     raise StoreError(

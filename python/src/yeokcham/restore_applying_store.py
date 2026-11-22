@@ -84,6 +84,7 @@ class _Application:
     started: RestoreOperation | None
     acknowledged: int
     recovery_reservation: int | None
+    numbered_recovery: bool
 
     @property
     def expected_next(self) -> int | None:
@@ -164,7 +165,16 @@ def _lookup(
             *_RECOVERY_ACTIONS,
         ):
             raise StoreError("InvalidStore", "Applying operation lacks confirmation")
-        return _Application(op, inputs, state, prepared, None, 0, recovery_reservation)
+        return _Application(
+            op,
+            inputs,
+            state,
+            prepared,
+            None,
+            0,
+            recovery_reservation,
+            metadata._numbered_recovery,
+        )
     serial, wire, actions = row
     if (
         not prepared.operation.progress.serial < serial <= op.progress.serial
@@ -217,7 +227,14 @@ def _lookup(
     ):
         raise StoreError("InvalidStore", "invalid Applying progress or proof sequence")
     return _Application(
-        op, inputs, state, prepared, started, count, recovery_reservation
+        op,
+        inputs,
+        state,
+        prepared,
+        started,
+        count,
+        recovery_reservation,
+        metadata._numbered_recovery,
     )
 
 
@@ -290,6 +307,17 @@ def _load_pair(
             "InvalidStore", f"invalid restore post-pair: {error}"
         ) from error
     return pair
+
+
+def _read_evidence(metadata: _AttachmentMetadata, identity: ContentId) -> bytes:
+    value = (
+        content.Verifier(metadata._files.read)
+        .content(identity, max_bytes=_MAX_CONTROL)
+        .data
+    )
+    if value is None:
+        raise StoreError("InvalidStore", "Recovery evidence exceeds the control bound")
+    return value
 
 
 def _publish_observation(
