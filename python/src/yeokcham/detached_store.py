@@ -64,6 +64,8 @@ Write = Literal[
     "restore-recovery",
     "restore-safety-draft",
     "restore-safety-ready",
+    "restore-safety-attempt",
+    "restore-safety-action",
     "restore-keep-current",
     "restore-keep-switch",
     "restore-keep-done",

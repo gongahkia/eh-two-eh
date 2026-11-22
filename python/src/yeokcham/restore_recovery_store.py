@@ -508,6 +508,11 @@ class RestoreRecoveryStore(RestoreCancelledStore):
                 _append(db, outcome)
             return RecoveryGeneration(outcome, draft, confirmation)
 
+    def _check_recovery_pause(
+        self, db: sqlite3.Connection, context: _Application
+    ) -> None:
+        pass
+
     def pause_recovery(
         self, space: WorkspaceId, *, key: bytes, expected_serial: int
     ) -> RestoreOperation:
@@ -535,6 +540,8 @@ class RestoreRecoveryStore(RestoreCancelledStore):
                         "Stale",
                         "pause needs the exact active Recovery or paused proposal",
                     )
+                if replay is None:
+                    self._check_recovery_pause(db, context)
             if replay is not None:
                 if replay.progress.action is not OperationAction.RECOVERY_PAUSE:
                     raise StoreError(

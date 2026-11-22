@@ -50,6 +50,9 @@ class OperationAction(StrEnum):
     RECOVER = "recover"
     RECOVER_SAFETY = "recover-safety"
     RECOVERY_SAFETY_READY = "recovery-safety-ready"
+    RECOVERY_SAFETY_ACK = "recovery-safety-ack"
+    RECOVERY_SAFETY_PAUSE = "recovery-safety-pause"
+    RECOVERY_SAFETY_RESUME = "recovery-safety-resume"
     RECOVERY_PAUSE = "recovery-pause"
     RECOVERY_MATERIALIZE = "recovery-materialize"
     RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
@@ -66,6 +69,9 @@ _RECOVERY_ACTIONS = (
     OperationAction.RECOVER,
     OperationAction.RECOVER_SAFETY,
     OperationAction.RECOVERY_SAFETY_READY,
+    OperationAction.RECOVERY_SAFETY_ACK,
+    OperationAction.RECOVERY_SAFETY_PAUSE,
+    OperationAction.RECOVERY_SAFETY_RESUME,
     OperationAction.RECOVERY_PAUSE,
     OperationAction.RECOVERY_MATERIALIZE,
     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
@@ -198,6 +204,8 @@ class OperationProgress:
                     OperationAction.RECOVER,
                     OperationAction.RECOVER_SAFETY,
                     OperationAction.RECOVERY_SAFETY_READY,
+                    OperationAction.RECOVERY_SAFETY_ACK,
+                    OperationAction.RECOVERY_SAFETY_RESUME,
                     OperationAction.RECOVERY_MATERIALIZE_RESUME,
                 )
             )
@@ -207,7 +215,12 @@ class OperationProgress:
             Code.INVALID_CONTENT,
             "inconsistent Recovery event",
         )
-        if self.action is OperationAction.APPLY_PAUSE:
+        if self.action is OperationAction.RECOVERY_SAFETY_PAUSE:
+            valid = self.reason in (
+                PauseReason.PAIR_UNVERIFIED,
+                PauseReason.DURABILITY_UNVERIFIED,
+            )
+        elif self.action is OperationAction.APPLY_PAUSE:
             valid = self.reason in (
                 PauseReason.PAIR_UNVERIFIED,
                 PauseReason.DURABILITY_UNVERIFIED,
