@@ -6,10 +6,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
+from . import _attachment_linux as native
 from . import codec, restore_prepared_schema
 from .attached_observation import observe_attached
 from .attachment_control import NativeKey
 from .attachment_reader import _AttachmentMetadata
+from .attachment_writer import _native_errors, _store_overlap
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import RepositoryId, WorkspaceId
@@ -191,9 +193,16 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
 
 
 def _private(metadata: _AttachmentMetadata, inputs: StageInputs) -> PrivateStage:
-    return PrivateStage(
-        metadata._files, inputs.operation.identity, inputs.binding.keys[-1]
-    )
+    claim, seal = inputs.attachment.claim, inputs.attachment.seal
+    assert seal is not None
+    with _native_errors():
+        _store_overlap(metadata.path, claim.parent, claim.staging)
+    placement = native.inspect(claim, seal, metadata._protected_directories())
+    if placement is not native.Placement.DESTINATION:
+        raise StoreError(
+            "RecoveryRequired", f"restore attachment placement: {placement.value}"
+        )
+    return PrivateStage(metadata._files, inputs.operation.identity, seal.root)
 
 
 def _survey_plan(

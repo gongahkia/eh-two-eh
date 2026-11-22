@@ -383,6 +383,22 @@ def test_alias_of_actual_symlink_original_refuses_staging(operation):
     assert not generation(path, original).exists()
 
 
+def test_relocated_store_cannot_stage_inside_the_excluded_git_tree(operation):
+    _, path, work, original, _, _, _ = operation
+    ignored = work / ".git"
+    ignored.mkdir()
+    embedded = ignored / "private-store"
+    path.rename(embedded)
+    with (
+        RestorePreparedStore.open(embedded, REPO) as relocated,
+        pytest.raises(StoreError, match="RecoveryRequired"),
+    ):
+        stage(relocated)
+    assert not (embedded / "staging").exists()
+    assert not generation(embedded, original).exists()
+    assert (work / "f").read_bytes() == b"unsaved"
+
+
 @pytest.mark.parametrize(
     "cut",
     [
