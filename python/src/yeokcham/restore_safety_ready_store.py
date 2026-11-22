@@ -144,6 +144,11 @@ class RestoreSafetyReadyStore(RestoreSafetyStore):
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
         return cls(_SafetyReadyWriterMetadata.open(path, repository, timeout=timeout))
 
+    def _insert_ready(self, db: sqlite3.Connection, receipt: SafetyReady) -> None:
+        db.execute(
+            "INSERT INTO restore_safety_ready VALUES(?,?,?,?,?,?,?,?,?)", _row(receipt)
+        )
+
     def publish_safety_stage(
         self, space: WorkspaceId, *, key: bytes, expected_serial: int
     ) -> SafetyReady:
@@ -212,9 +217,6 @@ class RestoreSafetyReadyStore(RestoreSafetyStore):
             receipt = SafetyReady(outcome, plan, reserved)
             with metadata._transaction("restore-safety-ready") as db:
                 _equal(metadata, db, space, key, context)
-                db.execute(
-                    "INSERT INTO restore_safety_ready VALUES(?,?,?,?,?,?,?,?,?)",
-                    _row(receipt),
-                )
+                self._insert_ready(db, receipt)
                 _append(db, outcome)
             return receipt

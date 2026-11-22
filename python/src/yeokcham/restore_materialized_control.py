@@ -1,4 +1,4 @@
-"""Canonical generation-zero Materialized proof and retained State root."""
+"""Canonical Materialized proof and retained State root."""
 
 from dataclasses import dataclass
 
@@ -46,8 +46,7 @@ def materialized_proof(
             or (
                 0 < generation <= MAX_SERIAL
                 and type(plan) is RecoveryIntentId
-                and first_serial == last_serial
-                and not pairs
+                and (bool(pairs) or first_serial == last_serial)
             )
         ),
         Code.INVALID_CONTENT,
@@ -56,7 +55,8 @@ def materialized_proof(
     require(
         type(first_serial) is int
         and type(last_serial) is int
-        and 0 <= first_serial <= last_serial <= MAX_SERIAL,
+        and 0 <= first_serial <= last_serial <= MAX_SERIAL
+        and len(pairs) <= last_serial - first_serial + 1,
         Code.INVALID_CONTENT,
         "invalid Materialized pair serial interval",
     )

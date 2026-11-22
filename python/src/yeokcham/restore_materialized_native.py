@@ -148,12 +148,17 @@ class NativeMaterialization(NativeApplication):
 
     @contextmanager
     def _generation(self) -> Iterator[tuple[int, int, int]]:
-        if self.private.locate(self.staged.nonce) != b"0":
+        if (
+            self.private.locate(self.staged.nonce, generation=self.staged.generation)
+            != self.numbered
+        ):
             raise MaterializationProblem("retention", "ambiguous restore generation")
         with (
             obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
             self.private._owner() as owner,
-            self.private._generation(owner, b"0", self.staged.stage) as generation,
+            self.private._generation(
+                owner, self.numbered, self.staged.stage
+            ) as generation,
         ):
             yield system, owner, generation
 

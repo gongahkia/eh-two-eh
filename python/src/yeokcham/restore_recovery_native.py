@@ -137,8 +137,10 @@ def verify_recovery_retention(
     context: _Application,
     expected: SnapshotId,
     historical: bytes,
+    *,
+    sync: bool = True,
 ) -> bytes:
-    """Sync and resample the exact earlier stage under the Keep current owner."""
+    """Resample the exact earlier stage under the Recovery owner."""
     staged = context.prepared.staged
     inventory = stage_inventory(historical)
     with _survey_errors("retention"):
@@ -153,10 +155,11 @@ def verify_recovery_retention(
                 raise MaterializationProblem(
                     "retention", "earlier stage differs from the confirmed inventory"
                 )
-            with _stage_binding(private, staged) as chain:
-                _sync_tree(native_app, chain[-1], stage)
-                _fsync(chain[-2])
-            metadata._event("restore-keep-retention-synced")
+            if sync:
+                with _stage_binding(private, staged) as chain:
+                    _sync_tree(native_app, chain[-1], stage)
+                    _fsync(chain[-2])
+                metadata._event("restore-keep-retention-synced")
             with _observe_stage(private, staged) as again:
                 if not _matches(stage, surveyed(again)):
                     raise MaterializationProblem(
