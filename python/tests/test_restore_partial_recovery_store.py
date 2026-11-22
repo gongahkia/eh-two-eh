@@ -205,6 +205,12 @@ def test_process_death_before_ack_can_replan_without_repeating_move(ready, cut):
     assert original.stat().st_ino == inode
     with RestorePartialRecoveryStore.open(path, REPO) as reopened:
         serial = pause(reopened, 7)
+        if not moved:
+            holding = path.parent / "held original"
+            f.rename(holding)
+            with pytest.raises(StoreError, match="interrupted Safety move"):
+                recovery.prepare(reopened, serial)
+            holding.rename(f)
         draft = recovery.prepare(reopened, serial)
         assert draft.intent.operation == initial.operation.identity
         assert recovery.begin(reopened, draft).draft == draft
@@ -258,3 +264,106 @@ def test_sql_confirmation_requires_each_numbered_stage(ready):
         recovery.begin(store, draft).operation.progress.action
         is OperationAction.RECOVER
     )
+
+
+_CONFIRM_WORKER = (
+    recovery._WORKER.replace("RestoreRecoveryStore", "RestorePartialRecoveryStore")
+    .replace("RestoreRecoveryReader", "RestorePartialRecoveryReader")
+    .replace("restore_recovery_store", "restore_partial_recovery_store")
+    .replace("space, key, 4", "space, key, 8")
+    .replace("expected_serial=4", "expected_serial=8")
+)
+
+
+@pytest.mark.parametrize("cut", ("before-commit", "committed"))
+def test_replan_confirmation_is_atomic_across_process_death(ready, cut):
+    store, path, _, earlier, _ = ready
+    moves.apply(store)
+    serial = pause(store, 7)
+    draft = recovery.prepare(store, serial)
+    slot = earlier.with_name("1") / "0"
+    inode = slot.stat().st_ino
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            _CONFIRM_WORKER,
+            str(path),
+            f"restore-recovery-{cut}",
+        ],
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert child.returncode == -signal.SIGKILL, child.stderr
+    with closing(prepared.plans.connect(path)) as db:
+        assert db.execute(
+            "SELECT max(generation) FROM restore_recovery_generation"
+        ).fetchone() == (2 if cut == "committed" else 1,)
+        assert db.execute(
+            "SELECT count(*) FROM restore_recovery_numbered"
+        ).fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM restore_active_owner").fetchone() == (
+            1,
+        )
+    with RestorePartialRecoveryStore.open(path, REPO) as reopened:
+        assert recovery.prepare(reopened, serial) == draft
+        result = recovery.begin(reopened, draft)
+        assert result.operation.progress.serial == serial + 1
+        assert recovery.begin(reopened, draft) == result
+        assert slot.stat().st_ino == inode
+
+
+def test_superseded_stage_drift_blocks_next_move_and_done(ready, monkeypatch):
+    store, path, work, earlier, _ = ready
+    moves.apply(store)
+    plan = plan_safety(store, pause(store, 7))
+    published = publish(store, plan.draft)
+    serial = published.operation.progress.serial
+    original = earlier.with_name("1") / "0"
+    old_bytes = original.read_bytes()
+    live_inode = (work / "f").stat().st_ino
+
+    def drift(event):
+        if event == "restore-action-before-rename":
+            original.write_bytes(b"new bytes in the abandoned stage")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._metadata, "_event", drift)
+        blocked = moves.apply(store, serial)
+    assert blocked.operation.progress.action is OperationAction.RECOVERY_SAFETY_PAUSE
+    assert blocked.pair is None and (work / "f").stat().st_ino == live_inode
+
+    # The pause can be replanned with the edited bytes still in the original inode.
+    pause_serial = blocked.operation.progress.serial
+    draft = recovery.prepare(store, pause_serial)
+    assert [stage.generation for stage in draft.retained_stages] == [1, 2]
+    confirmed = recovery.begin(store, draft)
+    proof = store.materialize_restore(
+        SPACE, key=KEY, expected_serial=confirmed.operation.progress.serial
+    )
+    result = store.commit_restore(
+        SPACE, key=KEY, expected_serial=proof.operation.progress.serial
+    )
+    assert result.receipt is not None
+    original.write_bytes(old_bytes)
+    stalled = store.complete_restore(
+        SPACE, key=KEY, expected_serial=result.operation.progress.serial
+    )
+    assert stalled.receipt is None
+    assert stalled.operation.progress.action is OperationAction.RECOVERY_COMPLETE_PAUSE
+    with pytest.raises(StoreError, match="Busy"):
+        prepared.plans.save(store, b"still locked", b"ordinary Save")
+    with pytest.raises(StoreError, match="before Materialized"):
+        recovery.prepare(store, stalled.operation.progress.serial)
+    original.write_bytes(b"new bytes in the abandoned stage")
+    resumed = store.resume_completion(
+        SPACE, key=KEY, expected_serial=stalled.operation.progress.serial
+    )
+    done = store.complete_restore(
+        SPACE, key=KEY, expected_serial=resumed.progress.serial
+    )
+    assert done.receipt is not None
+    with RestorePartialRecoveryReader.open(path, REPO) as reader:
+        assert reader.inspect_completed(SPACE, KEY) == done
