@@ -1,4 +1,4 @@
-"""Typed progress for restore work awaiting executable preparation."""
+"""Typed progress for restore preparation."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,12 +17,14 @@ class RestoreOperationId(Identity):
 class OperationPhase(StrEnum):
     PENDING_PREPARATION = "pending-preparation"
     PAUSED = "paused"
+    PREPARED = "prepared"
 
 
 class OperationAction(StrEnum):
     START = "start"
     PAUSE = "pause"
     RETRY = "retry"
+    PREPARE = "prepare"
 
 
 class PauseReason(StrEnum):
@@ -32,6 +34,7 @@ class PauseReason(StrEnum):
     STATE_UNAVAILABLE = "state-unavailable"
     STATE_INVALID = "state-invalid"
     STATE_UNVERIFIED = "state-unverified"
+    STAGE_UNVERIFIED = "stage-unverified"
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,13 @@ class OperationProgress:
             and (self.action is not OperationAction.START or self.reason is None),
             Code.INVALID_CONTENT,
             "inconsistent restore operation event",
+        )
+        require(
+            (self.action is OperationAction.PREPARE)
+            == (self.phase is OperationPhase.PREPARED)
+            and self.reason is not PauseReason.STAGE_UNVERIFIED,
+            Code.INVALID_CONTENT,
+            "inconsistent Prepared event",
         )
 
     def projection(self) -> tuple[int, str, str, str | None]:
