@@ -198,7 +198,9 @@ def test_plan_pins_unexpected_work_and_confirms_exact_actions_without_moves(paus
     assert next_plan.draft.observed_state != plan.draft.observed_state
 
 
-@pytest.mark.parametrize("changed", ("live", "candidate", "numbered stage"))
+@pytest.mark.parametrize(
+    "changed", ("live", "candidate", "same bytes", "numbered stage")
+)
 def test_stale_plan_cannot_confirm_and_can_be_refreshed(paused, changed):
     store, path, work, stage, operation, _, _ = paused
     old = prepare(store)
@@ -208,6 +210,12 @@ def test_stale_plan_cannot_confirm_and_can_be_refreshed(paused, changed):
         (work / "new work").write_bytes(b"preserve all of this")
     elif changed == "candidate":
         (candidate / ".git").write_bytes(b"unknown private entry")
+    elif changed == "same bytes":
+        slot = candidate / "0"
+        previous = stage.parent / "substituted"
+        slot.rename(previous)
+        slot.mkdir(mode=0o700)
+        (slot / "original-link").symlink_to(os.readlink(previous / "original-link"))
     else:
         numerical.mkdir(mode=0o700)
     with pytest.raises(StoreError):
@@ -229,6 +237,8 @@ def test_stale_plan_cannot_confirm_and_can_be_refreshed(paused, changed):
     assert fresh.intent.generation == old.intent.generation
     assert fresh.candidate != old.candidate
     assert candidate.is_dir()
+    if changed == "same bytes":
+        assert os.readlink(previous / "original-link") == "../f"
     assert recovery.begin(store, fresh.draft).operation.progress.serial == 6
     with pytest.raises(StoreError, match="Stale"):
         recovery.begin(store, old.draft)
@@ -275,6 +285,20 @@ def test_sql_requires_the_exact_stage_and_mode_specific_confirmation(paused):
             ):
                 db.execute(expression)
     recovery.begin(store, plan.draft)
+    store.pause_recovery(SPACE, key=KEY, expected_serial=5)
+    with closing(prepared.plans.connect(path)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            """INSERT INTO restore_recovery_intent
+               SELECT operation,6,2,plan,?,observed,safety,observation_digest,observation,
+                      stage_state,stage_digest,stage_evidence,nonce,wire,mode,?
+               FROM restore_recovery_intent WHERE operation=? AND paused_serial=4""",
+            (b"x" * 32, b"x" * 32, op),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            db.execute("COMMIT")
+        db.execute("ROLLBACK")
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_keep_current_can_finish_after_a_safety_plan_and_retain_its_pins(paused):
