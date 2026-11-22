@@ -51,6 +51,7 @@ class _AttachmentMetadata(DetachedStore):
     profile = attachment_schema.PROFILE
     _marker_prefix = attachment_schema.MARKER
     _allow_initialize = False
+    _expected_schema = staticmethod(attachment_schema.expected_schema)
 
     def __init__(
         self, path: Path, repository: RepositoryId, timeout: float, read_only: bool
@@ -103,7 +104,7 @@ class _AttachmentMetadata(DetachedStore):
         return image
 
     def _check_profile(self, db: sqlite3.Connection) -> None:
-        if tuple(schema_rows(db)) != attachment_schema.expected_schema():
+        if tuple(schema_rows(db)) != self._expected_schema():
             raise StoreError("InvalidStore", "unrecognized attachment metadata schema")
         if db.execute("SELECT * FROM repository").fetchall() != [
             (1, self.repository.raw, self.profile)

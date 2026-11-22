@@ -49,6 +49,7 @@ Write = Literal[
     "close-draft",
     "attachment-claim",
     "attachment-seal",
+    "restore-plan",
 ]
 
 
