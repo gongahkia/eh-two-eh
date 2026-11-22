@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.14 admits explicit **Recovery** in fresh `attached-recovery-v1` stores. It pins the current live tree and earlier private stage under the original paused owner, and admits the next generation only after confirmation of the exact intent and a fresh evidence check. The Space remains owned at this boundary. [Recovery report](M2_3B14_RESTORE_RECOVERY_REPORT.md) · [Recovery API](../../../python/src/yeokcham/restore_recovery_store.py)
+
 M2.3B.13 records **Cancelled** in fresh `attached-cancelled-v1` stores. The writer verifies the unmoved Prepared files and staging slots. One SQLite transaction retains the Plan and pins, preserves the consumed safety reservation, and releases the Space. A cancel request after Applying confirmation pauses under the existing owner. The original key and serial replay either outcome. [Cancel restore report](M2_3B13_RESTORE_CANCELLED_REPORT.md) · [Cancellation API](../../../python/src/yeokcham/restore_cancelled_store.py)
 
 M2.3B.12 records **Done** (`Completed`) in fresh `attached-completed-v1` stores. The writer verifies the displaced originals in their private slots. One SQLite transaction records final retention, transfers its pins and releases the Space. The original key replays the historical receipt even after later work. [Done report](M2_3B12_RESTORE_COMPLETED_REPORT.md) · [Completed API](../../../python/src/yeokcham/restore_completed_store.py)
@@ -32,12 +34,12 @@ M2.3B.4 passed writable admission, absent-only publication and original-token re
 
 The qualified host is Linux x86-64 `7.2.15-1-omarchy`, glibc 2.44, local noatime Btrfs `/home`, CPython 3.14.8 and the exact SQLite 3.54.0 build. Use an admitted test interpreter. Keep Btrfs fixtures and logs outside the checkout. Run pytest with `PYTHONPATH=python/src`, `PYTHONDONTWRITEBYTECODE=1`, a disposable `HYPOTHESIS_STORAGE_DIRECTORY`, `-p no:cacheprovider` and an external `--basetemp`. Run Ruff lint/format, strict mypy and `make docs-check`.
 
-Regression checks passed all 798 Python tests across two runs. The installed wheel recovered the cancellation receipt after a lost reply, read the retained working State and admitted a Save after the retired sequence. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
+Regression checks passed all 809 Python tests and 553 Hypothesis examples. The installed wheel recovered an explicitly confirmed generation after a lost reply, read its pinned live and retained bytes, and kept the original Space owner. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
 
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Read the Cancel restore and Done reports before extending the restore lifecycle. The operation contract specifies explicit Recovery with a newly confirmed intent under the existing owner and a new generation.
+2. Read the Recovery report before extending the restore lifecycle. The next execution edge uses the confirmed keep-current generation and the operation contract’s zero-action Materialized proof requirements.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
