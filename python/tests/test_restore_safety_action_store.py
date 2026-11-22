@@ -26,9 +26,11 @@ REPO, SPACE, KEY = prepared.REPO, prepared.SPACE, prepared.KEY
 probe = prepared.probe
 
 
-def make_ready(tmp_path, *, kind="exchange"):
+def make_ready(
+    tmp_path, *, kind="exchange", writer=RestoreSafetyActionStore, edit=None
+):
     for store, path, work, original, _, _, _ in prepared.make_operation(
-        tmp_path, RestoreSafetyActionStore
+        tmp_path, writer
     ):
         staged = prepared.stage(store)
         prepared.prepare(store, staged)
@@ -49,6 +51,8 @@ def make_ready(tmp_path, *, kind="exchange"):
         elif kind == "retain":
             (work / "a-new").mkdir()
             (work / "a-new" / "my-data").write_bytes(b"new user data")
+        if edit is not None:
+            edit(work, earlier)
         plan = safety.prepare(store)
         recovery.begin(store, plan.draft)
         ready = store.publish_safety_stage(SPACE, key=KEY, expected_serial=5)
