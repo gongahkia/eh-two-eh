@@ -7,7 +7,7 @@ from contextlib import AbstractContextManager, contextmanager
 from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import observation as obs
-from .attachment_control import AttachmentClaim, AttachmentSeal
+from .attachment_control import AttachmentClaim, AttachmentSeal, NativeKey
 from .object_files import StoreError
 
 
@@ -17,6 +17,7 @@ def observe_attached(
     *,
     limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
     protected: frozenset[obs.NativeIdentity] = frozenset(),
+    include_native_keys: bool = False,
 ) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
     """Observe an exact admitted binding while excluding its authenticated marker."""
     root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
@@ -57,4 +58,22 @@ def observe_attached(
                     "Scope", (), "cannot verify attached root and marker"
                 ) from error
 
-    return obs._observe_bound(root, bind, limits, protected, root_metadata=native._META)
+    def key(fd: int) -> NativeKey:
+        try:
+            found = native._key(fd, seal.root.boot, allow_symlink=True)
+        except native._Mismatch as error:
+            raise obs._Refusal(
+                "UnsupportedNative", (), "attachment file handle"
+            ) from error
+        if found.scope != seal.root.scope:
+            raise obs._Refusal("UnsupportedNative", (), "attachment scope changed")
+        return found
+
+    return obs._observe_bound(
+        root,
+        bind,
+        limits,
+        protected,
+        root_metadata=native._META,
+        native_key=key if include_native_keys else None,
+    )

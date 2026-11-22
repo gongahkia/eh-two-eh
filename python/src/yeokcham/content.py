@@ -218,7 +218,12 @@ class Verifier:
         return self._content(identity, max_bytes, True, set())
 
     def _content(
-        self, identity: ContentId, bound: int, legacy: bool, seen: set[StoredObjectId]
+        self,
+        identity: ContentId,
+        bound: int,
+        legacy: bool,
+        seen: set[StoredObjectId],
+        remaining: int | None = None,
     ) -> VerifiedContent:
         if type(identity) is not ContentId:
             raise TypeError("content requires ContentId")
@@ -233,6 +238,11 @@ class Verifier:
             version(schema)
             require(type(data) is bytes, C.INVALID_CONTENT, "content is not bytes")
             assert isinstance(data, bytes)
+            require(
+                remaining is None or len(data) <= remaining,
+                C.RESOURCE_LIMIT,
+                "source byte budget",
+            )
             if len(data) > 65536:
                 require(legacy, C.NONCANONICAL, "oversized inline representation")
                 classification = "LegacyReadableNoncanonical"
@@ -268,6 +278,12 @@ class Verifier:
             and bool(refs),
             C.INVALID_CONTENT,
             "manifest length/references",
+        )
+        assert type(total) is int
+        require(
+            remaining is None or total <= remaining,
+            C.RESOURCE_LIMIT,
+            "source byte budget",
         )
         assert type(total) is int and isinstance(refs, list)
         require(total > 65536, C.NONCANONICAL, "short manifest")
@@ -327,19 +343,33 @@ class Verifier:
         return self._tree(identity, max_file_bytes, set())
 
     def snapshot(
-        self, identity: SnapshotId, *, max_file_bytes: int = 65536
+        self,
+        identity: SnapshotId,
+        *,
+        max_file_bytes: int = 65536,
+        max_source_bytes: int | None = None,
     ) -> dict[tuple[bytes, ...], Entry]:
         if type(identity) is not SnapshotId:
             raise TypeError("snapshot requires SnapshotId")
+        if max_source_bytes is not None and (
+            type(max_source_bytes) is not int or max_source_bytes < 0
+        ):
+            raise ValueError("source byte budget must be nonnegative")
         seen: set[StoredObjectId] = set()
         kind, value = self._get(StoredObjectId(identity.raw), seen)
         require(kind == 3, C.INVALID_CONTENT, "not a snapshot")
         schema, root = array(value, 2)
         version(schema)
-        return self._tree(TreeId(reference(root)), max_file_bytes, seen)
+        return self._tree(
+            TreeId(reference(root)), max_file_bytes, seen, max_source_bytes
+        )
 
     def _tree(
-        self, identity: TreeId, bound: int, seen: set[StoredObjectId]
+        self,
+        identity: TreeId,
+        bound: int,
+        seen: set[StoredObjectId],
+        remaining: int | None = None,
     ) -> dict[tuple[bytes, ...], Entry]:
         result = {}
         entries = 0
@@ -348,7 +378,7 @@ class Verifier:
         def walk(
             rid: TreeId, path: tuple[bytes, ...], ancestors: frozenset[TreeId]
         ) -> None:
-            nonlocal entries, path_bytes
+            nonlocal entries, path_bytes, remaining
             require(
                 len(path) <= self.limits.depth, C.RESOURCE_LIMIT, "tree depth budget"
             )
@@ -407,7 +437,9 @@ class Verifier:
                         "file mode",
                     )
                     content_id = ContentId(target)
-                    verified = self._content(content_id, bound, False, seen)
+                    verified = self._content(content_id, bound, False, seen, remaining)
+                    if remaining is not None:
+                        remaining -= verified.length
                     assert type(mode) is int
                     result[new_path] = Entry(
                         "file", Mode(mode), verified.data, content_id

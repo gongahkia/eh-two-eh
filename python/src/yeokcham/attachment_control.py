@@ -76,7 +76,7 @@ class NativeKey:
     mount: bytes
     major: int
     minor: int
-    kind: Literal[0, 2]
+    kind: Literal[0, 1, 2]
     handle: bytes
 
     @property
@@ -96,7 +96,7 @@ class NativeKey:
         ]
 
     @classmethod
-    def parse(cls, value: codec.Value, *, kind: Literal[0, 2]) -> NativeKey:
+    def parse(cls, value: codec.Value, *, kind: Literal[0, 1, 2]) -> NativeKey:
         qualifier, boot, mount, major, minor, actual_kind, version, handle = _array(
             value, 8
         )

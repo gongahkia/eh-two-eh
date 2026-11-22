@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from . import _observation_linux as linux
@@ -59,7 +60,7 @@ def _mount_bytes(mount: int) -> bytes:
     return mount.to_bytes(8, "big")
 
 
-def _key(fd: int, boot: bytes) -> NativeKey:
+def _key(fd: int, boot: bytes, *, allow_symlink: bool = False) -> NativeKey:
     # Linux x86-64 statx has a 256-byte, uint64-aligned result. Verify
     # the mask and cross-check the inode and device on the same descriptor.
     result = (ctypes.c_uint64 * 32)()
@@ -77,7 +78,14 @@ def _key(fd: int, boot: bytes) -> NativeKey:
         os.minor(info.st_dev),
     ):
         raise _Mismatch(Placement.RECOVERY_REQUIRED)
-    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+    kind: Literal[0, 1, 2]
+    if stat.S_ISREG(info.st_mode):
+        kind = 0
+    elif stat.S_ISDIR(info.st_mode):
+        kind = 2
+    elif allow_symlink and stat.S_ISLNK(info.st_mode):
+        kind = 1
+    else:
         raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
     handle, mount_id = _FileHandle(size=128), ctypes.c_int()
     linux._checked(
@@ -96,7 +104,7 @@ def _key(fd: int, boot: bytes) -> NativeKey:
         _mount_bytes(mount),
         major,
         minor,
-        2 if stat.S_ISDIR(info.st_mode) else 0,
+        kind,
         bytes(handle.payload[:20]),
     )
 

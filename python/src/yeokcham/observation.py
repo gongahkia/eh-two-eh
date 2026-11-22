@@ -14,6 +14,7 @@ from typing import Literal
 
 from . import _observation_linux as native
 from . import codec, content
+from .attachment_control import NativeKey
 from .errors import Code, ContentError
 from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
 
@@ -82,6 +83,7 @@ class ObservedEntry:
     path: RawPath
     stamp: NativeStamp
     byte_digest: bytes | None
+    key: NativeKey | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,7 @@ class ObservationEvidence:
     attempts: int
     entries: tuple[ObservedEntry, ...]
     ancestry: tuple[NativeIdentity, ...] = ()
+    root_key: NativeKey | None = None
 
 
 @dataclass(frozen=True)
@@ -387,12 +390,14 @@ class _Scan:
         device: int,
         protected: frozenset[NativeIdentity],
         root_metadata: bytes | None = None,
+        native_key: Callable[[int], NativeKey] | None = None,
     ):
         self.detached = detached
         self.limits = detached.limits
         self.device = device
         self.protected = protected
         self.root_metadata = root_metadata
+        self.native_key = native_key
         self.evidence: dict[RawPath, ObservedEntry] = {}
         self.memberships: dict[RawPath, tuple[bytes, ...]] = {}
         self.directories: set[NativeIdentity] = set()
@@ -452,15 +457,18 @@ class _Scan:
 
     def directory(self, fd: int, path: RawPath, recheck: bool) -> TreeId | None:
         start = self._checked_stamp(fd, path)
+        key = self.native_key(fd) if self.native_key is not None else None
         if native.casefold(fd):
             raise _Refusal("UnsupportedNative", path, "casefold directory")
         if recheck:
             _same(start, self.evidence[path].stamp, path)
+            if key != self.evidence[path].key:
+                raise _Refusal("Unstable", path, "native directory key changed")
         else:
             if start.identity in self.directories:
                 raise _Refusal("UnsupportedNative", path, "repeated directory identity")
             self.directories.add(start.identity)
-            self.evidence[path] = ObservedEntry(path, start, None)
+            self.evidence[path] = ObservedEntry(path, start, None, key)
 
         names = self._names(fd, path)
         if recheck and names != self.memberships[path]:
@@ -567,11 +575,15 @@ class _Scan:
             raise _Refusal("UnsupportedNative", path, "special filesystem entry")
 
         actual = digest.digest()
+        key = self.native_key(pin) if self.native_key is not None else None
         if recheck:
-            if actual != self.evidence[path].byte_digest:
-                raise _Refusal("Unstable", path, "source bytes changed between reads")
+            if (actual, key) != (
+                self.evidence[path].byte_digest,
+                self.evidence[path].key,
+            ):
+                raise _Refusal("Unstable", path, "source bytes or native key changed")
             return None
-        self.evidence[path] = ObservedEntry(path, start, actual)
+        self.evidence[path] = ObservedEntry(path, start, actual, key)
         assert cid is not None
         return content.File(name, mode, cid)
 
@@ -596,6 +608,7 @@ def _observe_bound(
     protected: frozenset[NativeIdentity],
     *,
     root_metadata: bytes | None = None,
+    native_key: Callable[[int], NativeKey] | None = None,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -612,6 +625,7 @@ def _observe_bound(
                             os.fstat(chain[-1]).st_dev,
                             protected,
                             root_metadata,
+                            native_key,
                         )
                         try:
                             with _operation(()):
@@ -641,6 +655,7 @@ def _observe_bound(
                             attempts,
                             tuple(row for path, row in scan.evidence.items() if path),
                             tuple(_stamp(os.fstat(fd)).identity for fd in chain),
+                            scan.evidence[()].key,
                         )
                         spool_lifetime.enter_context(attempt.pop_all())
                         break
