@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.25 adds **Recovery after a partial move** in fresh `attached-restore-partial-recovery-v1` stores. An exact, newly confirmed plan under the original key and current pause serial can choose Keep current files or Restore safety State. Each numbered stage is verified and pinned before its generation is superseded. Done rechecks and keeps all earlier displaced originals before releasing the Space. [Partial Recovery report](M2_3B25_PARTIAL_RECOVERY_REPORT.md) · [Partial Recovery API](../../../python/src/yeokcham/restore_partial_recovery_store.py)
+
 M2.3B.24 records **Done** for **Restore safety State** in fresh `attached-restore-safety-done-v1` stores. The writer verifies and syncs the numbered and earlier retained stages. One transaction records their final evidence, transfers all pins to completed ownership, and releases the Space. The original key and input serial replay the exact receipt after a later Save or restore. [Safety Done report](M2_3B24_RESTORE_SAFETY_DONE_REPORT.md) · [Safety Done API](../../../python/src/yeokcham/restore_safety_done_store.py)
 
 M2.3B.23 records **Switched** for **Restore safety State** in fresh `attached-restore-safety-switched-v1` stores. One transaction publishes any reserved safety and recovery Saves as children of the pre-restore Save, selects the exact safety occurrence, advances the version and records the original-key receipt. A retry at the original input serial replays the result. The Space stays owned for Done. [Safety Switched report](M2_3B23_RESTORE_SAFETY_SWITCHED_REPORT.md) · [Safety Switched API](../../../python/src/yeokcham/restore_safety_switched_store.py)
@@ -59,7 +61,7 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Use the Safety Done report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
+2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
