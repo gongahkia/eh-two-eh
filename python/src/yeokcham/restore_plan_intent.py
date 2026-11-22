@@ -1,0 +1,145 @@
+"""Bounded, durable restore intent before observation and executable planning."""
+
+import hashlib
+from dataclasses import dataclass
+from typing import Self
+
+from . import codec
+from .errors import Code, ContentError, require
+from .identities import CaptureId, Identity, RepositoryId, SnapshotId, WorkspaceId
+
+MAX_INTENT_BYTES = 512
+_DOMAIN = b"yeokcham/restore-plan-intent/v1\0"
+_TAG = 13
+_VERSION = 1
+_MAX_VERSION = 2**63 - 1
+_MAX_SEQUENCE = _MAX_VERSION - 1
+
+
+class RestorePlanIntentId(Identity):
+    """Identity of the exact historical inputs to future Plan preparation."""
+
+
+def _raw(value: object, size: int) -> bytes:
+    if type(value) is not bytes or len(value) != size:
+        raise ContentError(Code.INVALID_CONTENT, "restore intent byte field width")
+    return value
+
+
+def _counter(value: object, maximum: int) -> int:
+    if type(value) is not int or not 0 <= value <= maximum:
+        raise ContentError(
+            Code.INVALID_CONTENT, "restore intent counter outside bounds"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class RestorePlanIntent:
+    repository: RepositoryId
+    attachment_claim: bytes
+    attachment_seal: bytes
+    attachment_token: bytes
+    version: int
+    source: CaptureId
+    source_state: SnapshotId
+    next_sequence: int | None
+    target: CaptureId
+    target_state: SnapshotId
+
+    def __post_init__(self) -> None:
+        require(
+            type(self.repository) is RepositoryId
+            and type(self.source) is CaptureId
+            and type(self.target) is CaptureId
+            and type(self.source_state) is SnapshotId
+            and type(self.target_state) is SnapshotId,
+            Code.INVALID_CONTENT,
+            "restore intent requires exact repository, Save and State identities",
+        )
+        require(
+            self.source.workspace == self.target.workspace,
+            Code.INVALID_CONTENT,
+            "restore intent Saves must share a Space",
+        )
+        _raw(self.attachment_claim, 32)
+        _raw(self.attachment_seal, 32)
+        _raw(self.attachment_token, 16)
+        _counter(self.version, _MAX_VERSION)
+        _counter(self.source.sequence, _MAX_SEQUENCE)
+        _counter(self.target.sequence, _MAX_SEQUENCE)
+        if self.next_sequence is not None:
+            _counter(self.next_sequence, _MAX_SEQUENCE)
+
+    @property
+    def workspace(self) -> WorkspaceId:
+        return self.source.workspace
+
+    @property
+    def identity(self) -> RestorePlanIntentId:
+        return RestorePlanIntentId(hashlib.sha256(_DOMAIN + self.encode()).digest())
+
+    def encode(self) -> bytes:
+        return codec.encode(
+            [
+                _TAG,
+                _VERSION,
+                self.repository.raw,
+                self.workspace.raw,
+                self.attachment_claim,
+                self.attachment_seal,
+                self.attachment_token,
+                self.version,
+                self.source.sequence,
+                self.source_state.raw,
+                self.next_sequence,
+                self.target.sequence,
+                self.target_state.raw,
+            ]
+        )
+
+    @classmethod
+    def decode(cls, raw: bytes) -> Self:
+        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=14, max_depth=2)
+        if type(value) is not list or len(value) != 13:
+            raise ContentError(Code.INVALID_ENCODING, "restore intent array shape")
+        (
+            tag,
+            version,
+            repository,
+            space,
+            claim,
+            seal,
+            token,
+            expected_version,
+            source,
+            source_state,
+            next_sequence,
+            target,
+            target_state,
+        ) = value
+        require(
+            type(tag) is int
+            and tag == _TAG
+            and type(version) is int
+            and version == _VERSION,
+            Code.UNSUPPORTED,
+            "restore intent kind or version",
+        )
+        workspace = WorkspaceId(_raw(space, 16))
+        intent = cls(
+            repository=RepositoryId(_raw(repository, 32)),
+            attachment_claim=_raw(claim, 32),
+            attachment_seal=_raw(seal, 32),
+            attachment_token=_raw(token, 16),
+            version=_counter(expected_version, _MAX_VERSION),
+            source=CaptureId(workspace, _counter(source, _MAX_SEQUENCE)),
+            source_state=SnapshotId(_raw(source_state, 32)),
+            next_sequence=None
+            if next_sequence is None
+            else _counter(next_sequence, _MAX_SEQUENCE),
+            target=CaptureId(workspace, _counter(target, _MAX_SEQUENCE)),
+            target_state=SnapshotId(_raw(target_state, 32)),
+        )
+        require(intent.encode() == raw, Code.NONCANONICAL, "restore intent bytes")
+        return intent
