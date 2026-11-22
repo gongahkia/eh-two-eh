@@ -36,7 +36,7 @@ from .restore_operation_progress import (
 )
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _check_reserved, _expected_serial
-from .restore_recovery_control import RecoveryConfirmation, RecoveryIntent
+from .restore_recovery_control import RecoveryConfirmation, RecoveryIntent, RecoveryMode
 from .restore_recovery_native import stage_digest, survey_recovery
 from .restore_staged_plan import _MAX_CONTROL, _decode_control, _digest
 
@@ -56,6 +56,11 @@ class RecoveryDraft:
     stage_state: SnapshotId
     stage_evidence: ContentId
     stage_digest: bytes
+    source: SnapshotId | None = None
+
+    @property
+    def observed_state(self) -> SnapshotId:
+        return self.intent.result if self.source is None else self.source
 
 
 @dataclass(frozen=True)
@@ -92,7 +97,7 @@ def _projection(draft: RecoveryDraft) -> tuple[object, ...]:
         intent.generation,
         intent.original_plan.raw,
         intent.identity.raw,
-        intent.result.raw,
+        draft.observed_state.raw,
         intent.safety.raw,
         intent.observation,
         draft.observation.raw,
@@ -117,8 +122,16 @@ def _draft(
         return None
     try:
         intent = RecoveryIntent.decode(row[-1])
+        source = (
+            SnapshotId(row[5]) if intent.mode is RecoveryMode.RESTORE_SAFETY else None
+        )
         value = RecoveryDraft(
-            intent, ContentId(row[8]), SnapshotId(row[9]), ContentId(row[11]), row[10]
+            intent,
+            ContentId(row[8]),
+            SnapshotId(row[9]),
+            ContentId(row[11]),
+            row[10],
+            source,
         )
         original = context.operation.plan.intent
         if (
@@ -159,9 +172,14 @@ def _generation(
         raise StoreError("InvalidStore", "Recovery generation lacks its exact draft")
     operation = _at_serial(db, context.operation, serial)
     confirmation = _confirmation(draft)
+    action = (
+        OperationAction.RECOVER_SAFETY
+        if draft.intent.mode is RecoveryMode.RESTORE_SAFETY
+        else OperationAction.RECOVER
+    )
     if (
         serial != paused + 1
-        or operation.progress.action is not OperationAction.RECOVER
+        or operation.progress.action is not action
         or (digest, nonce) != (confirmation.intent.raw, confirmation.nonce)
         or wire != confirmation.encode(draft.intent.repository, draft.intent.workspace)
     ):
@@ -252,6 +270,8 @@ def _verify_recovery_pins(
         raise StoreError("Stale", "Recovery evidence chain changed")
     _verify_closures(metadata, context, pairs)
     metadata._verify(intent.result)
+    if draft.observed_state != intent.result:
+        metadata._verify(draft.observed_state)
     metadata._verify(draft.stage_state)
     live_wire = _read_evidence(metadata, draft.observation)
     retained_wire = _read_evidence(metadata, draft.stage_evidence)
@@ -278,7 +298,6 @@ def _requalify(
     live_wire, retained_wire = _verify_recovery_pins(
         metadata, context, draft, number, pairs, earlier
     )
-    intent = draft.intent
     stored = _array(_decode_control(live_wire), 12)
     with survey_recovery(metadata, context, sync=sync) as fresh:
         observed = _array(_decode_control(fresh.observation), 12)
@@ -291,7 +310,7 @@ def _requalify(
                 "Recovery retained observation changed",
             )
         if (
-            fresh.observed != intent.result
+            fresh.observed != draft.observed_state
             or observed[:6] != stored[:6]
             or observed[9:] != stored[9:]
         ):
@@ -354,7 +373,7 @@ class RestoreRecoveryReader(RestoreCancelledReader):
                 value = None if context is None else _draft(db, context, paused_serial)
             if value is None:
                 raise ContentError(Code.UNAVAILABLE, "Recovery proposal not found")
-            root = value.stage_state if earlier_stage else value.intent.result
+            root = value.stage_state if earlier_stage else value.observed_state
             return metadata._tree(root, max_file_bytes=max_file_bytes)
 
 
@@ -386,6 +405,11 @@ class RestoreRecoveryStore(RestoreCancelledStore):
                     _require_pause(db, context, expected_serial)
                     number, pairs, earlier = _inputs(db, context)
             if existing is not None:
+                if existing.intent.mode is not RecoveryMode.KEEP_CURRENT:
+                    raise StoreError(
+                        "RequestMismatch",
+                        "original pause names a different Recovery mode",
+                    )
                 self._seal_replay()
                 return existing
 
@@ -418,7 +442,10 @@ class RestoreRecoveryStore(RestoreCancelledStore):
             with metadata._transaction("restore-recovery-draft") as db:
                 _equal(metadata, db, space, key, context)
                 db.execute(
-                    "INSERT INTO restore_recovery_intent VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    """INSERT INTO restore_recovery_intent(
+                           operation,paused_serial,generation,plan,digest,observed,safety,
+                           observation_digest,observation,stage_state,stage_digest,stage_evidence,
+                           nonce,wire) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     _projection(draft),
                 )
             return draft
@@ -441,7 +468,11 @@ class RestoreRecoveryStore(RestoreCancelledStore):
             with metadata._connection(read_only=False) as db:
                 context = _required(metadata, db, space, key)
                 draft = _draft(db, context, expected_serial)
-                if draft is None or _confirmation(draft) != confirmation:
+                if (
+                    draft is None
+                    or draft.intent.mode is not RecoveryMode.KEEP_CURRENT
+                    or _confirmation(draft) != confirmation
+                ):
                     raise StoreError(
                         "RequestMismatch",
                         "confirmation differs from the original Recovery intent",

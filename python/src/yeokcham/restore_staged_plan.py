@@ -207,6 +207,8 @@ def _actions(
     live_keys: dict[RawPath, NativeKey],
     stage_keys: dict[RawPath, NativeKey],
     stage: NativeKey,
+    *,
+    generation: int = 0,
 ) -> tuple[bytes, ...]:
     result = []
     for ordinal, action in enumerate(paths):
@@ -222,7 +224,7 @@ def _actions(
                     1,
                     1,
                     inputs.operation.identity.raw,
-                    0,
+                    generation,
                     ordinal,
                     list(path),
                     live_keys[path[:-1]].value(),

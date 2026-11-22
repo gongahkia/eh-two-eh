@@ -1,0 +1,105 @@
+"""Check a proposal's exact private copies and future retention slots."""
+
+from dataclasses import dataclass
+
+from . import _attachment_linux as native
+from .attachment_control import NativeKey
+from .attachment_reader import _AttachmentMetadata
+from .attachment_writer import _native_errors
+from .errors import Code, ContentError
+from .identities import SnapshotId
+from .object_files import StoreError
+from .observation import RawPath
+from .restore_applying_store import _Application
+from .restore_materialized_native import _members
+from .restore_prepared_store import _private_stage
+from .restore_stage import ActionPath, _slot, stage_snapshot
+from .restore_staged_plan import _digest, _encode, _keys, _timestamp
+
+
+@dataclass(frozen=True)
+class SafetySurvey:
+    snapshot: SnapshotId
+    keys: dict[RawPath, NativeKey]
+    evidence: bytes
+
+    @property
+    def digest(self) -> bytes:
+        return safety_stage_digest(self.evidence)
+
+
+def safety_stage_digest(evidence: bytes) -> bytes:
+    return _digest(b"restore-safety-stage", b"v1", evidence)
+
+
+def survey_safety_stage(
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    generation: int,
+    nonce: bytes,
+    key: NativeKey,
+    paths: tuple[ActionPath, ...],
+    *,
+    sync: bool = True,
+) -> SafetySurvey:
+    private = _private_stage(metadata, context.inputs)
+    leaf = private.candidate(nonce)
+    members = {
+        _slot(ordinal)
+        for ordinal, action in enumerate(paths)
+        if action.after is not None
+    }
+    numbered = str(generation).encode("ascii")
+    with _native_errors():
+        with private._owner() as owner, private._generation(owner, leaf, key) as stage:
+            if native._present(owner, numbered):
+                raise StoreError(
+                    "RecoveryRequired", "numbered Recovery stage already occupied"
+                )
+            _members(stage, members)
+        first = private.survey(leaf, key)
+        if first.snapshot != stage_snapshot(paths):
+            raise ContentError(
+                Code.INTEGRITY, "staged Safety State differs from its action inventory"
+            )
+        if sync:
+            private.sync(leaf, key, first)
+        last = private.survey(leaf, key)
+        if (
+            first.snapshot,
+            first.evidence.root,
+            first.evidence.ancestry,
+            first.evidence.entries,
+        ) != (
+            last.snapshot,
+            last.evidence.root,
+            last.evidence.ancestry,
+            last.evidence.entries,
+        ):
+            raise StoreError(
+                "RecoveryRequired", "safety proposal stage changed during verification"
+            )
+        with private._owner() as owner, private._generation(owner, leaf, key) as stage:
+            _members(stage, members)
+    keys = _keys(last.evidence, key)
+    evidence = _encode(
+        [
+            1,
+            context.operation.identity.raw,
+            generation,
+            key.value(),
+            last.snapshot.raw,
+            [
+                [
+                    list(entry.path),
+                    keys[entry.path].value(),
+                    entry.stamp.mode,
+                    entry.stamp.size,
+                    _timestamp(entry.stamp.modified_ns),
+                    _timestamp(entry.stamp.changed_ns),
+                ]
+                for entry in sorted(last.evidence.entries, key=lambda item: item.path)
+            ],
+        ]
+    )
+    return SafetySurvey(last.snapshot, keys, evidence)

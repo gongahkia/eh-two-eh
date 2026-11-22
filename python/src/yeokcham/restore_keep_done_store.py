@@ -54,6 +54,7 @@ _CONTENT_ROLES = frozenset(
         "recovery-observation",
         "recovery-stage-evidence",
         "keep-current-observation",
+        "safety-stage-evidence",
     )
 )
 _STATE_ROLES = frozenset(
@@ -65,6 +66,7 @@ _STATE_ROLES = frozenset(
         "retained",
         "recovery-live",
         "recovery-stage",
+        "safety-stage",
     )
 )
 

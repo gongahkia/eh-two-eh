@@ -1,4 +1,4 @@
-"""Build and verify the private generation-zero staging directory."""
+"""Build and verify private restore staging directories."""
 
 import os
 import stat
@@ -127,14 +127,21 @@ def _slot(ordinal: int) -> bytes:
 
 
 def stage_snapshot(actions: tuple[ActionPath, ...]) -> SnapshotId:
+    return stage_objects(actions)[0]
+
+
+def stage_objects(
+    actions: tuple[ActionPath, ...],
+) -> tuple[SnapshotId, dict[StoredObjectId, bytes]]:
     raw = content.encode_tree(
         action.after.row(_slot(ordinal))
         for ordinal, action in enumerate(actions)
         if action.after is not None
     )
-    return SnapshotId(
-        codec.object_id(content.encode_snapshot(TreeId(codec.object_id(raw).raw))).raw
-    )
+    tree = TreeId(codec.object_id(raw).raw)
+    wire = content.encode_snapshot(tree)
+    snapshot = SnapshotId(codec.object_id(wire).raw)
+    return snapshot, {StoredObjectId(tree.raw): raw, StoredObjectId(snapshot.raw): wire}
 
 
 _EXCLUSIVE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -243,11 +250,16 @@ class PrivateStage:
             yield fd
 
     def build(
-        self, nonce: bytes, target: StageState, actions: tuple[ActionPath, ...]
+        self,
+        nonce: bytes,
+        target: StageState,
+        actions: tuple[ActionPath, ...],
+        *,
+        generation: int = 0,
     ) -> NativeKey:
         leaf = self.candidate(nonce)
         with self._owner(create=True) as parent:
-            if native._present(parent, b"0"):
+            if native._present(parent, str(generation).encode("ascii")):
                 raise StoreError(
                     "RecoveryRequired", "unowned restore generation already present"
                 )

@@ -33,6 +33,7 @@ from .restore_operation_store import (
     _lookup_operation,
 )
 from .restore_prepared_store import _check_reserved, _expected_serial
+from .restore_recovery_control import RecoveryMode
 from .restore_recovery_store import (
     RecoveryGeneration,
     RestoreRecoveryReader,
@@ -94,6 +95,10 @@ def _confirmed(db: sqlite3.Connection, context: _Application) -> RecoveryGenerat
     generation = _generation(db, context, _latest_generation(db, context))
     if generation is None:
         raise StoreError("InvalidStore", "Recovery lacks its current confirmation")
+    if generation.draft.intent.mode is not RecoveryMode.KEEP_CURRENT:
+        raise StoreError(
+            "Stale", "Keep current needs a confirmed keep-current Recovery"
+        )
     return generation
 
 

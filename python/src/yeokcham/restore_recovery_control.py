@@ -1,11 +1,14 @@
-"""Canonical keep-current Recovery intent and explicit confirmation."""
+"""Canonical Recovery intents and explicit confirmation."""
 
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Self
 
 from .attachment_control import _array, _bytes
 from .errors import Code, require
 from .identities import Identity, RepositoryId, SnapshotId, WorkspaceId
+from .observation import DEFAULT_LIMITS, RawPath
+from .restore_apply_control import decode_path
 from .restore_operation_progress import MAX_SERIAL, RestoreOperationId
 from .restore_staged_plan import (
     _LIMITS,
@@ -18,6 +21,11 @@ from .restore_staged_plan import (
 
 class RecoveryIntentId(Identity):
     pass
+
+
+class RecoveryMode(IntEnum):
+    KEEP_CURRENT = 0
+    RESTORE_SAFETY = 1
 
 
 @dataclass(frozen=True)
@@ -33,6 +41,9 @@ class RecoveryIntent:
     result: SnapshotId
     evidence: tuple[bytes, ...]
     nonce: bytes
+    mode: RecoveryMode = RecoveryMode.KEEP_CURRENT
+    affected: tuple[RawPath, ...] = ()
+    actions: tuple[bytes, ...] = ()
 
     def __post_init__(self) -> None:
         require(
@@ -60,6 +71,63 @@ class RecoveryIntent:
             Code.INVALID_CONTENT,
             "Recovery evidence must be sorted and unique",
         )
+        require(
+            type(self.mode) is RecoveryMode
+            and type(self.affected) is tuple
+            and type(self.actions) is tuple,
+            Code.INVALID_CONTENT,
+            "invalid Recovery mode or action inventory",
+        )
+        if self.mode is RecoveryMode.KEEP_CURRENT:
+            require(
+                not self.affected and not self.actions,
+                Code.INVALID_CONTENT,
+                "keep-current Recovery carries no actions",
+            )
+        else:
+            require(
+                self.result == self.safety,
+                Code.INVALID_CONTENT,
+                "Recovery must select its original safety State",
+            )
+            require(
+                len(self.affected) <= DEFAULT_LIMITS.entries
+                and len(self.actions) <= DEFAULT_LIMITS.entries,
+                Code.RESOURCE_LIMIT,
+                "Recovery action inventory exceeds its bound",
+            )
+            for path in self.affected:
+                require(
+                    type(path) is tuple, Code.INVALID_CONTENT, "invalid affected path"
+                )
+            affected_paths = tuple(decode_path(list(path)) for path in self.affected)
+            require(
+                sum(sum(map(len, path)) for path in affected_paths)
+                <= DEFAULT_LIMITS.path_bytes,
+                Code.RESOURCE_LIMIT,
+                "Recovery affected paths exceed their bound",
+            )
+            require(
+                affected_paths == tuple(sorted(set(affected_paths))),
+                Code.INVALID_CONTENT,
+                "Recovery affected paths must be exact, sorted and unique",
+            )
+            affected = set(affected_paths)
+            previous: RawPath = ()
+            for ordinal, wire in enumerate(self.actions):
+                action = _array(_decode_control(wire), 13)
+                path = decode_path(action[5])
+                require(
+                    action[:5] == [1, 1, self.operation.raw, self.generation, ordinal]
+                    and path in affected
+                    and (
+                        not previous
+                        or (path > previous and path[: len(previous)] != previous)
+                    ),
+                    Code.INVALID_CONTENT,
+                    "Recovery action has the wrong order or scope",
+                )
+                previous = path
 
     def encode(self) -> bytes:
         return _encode(
@@ -72,13 +140,13 @@ class RecoveryIntent:
                 self.generation,
                 self.original_plan.raw,
                 self.paused_serial,
-                0,
+                int(self.mode),
                 self.observation,
                 self.safety.raw,
                 self.result.raw,
                 _LIMITS,
-                [],
-                [],
+                [list(path) for path in self.affected],
+                [_decode_control(wire) for wire in self.actions],
                 list(self.evidence),
                 self.nonce,
             ]
@@ -92,9 +160,12 @@ class RecoveryIntent:
     def decode(cls, raw: bytes) -> Self:
         row = _array(_decode_control(raw), 17)
         require(
-            row[:2] == [5, 1] and row[8] == 0 and row[12:15] == [_LIMITS, [], []],
+            row[:2] == [5, 1]
+            and type(row[8]) is int
+            and row[8] in (0, 1)
+            and row[12] == _LIMITS,
             Code.INVALID_CONTENT,
-            "invalid keep-current Recovery control",
+            "invalid Recovery control",
         )
         generation, paused = row[5], row[7]
         require(
@@ -103,6 +174,8 @@ class RecoveryIntent:
             "invalid Recovery counters",
         )
         assert type(generation) is int and type(paused) is int
+        mode = row[8]
+        assert type(mode) is int
         intent = cls(
             RepositoryId(_bytes(row[2], 32, 32)),
             WorkspaceId(_bytes(row[3], 16, 16)),
@@ -115,6 +188,9 @@ class RecoveryIntent:
             SnapshotId(_bytes(row[11], 32, 32)),
             tuple(_bytes(value, 32, 32) for value in _array(row[15])),
             _bytes(row[16], 16, 16),
+            RecoveryMode(mode),
+            tuple(decode_path(path) for path in _array(row[13])),
+            tuple(_encode(action) for action in _array(row[14])),
         )
         require(
             intent.encode() == raw, Code.INVALID_CONTENT, "invalid Recovery encoding"

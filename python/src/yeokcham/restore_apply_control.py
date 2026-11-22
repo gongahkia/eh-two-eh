@@ -107,9 +107,21 @@ def decode_image(value: codec.Value) -> NativeImage:
 def decode_action(
     staged: StagedRestore, operation: RestoreOperationId, ordinal: int
 ) -> RestoreAction:
-    value = _array(_decode_control(staged.actions[ordinal]), 13)
+    return decode_action_wire(
+        staged.actions[ordinal], operation, 0, ordinal, staged.stage
+    )
+
+
+def decode_action_wire(
+    wire: bytes,
+    operation: RestoreOperationId,
+    generation: int,
+    ordinal: int,
+    stage: NativeKey,
+) -> RestoreAction:
+    value = _array(_decode_control(wire), 13)
     require(
-        value[:5] == [1, 1, operation.raw, 0, ordinal] and value[12] == 3,
+        value[:5] == [1, 1, operation.raw, generation, ordinal] and value[12] == 3,
         Code.INVALID_CONTENT,
         "restore action scope or flush policy",
     )
@@ -128,7 +140,7 @@ def decode_action(
         else (ActionKind.RETAIN if after is None else ActionKind.EXCHANGE)
     )
     slot = _slot(ordinal)
-    location = [staged.stage.value(), slot]
+    location = [stage.value(), slot]
     require(
         value[9:12]
         == [
@@ -136,7 +148,7 @@ def decode_action(
             None if before is None else location,
             int(kind),
         ]
-        and parent.scope == staged.stage.scope
+        and parent.scope == stage.scope
         and all(
             image is None or image.key.scope == parent.scope
             for image in (before, after)

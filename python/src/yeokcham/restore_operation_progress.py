@@ -48,6 +48,7 @@ class OperationAction(StrEnum):
     CANCEL_PAUSE = "cancel-pause"
     CANCEL_RESUME = "cancel-resume"
     RECOVER = "recover"
+    RECOVER_SAFETY = "recover-safety"
     RECOVERY_PAUSE = "recovery-pause"
     RECOVERY_MATERIALIZE = "recovery-materialize"
     RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
@@ -62,6 +63,7 @@ class OperationAction(StrEnum):
 
 _RECOVERY_ACTIONS = (
     OperationAction.RECOVER,
+    OperationAction.RECOVER_SAFETY,
     OperationAction.RECOVERY_PAUSE,
     OperationAction.RECOVERY_MATERIALIZE,
     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
@@ -192,6 +194,7 @@ class OperationProgress:
                 self.action
                 in (
                     OperationAction.RECOVER,
+                    OperationAction.RECOVER_SAFETY,
                     OperationAction.RECOVERY_MATERIALIZE_RESUME,
                 )
             )
