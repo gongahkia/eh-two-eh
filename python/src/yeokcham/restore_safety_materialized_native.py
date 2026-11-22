@@ -74,6 +74,8 @@ class NativeSafetyMaterialization(NativeMaterialization):
         plan: SafetyPlan,
         observation: bytes,
         inventories: SafetyInventories,
+        *,
+        retained_only: bool = False,
     ) -> None:
         super().__init__(
             metadata,
@@ -81,6 +83,7 @@ class NativeSafetyMaterialization(NativeMaterialization):
             MoveStage(
                 plan.stage, plan.intent.nonce, observation, plan.intent.generation
             ),
+            retained_only=retained_only,
         )
         self.inventories = inventories
 

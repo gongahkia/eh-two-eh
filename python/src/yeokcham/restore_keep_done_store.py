@@ -154,6 +154,25 @@ def _pins(
     )
 
 
+def _verify_pin_roots(
+    metadata: _AttachmentMetadata,
+    roots: tuple[tuple[str, bytes], ...],
+    states: set[bytes],
+    contents: set[bytes],
+) -> None:
+    for role, raw in roots:
+        if role in _STATE_ROLES:
+            if raw not in states:
+                metadata._verify(SnapshotId(raw))
+                states.add(raw)
+        elif role in _CONTENT_ROLES:
+            if raw not in contents:
+                _read_evidence(metadata, ContentId(raw))
+                contents.add(raw)
+        else:
+            raise StoreError("InvalidStore", "unknown restore retention role")
+
+
 def _verify(
     metadata: _AttachmentMetadata,
     context: _Application,
@@ -189,17 +208,7 @@ def _verify(
     states.update((proof.state, proof.retained, *(pair.state for pair in pairs)))
     contents = {proof.observation, draft.observation.raw, draft.stage_evidence.raw}
     contents.update(pair.observation for pair in pairs)
-    for role, raw in roots:
-        if role in _STATE_ROLES:
-            if raw not in states:
-                metadata._verify(SnapshotId(raw))
-                states.add(raw)
-        elif role in _CONTENT_ROLES:
-            if raw not in contents:
-                _read_evidence(metadata, ContentId(raw))
-                contents.add(raw)
-        else:
-            raise StoreError("InvalidStore", "unknown restore retention role")
+    _verify_pin_roots(metadata, roots, states, contents)
     return verify_recovery_retention(metadata, context, draft.stage_state, historical)
 
 

@@ -327,7 +327,12 @@ def _verify(
     *,
     sync: bool,
 ) -> bytes:
-    if context.operation.progress.action is not OperationAction.RECOVERY_SAFETY_COMMIT:
+    if context.operation.progress.action not in (
+        OperationAction.RECOVERY_SAFETY_COMMIT,
+        OperationAction.RECOVERY_SAFETY_COMPLETE,
+        OperationAction.RECOVERY_SAFETY_COMPLETE_PAUSE,
+        OperationAction.RECOVERY_SAFETY_COMPLETE_RESUME,
+    ):
         context.check_recovery_space()
     plan = coverage.ready.plan
     intent = plan.intent

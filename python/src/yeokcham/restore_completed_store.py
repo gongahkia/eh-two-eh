@@ -44,6 +44,8 @@ class CompletionReceipt:
     switched: RestoreReceipt
     generation: NativeKey
     retained_state: SnapshotId
+    earlier_stage: NativeKey | None = None
+    earlier_retained_state: SnapshotId | None = None
 
     @property
     def label(self) -> Literal["Done"]:

@@ -59,6 +59,9 @@ class OperationAction(StrEnum):
     RECOVERY_SAFETY_COMMIT = "recovery-safety-commit"
     RECOVERY_SAFETY_COMMIT_PAUSE = "recovery-safety-commit-pause"
     RECOVERY_SAFETY_COMMIT_RESUME = "recovery-safety-commit-resume"
+    RECOVERY_SAFETY_COMPLETE = "recovery-safety-complete"
+    RECOVERY_SAFETY_COMPLETE_PAUSE = "recovery-safety-complete-pause"
+    RECOVERY_SAFETY_COMPLETE_RESUME = "recovery-safety-complete-resume"
     RECOVERY_PAUSE = "recovery-pause"
     RECOVERY_MATERIALIZE = "recovery-materialize"
     RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
@@ -84,6 +87,9 @@ _RECOVERY_ACTIONS = (
     OperationAction.RECOVERY_SAFETY_COMMIT,
     OperationAction.RECOVERY_SAFETY_COMMIT_PAUSE,
     OperationAction.RECOVERY_SAFETY_COMMIT_RESUME,
+    OperationAction.RECOVERY_SAFETY_COMPLETE,
+    OperationAction.RECOVERY_SAFETY_COMPLETE_PAUSE,
+    OperationAction.RECOVERY_SAFETY_COMPLETE_RESUME,
     OperationAction.RECOVERY_PAUSE,
     OperationAction.RECOVERY_MATERIALIZE,
     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
@@ -190,6 +196,7 @@ class OperationProgress:
                     OperationAction.COMPLETE_RESUME,
                     OperationAction.RECOVERY_COMMIT,
                     OperationAction.RECOVERY_SAFETY_COMMIT,
+                    OperationAction.RECOVERY_SAFETY_COMPLETE_RESUME,
                     OperationAction.RECOVERY_COMPLETE_RESUME,
                 )
             )
@@ -200,7 +207,11 @@ class OperationProgress:
         require(
             (
                 self.action
-                in (OperationAction.COMPLETE, OperationAction.RECOVERY_COMPLETE)
+                in (
+                    OperationAction.COMPLETE,
+                    OperationAction.RECOVERY_COMPLETE,
+                    OperationAction.RECOVERY_SAFETY_COMPLETE,
+                )
             )
             == (self.phase is OperationPhase.COMPLETED),
             Code.INVALID_CONTENT,
@@ -261,7 +272,10 @@ class OperationProgress:
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
             )
-        elif self.action is OperationAction.RECOVERY_COMPLETE_PAUSE:
+        elif self.action in (
+            OperationAction.RECOVERY_COMPLETE_PAUSE,
+            OperationAction.RECOVERY_SAFETY_COMPLETE_PAUSE,
+        ):
             valid = self.reason in (
                 PauseReason.RETENTION_UNVERIFIED,
                 PauseReason.EVIDENCE_UNAVAILABLE,
