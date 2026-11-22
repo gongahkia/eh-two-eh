@@ -53,6 +53,9 @@ class OperationAction(StrEnum):
     RECOVERY_SAFETY_ACK = "recovery-safety-ack"
     RECOVERY_SAFETY_PAUSE = "recovery-safety-pause"
     RECOVERY_SAFETY_RESUME = "recovery-safety-resume"
+    RECOVERY_SAFETY_MATERIALIZE = "recovery-safety-materialize"
+    RECOVERY_SAFETY_MATERIALIZE_PAUSE = "recovery-safety-materialize-pause"
+    RECOVERY_SAFETY_MATERIALIZE_RESUME = "recovery-safety-materialize-resume"
     RECOVERY_PAUSE = "recovery-pause"
     RECOVERY_MATERIALIZE = "recovery-materialize"
     RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
@@ -72,6 +75,9 @@ _RECOVERY_ACTIONS = (
     OperationAction.RECOVERY_SAFETY_ACK,
     OperationAction.RECOVERY_SAFETY_PAUSE,
     OperationAction.RECOVERY_SAFETY_RESUME,
+    OperationAction.RECOVERY_SAFETY_MATERIALIZE,
+    OperationAction.RECOVERY_SAFETY_MATERIALIZE_PAUSE,
+    OperationAction.RECOVERY_SAFETY_MATERIALIZE_RESUME,
     OperationAction.RECOVERY_PAUSE,
     OperationAction.RECOVERY_MATERIALIZE,
     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
@@ -161,6 +167,7 @@ class OperationProgress:
                     OperationAction.MATERIALIZE,
                     OperationAction.COMMIT_RESUME,
                     OperationAction.RECOVERY_MATERIALIZE,
+                    OperationAction.RECOVERY_SAFETY_MATERIALIZE,
                     OperationAction.RECOVERY_COMMIT_RESUME,
                 )
             )
@@ -207,6 +214,7 @@ class OperationProgress:
                     OperationAction.RECOVERY_SAFETY_ACK,
                     OperationAction.RECOVERY_SAFETY_RESUME,
                     OperationAction.RECOVERY_MATERIALIZE_RESUME,
+                    OperationAction.RECOVERY_SAFETY_MATERIALIZE_RESUME,
                 )
             )
             == (self.phase is OperationPhase.RECOVERY)
@@ -229,6 +237,7 @@ class OperationProgress:
         elif self.action in (
             OperationAction.MATERIALIZE_PAUSE,
             OperationAction.RECOVERY_MATERIALIZE_PAUSE,
+            OperationAction.RECOVERY_SAFETY_MATERIALIZE_PAUSE,
         ):
             valid = self.reason in (
                 *materialization_reasons,
