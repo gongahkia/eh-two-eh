@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.9 applies verified generation-zero actions in fresh `attached-applying-v1` stores. The exact confirmation is durable before a move. Each action preserves its actual displaced originals in the reserved slot, and an interrupted action is classified physically before retry under the original key. Prepared and Applying ownership, safety States and acknowledged post-pairs stay retained. Full target and retained-original closure still gate Materialized. [Applying report](M2_3B9_RESTORE_APPLYING_REPORT.md) · [Applying API](../../../python/src/yeokcham/restore_applying_store.py)
+
 M2.3B.8 admits verified generation-zero staging through Prepared in fresh `attached-prepared-v1` stores. The writer seals the Plan and native action inventory, publishes a private stage without replacement, rechecks both sides, and atomically records exclusive ownership and any safety sequence reservation. Actual originals stay at their live paths through Prepared, bound to their exact retained slots for later Applying. [Prepared report](M2_3B8_RESTORE_PREPARED_REPORT.md) · [Prepared API](../../../python/src/yeokcham/restore_prepared_store.py)
 
 M2.3B.7 retains exact baseline, target and sampled working States under the original restore operation in fresh `attached-retention-v1` stores. A checkpoint captures unsaved bytes with a verified attached observation and can be replayed by its original capture key. Recovery can read prior checkpoints and the bytes of paths an eventual restore would displace after the live attachment moves. Physical stage and displaced-original ownership still gate Prepared. [Retention report and commands](M2_3B7_RESTORE_RETENTION_REPORT.md) · [Retention API](../../../python/src/yeokcham/restore_retention_store.py)
@@ -22,12 +24,12 @@ M2.3B.4 passed writable admission, absent-only publication and original-token re
 
 The qualified host is Linux x86-64 `7.2.15-1-omarchy`, glibc 2.44, local noatime Btrfs `/home`, CPython 3.14.8 and the exact SQLite 3.54.0 build. Use an admitted test interpreter. Keep Btrfs fixtures and logs outside the checkout. Run pytest with `PYTHONPATH=python/src`, `PYTHONDONTWRITEBYTECODE=1`, a disposable `HYPOTHESIS_STORAGE_DIRECTORY`, `-p no:cacheprovider` and an external `--basetemp`. Run Ruff lint/format, strict mypy and `make docs-check`.
 
-The full regression passed 718 Python tests and 553 Hypothesis examples. The installed-wheel Prepared smoke and partial-stage interruption checks passed. SQLite can retain a cold journal after recovery. Independent readers retain strict journal refusal.
+The full regression passed 741 Python tests and 553 Hypothesis examples. The installed wheel recovered both a displaced regular file and a raw-byte symlink original after an interrupted exchange. SQLite can retain a cold journal after recovery. Independent readers retain strict journal refusal.
 
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Read the Prepared report and executable operation contract. Qualify explicit confirmation and Applying ownership before the first path mutation. Recheck the recorded attachment, live parent, original, stage, retained slot and State roots under the original owner.
-3. Keep one authoritative SQLite writer. Qualify absent-only install, exchange and retention primitives on disposable fixtures, with independent process- and byte-level oracles and positive post-pair sync evidence. Preserve the actual originals for every interrupted action. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
+2. Read the Applying report and executable operation contract. Qualify Materialized against the full fresh target, exact acknowledgment coverage, and the complete surveyed native retained-original inventory under the original owner. Include empty Plans and edits after a previously acknowledged action.
+3. Keep one authoritative SQLite writer. Qualify cursor selection, safety Save publication and terminal retention as subsequent phases with independent process-, byte- and SQL-level oracles. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
