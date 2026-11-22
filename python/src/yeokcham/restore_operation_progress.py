@@ -52,6 +52,9 @@ class OperationAction(StrEnum):
     RECOVERY_MATERIALIZE = "recovery-materialize"
     RECOVERY_MATERIALIZE_PAUSE = "recovery-materialize-pause"
     RECOVERY_MATERIALIZE_RESUME = "recovery-materialize-resume"
+    RECOVERY_COMMIT = "recovery-commit"
+    RECOVERY_COMMIT_PAUSE = "recovery-commit-pause"
+    RECOVERY_COMMIT_RESUME = "recovery-commit-resume"
 
 
 _RECOVERY_ACTIONS = (
@@ -60,6 +63,9 @@ _RECOVERY_ACTIONS = (
     OperationAction.RECOVERY_MATERIALIZE,
     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
     OperationAction.RECOVERY_MATERIALIZE_RESUME,
+    OperationAction.RECOVERY_COMMIT,
+    OperationAction.RECOVERY_COMMIT_PAUSE,
+    OperationAction.RECOVERY_COMMIT_RESUME,
 )
 
 
@@ -139,6 +145,7 @@ class OperationProgress:
                     OperationAction.MATERIALIZE,
                     OperationAction.COMMIT_RESUME,
                     OperationAction.RECOVERY_MATERIALIZE,
+                    OperationAction.RECOVERY_COMMIT_RESUME,
                 )
             )
             == (self.phase is OperationPhase.MATERIALIZED),
@@ -146,7 +153,14 @@ class OperationProgress:
             "inconsistent Materialized event",
         )
         require(
-            (self.action in (OperationAction.COMMIT, OperationAction.COMPLETE_RESUME))
+            (
+                self.action
+                in (
+                    OperationAction.COMMIT,
+                    OperationAction.COMPLETE_RESUME,
+                    OperationAction.RECOVERY_COMMIT,
+                )
+            )
             == (self.phase is OperationPhase.COMMITTED),
             Code.INVALID_CONTENT,
             "inconsistent Committed event",
@@ -189,6 +203,12 @@ class OperationProgress:
         ):
             valid = self.reason in (
                 *materialization_reasons,
+                PauseReason.DURABILITY_UNVERIFIED,
+                PauseReason.SPACE_CHANGED,
+            )
+        elif self.action is OperationAction.RECOVERY_COMMIT_PAUSE:
+            valid = self.reason in (
+                PauseReason.EVIDENCE_UNAVAILABLE,
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
             )

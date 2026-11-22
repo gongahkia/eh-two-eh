@@ -216,7 +216,11 @@ class RestoreCancelledStore(RestoreCompletedStore):
                     if (
                         current.progress.serial != expected_serial
                         or current.progress.action
-                        is OperationAction.RECOVERY_MATERIALIZE
+                        in (
+                            OperationAction.RECOVERY_MATERIALIZE,
+                            OperationAction.RECOVERY_COMMIT_RESUME,
+                            OperationAction.RECOVERY_COMMIT,
+                        )
                         or not eligible
                     ):
                         raise StoreError(

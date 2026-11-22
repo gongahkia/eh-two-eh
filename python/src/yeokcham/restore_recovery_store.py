@@ -237,16 +237,14 @@ def _read_evidence(metadata: _AttachmentMetadata, identity: ContentId) -> bytes:
     return raw
 
 
-def _requalify(
+def _verify_recovery_pins(
     metadata: _AttachmentMetadata,
     context: _Application,
     draft: RecoveryDraft,
     number: int,
     pairs: tuple[_ProofRow, ...],
     earlier: tuple[bytes, ...],
-    *,
-    sync: bool = False,
-) -> bytes:
+) -> tuple[bytes, bytes]:
     intent = draft.intent
     if intent.generation != number or intent.evidence != tuple(
         sorted((*earlier, draft.stage_digest))
@@ -264,6 +262,23 @@ def _requalify(
         raise StoreError(
             "InvalidStore", "Recovery evidence differs from its pinned digest"
         )
+    return live_wire, retained_wire
+
+
+def _requalify(
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    draft: RecoveryDraft,
+    number: int,
+    pairs: tuple[_ProofRow, ...],
+    earlier: tuple[bytes, ...],
+    *,
+    sync: bool = False,
+) -> bytes:
+    live_wire, retained_wire = _verify_recovery_pins(
+        metadata, context, draft, number, pairs, earlier
+    )
+    intent = draft.intent
     stored = _array(_decode_control(live_wire), 12)
     with survey_recovery(metadata, context, sync=sync) as fresh:
         observed = _array(_decode_control(fresh.observation), 12)

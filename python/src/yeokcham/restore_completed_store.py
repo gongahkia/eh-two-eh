@@ -223,7 +223,11 @@ class RestoreCompletedStore(RestoreCommittedStore):
                         if resume
                         else current.progress.phase is OperationPhase.COMMITTED
                     )
-                    if current.progress.serial != expected_serial or not eligible:
+                    if (
+                        current.progress.serial != expected_serial
+                        or not eligible
+                        or proof is None
+                    ):
                         raise StoreError(
                             "Stale", "Done needs the exact Switched or pause serial"
                         )

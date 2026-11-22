@@ -358,6 +358,7 @@ class RestoreOperationStore(RestorePlanStore):
                     OperationAction.CANCEL_PAUSE,
                     OperationAction.RECOVERY_PAUSE,
                     OperationAction.RECOVERY_MATERIALIZE_PAUSE,
+                    OperationAction.RECOVERY_COMMIT_PAUSE,
                 ):
                     raise StoreError("Stale", "restore requires its executor lifecycle")
                 elif action is OperationAction.PAUSE:

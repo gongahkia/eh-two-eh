@@ -1,7 +1,7 @@
 """Materialize the exact confirmed keep-current Recovery without moving files."""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
@@ -21,7 +21,11 @@ from .restore_applying_store import (
 )
 from .restore_materialized_control import MaterializedProof, materialized_proof
 from .restore_materialized_store import MaterializationResult, _event, _reason
-from .restore_operation_progress import OperationAction, OperationPhase
+from .restore_operation_progress import (
+    OperationAction,
+    OperationPhase,
+    OperationProgress,
+)
 from .restore_operation_store import (
     RestoreOperation,
     _append,
@@ -47,6 +51,12 @@ from .restore_staged_plan import _decode_control, _digest, _observation_prefix
 _SUCCESS = OperationAction.RECOVERY_MATERIALIZE
 _PAUSE = OperationAction.RECOVERY_MATERIALIZE_PAUSE
 _RESUME = OperationAction.RECOVERY_MATERIALIZE_RESUME
+_PROVEN = (
+    _SUCCESS,
+    OperationAction.RECOVERY_COMMIT,
+    OperationAction.RECOVERY_COMMIT_PAUSE,
+    OperationAction.RECOVERY_COMMIT_RESUME,
+)
 
 
 @dataclass(frozen=True)
@@ -91,7 +101,7 @@ def _record(
     ).fetchone()
     current = context.operation.progress
     if raw is None:
-        if current.action is _SUCCESS:
+        if current.action in _PROVEN:
             raise StoreError(
                 "InvalidStore", "Keep current lacks its Materialized proof"
             )
@@ -100,8 +110,9 @@ def _record(
     confirmed = _confirmed(db, context)
     draft = confirmed.draft
     if (
-        current.action is not _SUCCESS
-        or row.serial != current.serial
+        current.action not in _PROVEN
+        or not 0 < row.serial <= current.serial
+        or _at_serial(db, context.operation, row.serial).progress.action is not _SUCCESS
         or not confirmed.operation.progress.serial < row.serial
         or _at_serial(db, context.operation, row.serial - 1).progress.phase
         is not OperationPhase.RECOVERY
@@ -163,7 +174,8 @@ def _load(
         raise StoreError(
             "InvalidStore", f"invalid Keep current proof: {error}"
         ) from error
-    return MaterializationResult(context.operation, proof)
+    when = OperationProgress(row.serial, _SUCCESS, OperationPhase.MATERIALIZED)
+    return MaterializationResult(replace(context.operation, progress=when), proof)
 
 
 class RestoreKeepCurrentReader(RestoreRecoveryReader):
@@ -191,7 +203,8 @@ class RestoreKeepCurrentReader(RestoreRecoveryReader):
                 row, confirmed = record
                 result = _load(metadata, context, row, confirmed)
                 if verify:
-                    _check_reserved(context.state, context.inputs, context.prepared)
+                    if context.operation.progress.phase is not OperationPhase.COMMITTED:
+                        _check_reserved(context.state, context.inputs, context.prepared)
                     _requalify(
                         metadata,
                         context,
