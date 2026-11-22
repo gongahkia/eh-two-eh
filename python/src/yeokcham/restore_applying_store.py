@@ -250,8 +250,8 @@ def _native(metadata: _AttachmentMetadata, context: _Application) -> NativeAppli
     return NativeApplication(metadata, context.inputs, context.prepared.staged)
 
 
-def _blocker(error: StoreError | ContentError) -> PauseReason:
-    if isinstance(error, ApplySyncError):
+def _blocker(error: StoreError | ContentError | OSError) -> PauseReason:
+    if isinstance(error, (ApplySyncError, OSError)):
         return PauseReason.DURABILITY_UNVERIFIED
     if isinstance(error, StoreError) and error.code in (
         "InvalidStore",
@@ -498,7 +498,7 @@ class RestoreApplyingStore(RestorePreparedStore):
                     outcome.progress.serial,
                 )
                 observation_id = _publish_observation(metadata, proof.observation)
-            except (ContentError, StoreError) as error:
+            except (ContentError, StoreError, OSError) as error:
                 outcome = _event(
                     active, OperationAction.APPLY_PAUSE, reason=_blocker(error)
                 )

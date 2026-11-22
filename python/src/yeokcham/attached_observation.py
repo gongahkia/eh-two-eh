@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
@@ -22,20 +22,25 @@ def _attachment_binding(
     @contextmanager
     def bind() -> Iterator[tuple[int, ...]]:
         nonlocal first_marker
-        with obs._operation((), binding=True):
-            obs._components(root)
-            try:
-                boot = native.boot_id()
-                if boot != seal.root.boot:
-                    raise obs._Refusal("Scope", (), "attachment boot changed")
-                with (
-                    native._anchor_chain(claim.parent, boot, protected) as parents,
-                    native._anchor(claim.staging, boot, protected) as staging,
-                    obs._fd(
-                        linux.open_at(parents[-1], claim.leaf, linux.DIRECTORY)
-                    ) as fd,
-                    native._marker_evidence(fd, boot, seal) as (marker, metadata),
-                ):
+        with ExitStack() as descriptors:
+            with obs._operation((), binding=True):
+                obs._components(root)
+                try:
+                    boot = native.boot_id()
+                    if boot != seal.root.boot:
+                        raise obs._Refusal("Scope", (), "attachment boot changed")
+                    parents = descriptors.enter_context(
+                        native._anchor_chain(claim.parent, boot, protected)
+                    )
+                    staging = descriptors.enter_context(
+                        native._anchor(claim.staging, boot, protected)
+                    )
+                    fd = descriptors.enter_context(
+                        obs._fd(linux.open_at(parents[-1], claim.leaf, linux.DIRECTORY))
+                    )
+                    marker, metadata = descriptors.enter_context(
+                        native._marker_evidence(fd, boot, seal)
+                    )
                     if native._present(staging, claim.token.hex().encode("ascii")):
                         raise obs._Refusal(
                             "Scope", (), "attachment staging slot is occupied"
@@ -48,11 +53,11 @@ def _attachment_binding(
                         first_marker = stamps
                     elif stamps != first_marker:
                         raise obs._Refusal("Unstable", (), "attachment marker changed")
-                    yield (*parents, fd)
-            except (native._Mismatch, StoreError, ValueError) as error:
-                raise obs._Refusal(
-                    "Scope", (), "cannot verify attached root and marker"
-                ) from error
+                except (native._Mismatch, StoreError, ValueError) as error:
+                    raise obs._Refusal(
+                        "Scope", (), "cannot verify attached root and marker"
+                    ) from error
+            yield (*parents, fd)
 
     return bind
 
