@@ -119,12 +119,18 @@ def test_publishes_independent_safety_and_recovery_saves_and_selects_recovery(
 
 
 def make_choice(
-    tmp_path, *, matched, original_dirty=True, seed=None, recovered=b"older"
+    tmp_path,
+    *,
+    matched,
+    original_dirty=True,
+    seed=None,
+    recovered=b"older",
+    writer=RestoreKeepSwitchedStore,
 ):
     path, live, staging = (tmp_path / name for name in ("store", "live", "provision"))
     live.mkdir(mode=0o700)
     staging.mkdir(mode=0o700)
-    with RestoreKeepSwitchedStore.initialize(path, REPO) as store:
+    with writer.initialize(path, REPO) as store:
         store.register_workspace(SPACE)
         attachment = store.attach(
             SPACE,
