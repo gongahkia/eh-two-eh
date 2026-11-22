@@ -143,7 +143,7 @@ journal needs a separately qualified admission/replay boundary. Never use
 | Interruption | Recovery decision | Scratch observation |
 | --- | --- | --- |
 | Before locator publication or with unsynced locator | Source remains authoritative while unfenced. Wait/inspect partial or uncertain locator, do not activate from existence alone. | Inert copied rows were inspectable. Sync-fault production admission remains open. |
-| After locator, before fence | V1 still eligible. Destination inert. Retry same locator only, recheck underlying state. | Separate process exited with locator synced. Target activation refused. |
+| After locator, before fence | V1 still eligible. Destination inert. Retry same locator only, recheck underlying state. If a v1 write changes the frozen source, stop this transfer. | Separate process exited with locator synced. Target activation refused. A real v1 workspace registration then made the frozen source stale and fencing also refused. |
 | After fence, before activation | Neither side accepts writes. Confirm exact archived source and bound inert target before retry. No automatic fence removal or competing target. | Production v1 mode gate refused writes in the isolated fence case and modeled target remained inactive. Competing token failed. |
 | After activation COMMIT, before acknowledgment | Lookup exact handoff result, v1 archive inspection only, one active destination. | Child exited after target COMMIT. Independent SQL read saw the selected target active and competitor inert. Source database hash matched. |
 | Unknown schema, mismatched inode, hot variant or physical uncertainty | Preserve both stores and journals. Accept neither promotion nor fallback write while uncertain. | Basic v1 header refusal and journal rollback tested separately. Complete admission-window coverage remains open. |
@@ -157,8 +157,11 @@ v1 schema and identity without re-synchronizing or mutating the archive.
 Validate no dual admission with at least two independent writer processes and
 one running old v1 Store when transitioning. Sync failure, changed locator
 inode, hot-journal admission during handoff, destination ownership, attached
-Spaces and reboot recovery remain open. Do not copy a live hot journal.
-Do not clean or remove leftover copies on failure.
+Spaces and reboot recovery remain open. An unfenced v1 writer can advance
+after locator publication, rendering the immutable locator stale. A protocol
+for starting a later migration while preserving such a failed attempt has
+not been frozen. The bounded reference decision leaves v1 eligible and v2
+inert. Do not copy a live hot journal or remove leftover copies on failure.
 
 ### Version-matched inspection
 
@@ -178,3 +181,156 @@ history with short SQL and without mutating a paused Space. Only repository
 handoff needs a shared write pause. Ordinary observation and native operation
 ownership stay Space-local, and short SQL commits serialize writes as needed.
 No global generation stales independent Spaces.
+
+## N01–N15 evidence and consumer gates
+
+All 15 retained reference groups passed in external native/SQL fixtures in
+this tranche. No group ran against an executor or production v2 schema.
+O is the exact original, T the staged/target State and U separate external
+work. Inspect native names, complete bytes and identities independently of
+the process that attempted the operation.
+
+| Case | Required durable facts | Physical and SQL discrimination, with prohibited action |
+| --- | --- | --- |
+| N01 staging then crash | Prepared intent, exact actions, stage binding and source/target/safety pins | O at live and T at stage before ordinary writes. Requalify or cancel with retention; never infer that Prepared replaced O. |
+| N02 exchange before progress | Applying intent and ordinal, unchanged serial, exact native pre/post images and two slots | Observe T at live and O at retained and sync/verify before advancing once. Never exchange again and move O back. |
+| N03 partial multi-file application | Separate action rows, verified pairs, generation and active owner | Enumerate exact pre/post pairs across all actions; protect O, T and partial tree. No new ordinary Save of a partially materialized Space. |
+| N04 installed T altered | Postimage ref and fresh observation showing U, safety/retention pins | Pause and preserve U at live, O at retained and T in CAS. No blind restart or overwrite of U. |
+| N05 retained O altered through old descriptor | Original retained image and full pairing proof | Rehash even when metadata is unchanged. Pause and retain mutated bytes plus independently protected O when available. No progress based on inode, length or mtime. |
+| N06 accepted head changes after Materialized | Materialized proof and future exact public compare-and-swap context | Refuse stale shared commit and preserve both images. Public acceptance controls are outside this private profile. No post-materialization physical replay. |
+| N07 success response lost, later U | Original request/result and any incomplete retention handoff | Return historical result or finish metadata retention. Live U is later private work. No second operation, destructive verification or acceptance retry. |
+| N08 two stores contest one absent root | Future exact destination claim, scope, no-replace intent and stage owner | At most one winner across stores and aliases. Loser keeps its stage. Equal bytes never transfer ownership. Future copy-out gate. |
+| N09 publication before acknowledgment | Future destination ownership, intent and independent target proof | Reverify exact exposed root and full T before progress. Pause on change; do not republish over an existing destination. Future copy-out gate. |
+| N10 destination relocated or replaced | Exact ancestry, qualified native token, recovery Location | Preserve relocated matching tree and foreign replacement, report LocationChanged. Never adopt by path or marker alone. |
+| N11 aliases and markers | Root bindings, qualifier, future attachment token and destination claim | Refuse nested, aliased, foreign and substituted locations before mutation. Path uniqueness alone is insufficient. |
+| N12 existing empty directory | Future verified absent preimage and no-replace action | Existing empty is an obstruction including with an old descriptor. Do not take it over, unlink it or reclassify as absent. |
+| N13 real bytes vs metadata | Complete Observation, content IDs and original/target closure | Verify exact bytes even with preserved metadata. Report verified target when incidental evidence differs within the supported limits. |
+| N14 fidelity and obstructions | Raw action paths, exact TreeId/subtree closure, modes, targets, bounds and scope | Represent CRLF, binary content, raw names, executability, empty dirs and symlink targets exactly or refuse. Preserve every obstruction. |
+| N15 sync/storage/phase fault | Stage/directory flush evidence, serial, complete pins, result and retention facts | Verify actual names/bytes/SQL under original key. Keep uncertainty visible and all roots. No inferred flush, release or Completed from attempted progress. |
+
+The older OCaml case remains `BASELINE-COPYOUT-20261116`. The known stale
+OCaml buffer pointer is not reused here. This tranche supplies no new Python
+copy-out safety or CI disposition. Full executor-level physical and SQL
+faults at every durable boundary, including retained-original mutation and
+unexpected later external edits, remain promotion prerequisites.
+[M0 matrix](../m0/M0_SAFETY_AND_TRANCHE_GATES.md) ·
+[M2.0 diagnosis](M2_0_COPYOUT_DIAGNOSIS.md) ·
+[M2.2 reference witnesses](../../../python/tests/restore_qualification/recovery_probe.py)
+
+## Exact private control vectors
+
+The independent small CBOR constructor, retained encoder/decoder and an
+external SHA-256 command agreed on all nine canonical byte strings and
+typed digest domains. The reference generator emits full hex in order.
+Inputs are synthetic logical values with raw `raw-ff` bytes ending in
+`0xff`; they do not describe admitted physical content. These byte tests,
+scope checks and equality checks do not certify complete semantic parsing
+of every control.
+[Vector generator](../../../python/tests/native_qualification/operation_vectors.py)
+
+| Tag | Bytes | SHA-256 of ASCII domain, NUL, canonical bytes |
+| --- | ---: | --- |
+| 0 Plan | 845 | `07798b6c895a15ae09e81b251491d05acc265cab1336116c74ab072834058237` |
+| 1 Action | 390 | `999090b87aff59fabdc48d5f21ec859b03839c31c32fe0e290cfa7b7dd31913a` |
+| 2 Observation | 342 | `7a2fcb7b8e06f5475610cb30f00b1547b9a2196b79ed247d12550dd9915744ea` |
+| 3 Pair | 248 | `14167539aac56587567afa2754f65fea6998d54d72228f7361d68a34a9a54e9b` |
+| 4 Materialized | 160 | `8e9eb2c647fea283dc8a169d5c4c585bd22bb02b0932b4c56e1e4edc475954c0` |
+| 5 RecoveryIntent | 288 | `d9871d64e84093560809bcea028990d7c32ec5230acf9fac0360d00e67ac2acf` |
+| 6 Confirmation | 124 | `724345e672a916e26d7b7de7a2c38c0ffc70863b2e459948027c6abea4e2a510` |
+| 7 Request | 106 | `2596c8e059103fe8c825b8b8c2cd3f1a72e87576a3b7a6c4461e9a410a63ad94` |
+| 8 Handoff | 336 | `7417eec2b9ad89db75fe5f8798648520819f7589138167bbb1278f366ec24bc6` |
+
+Complete tag-7 hex, with whitespace for presentation:
+
+```text
+870701582072727272727272727272727272727272727272727272727272727272727272
+72507777777777777777777777777777777700506f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f
+582007798b6c895a15ae09e81b251491d05acc265cab1336116c74ab072834058237
+```
+
+## Qualification coverage and reproduction
+
+| Requested cases | Evidence and limits |
+| --- | --- |
+| 1–6 encoding, errors and stale scope | Nine exact vectors and fourteen typed negatives cover malformed, noncanonical, unsupported, oversized depth, wrong repository/Space, wrong expected state, duplicate and invalid paths. Complete semantic decoder admission and current-closure validation remain open. |
+| 7–12 operation association, owner and reservation | Scratch constraints reject duplicate association and second active owner; simultaneous active rows in two Spaces work; allocator advances, cancelled gap burns, exhaustion refuses. Full workspace/cursor/allocator triggers and actual process-native operation ownership remain gates. |
+| 13–17 pre/post-COMMIT and Paused | Separate interpreter exit before COMMIT left old facts. Exit after COMMIT retained the original key/result, independently inspected; stale generation and missing proof coverage refused, Paused kept intent. No executor replay; N02 reference uses exact physical pairing and the SQL model rejects post-Materialized physical re-entry. |
+| 18–20 retained mutation and root transfer | Retained N05 mutation and actual byte check, atomic rollback of provisional transfer, completed transfer and rejected release with no surviving owner. Full owner cardinality and physical cleanup remain outside the prototype. |
+| 21–26 v1 copy, pending, crash, refusal and hot journal | Real disposable v1 rows and exact argument digests survive inert copy. The scratch activation guard refused an incomplete pending request and its root remained readable. A subprocess interrupted rollback-journal DDL after a forced 4 MiB spill. The pre-reopen journal magic was present and current v1 reopened, removed the journal via SQLite recovery and returned the exact original rows. A separately committed v2 header was refused without changing bytes. Raw versioned readers inspected clean stores. Production v2 admission, other hot-journal header orderings and archive guard are open. |
+| 27–30 invalid root, independent progress, original key and no worktree changes | Identity/alias and movement tests in retained native witnesses; exact scope checks; two independent modeled Spaces; original-key durable replay and changed association refusal. Ordinary working trees were not used. Persistent attachment and cross-process real-v2 concurrency remain open. |
+
+The native handle probe pinned directory, regular file and symlink
+descriptors. The regular entry retained inode `2972983` and opaque
+handle `375d2d0000000000030100000000000049160000` across rename. The
+new byte-identical entry at the old name had inode `2972986` and handle
+`3a5d2d0000000000030100000000000049160000`. Both reported mount ID
+`2147483996`. This is same-kernel, same-mount evidence only. These
+descriptors were never used to mutate a user tree.
+[Handle probe](../../../python/tests/native_qualification/operation_handle_probe.c) ·
+[SQL probe](../../../python/tests/native_qualification/operation_sql_probe.py)
+
+Actual host was Linux x86-64 kernel `7.2.15-1-omarchy`, glibc 2.44,
+CPython 3.14.8 with the existing admitted linked SQLite 3.54.0,
+source ID `2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcalt1`.
+Private-store and native fixtures were on local noatime Btrfs, and
+alternate-mount fixtures and build artifacts on tmpfs. SQL subprocess
+interruption and available sync evidence say nothing about resistance to
+physical power loss, firmware, controller caches or another platform.
+
+Use the qualified Python, new external Btrfs fixtures and separate external
+tmpfs build directory. All commands ran with exit code 0. The final pytest
+result was **574 passed in 183.30 s, zero failures/errors/skips**, including
+**545 successful Hypothesis examples**. The new standalone probes reported
+**9 vector matches and 14 negative checks** and **33 SQL/ownership checks**.
+The retained standalone probes reported **15 N01–N15 groups and 30 native
+cases**. Counts describe separate executions.
+
+```sh
+PYTHONPATH=python/src "$TEST_PYTHON" -B python/tests/native_qualification/operation_vectors.py
+PYTHONPATH=python/src "$TEST_PYTHON" -B python/tests/native_qualification/operation_sql_probe.py "$BTRFS_FIXTURES"
+cc -O2 -Wall -Wextra -Werror python/tests/native_qualification/operation_handle_probe.c -o "$SCRATCH/operation-handle"
+mkdir "$BTRFS_FIXTURES/handles" "$BTRFS_FIXTURES/handles/d"
+printf 'exact bytes\n' > "$BTRFS_FIXTURES/handles/f"
+ln -s f "$BTRFS_FIXTURES/handles/s"
+"$SCRATCH/operation-handle" "$BTRFS_FIXTURES/handles" f d s
+mv "$BTRFS_FIXTURES/handles/f" "$BTRFS_FIXTURES/handles/moved"
+printf 'exact bytes\n' > "$BTRFS_FIXTURES/handles/f"
+"$SCRATCH/operation-handle" "$BTRFS_FIXTURES/handles" f d s moved
+cmp "$BTRFS_FIXTURES/handles/f" "$BTRFS_FIXTURES/handles/moved"
+cc -O2 -Wall -Wextra -Werror -fPIC -shared \
+  python/tests/native_qualification/probe_linux.c -o "$SCRATCH/native-probe.so"
+"$TEST_PYTHON" -B python/tests/native_qualification/native_probe.py \
+  "$SCRATCH/native-probe.so" "$BTRFS_FIXTURES" "$SCRATCH"
+"$TEST_PYTHON" -B python/tests/restore_qualification/recovery_probe.py \
+  "$SCRATCH/native-probe.so" "$BTRFS_FIXTURES" "$SCRATCH"
+PYTHONPATH=python/src PYTHONDONTWRITEBYTECODE=1 \
+  HYPOTHESIS_STORAGE_DIRECTORY="$SCRATCH/hyp" "$TEST_PYTHON" -m pytest \
+  python/tests -p no:cacheprovider --basetemp="$BTRFS_FIXTURES/regression" \
+  --hypothesis-show-statistics --junitxml="$SCRATCH/regression.xml"
+ruff check --no-cache python/tests/native_qualification/operation_{sql_probe,vectors}.py
+ruff format --check --no-cache python/tests/native_qualification/operation_{sql_probe,vectors}.py
+python3 -B tools/check_doc_links.py
+git diff --check
+git diff --cached --check
+```
+
+## Preservation and next gate
+
+Starting HEAD was `9b83ee4dc7f9fe49a2b062c3586f0e960a88ea0c`, with nine
+staged M2.2 paths. External commit `6b62b74dae4eccf0695725c9b5fb9aa614da39e9`
+recorded those staged versions and an intermediate snapshot of the six
+M2.3A additions. The final report and expanded scratch SQL probe were then
+verified in the working tree. All 580 pre-existing SHA-256 hashes and
+modes matched. Their Git index entries also matched the starting inventory.
+Neither production code nor live stores were changed by M2.3A. This tranche
+performed no staging, commit, reset, cleanup or history mutation.
+
+Before M2.3B authorization, approve the same-boot and same-mount metadata
+profile, close attachment ownership and canonical admission, complete and
+falsify the strict v2 DDL and root invariants, and qualify the archive
+reader and single-writer handoff with both leases and real faults. Then
+limit M2.3B to version-matched controls/SQL, private request/reservation
+and recovery inspection, and separately reviewed migration in disposable
+stores. No ordinary-file mutation, copy-out, public controls, GC or automatic
+cleanup. M2.3C requires its own authorization and production-level N01–N15
+and preserved/native full-byte isolation of the historical defect.

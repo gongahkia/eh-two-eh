@@ -87,6 +87,25 @@ def start(
     )
 
 
+class RequestMismatch(ValueError):
+    pass
+
+
+def historical_result(
+    db: sqlite3.Connection, space: bytes, key: bytes, arguments: bytes
+) -> tuple[int, int]:
+    row = db.execute(
+        "SELECT r.sequence,r.version,o.args FROM result r JOIN operation o "
+        "ON r.op=o.id WHERE o.space=? AND o.key=?",
+        (space, key),
+    ).fetchone()
+    assert row is not None
+    sequence, version, digest = row
+    if digest != arguments:
+        raise RequestMismatch(key)
+    return int(sequence), int(version)
+
+
 def set_phase(
     db: sqlite3.Connection,
     op: bytes,
@@ -106,6 +125,7 @@ import os, sqlite3, sys
 c=sqlite3.connect(sys.argv[1], autocommit=True)
 c.execute('PRAGMA foreign_keys=ON')
 c.execute('PRAGMA synchronous=EXTRA')
+c.execute('PRAGMA cache_size=2')
 c.execute('BEGIN IMMEDIATE')
 for statement in sys.argv[2].splitlines():
     c.execute(statement)
@@ -250,12 +270,18 @@ UPDATE operation SET phase=3,serial=6 WHERE id=x'{xb}' AND serial=5"""
         counted("interrupted before COMMIT")
     crash_sql(path, statement, True)
     with closing(open_sql(path)) as db:
-        replay = db.execute(
-            "SELECT r.sequence,r.version,o.args FROM result r JOIN operation o ON r.op=o.id WHERE o.space=? AND o.key=?",
-            (SPACE, KEY),
-        ).fetchone()
-        assert replay == (0, 3, identity([7, 1, REPO, SPACE, 0, OPERATION, plan]))
+        assert historical_result(
+            db, SPACE, KEY, identity([7, 1, REPO, SPACE, 0, OPERATION, plan])
+        ) == (0, 3)
         counted("lost acknowledged COMMIT and original key replay")
+        try:
+            historical_result(
+                db, SPACE, KEY, identity([7, 1, REPO, SPACE, 0, b"c" * 16, competitor])
+            )
+        except RequestMismatch:
+            counted("original key rejects changed arguments")
+        else:
+            raise AssertionError("original key accepted changed arguments")
         reject(lambda: set_phase(db, OPERATION, 4, 6), "completion without retention")
     transfer = f"""INSERT INTO pin SELECT op,1,role,state FROM pin WHERE op=x'{xb}' AND owner=0
 UPDATE operation SET phase=4,serial=7 WHERE id=x'{xb}' AND serial=6
@@ -339,17 +365,25 @@ def migration(root: Path) -> None:
     seed_store(source, pending=True)
     with PrivateStore.open(source, RepositoryId(REPO)) as old:
         assert old.verify_roots().incomplete_pending == 1
-    counted("incomplete v1 pending blocks promotion, remains recoverable")
     path = source / "metadata.sqlite3"
     with closing(open_sql(path)) as old:
         before = records(old)
+        pending = [row for row in before["request"] if row[1] == b"pending"]
+        assert len(pending) == 1 and pending[0][6] == "pending"
+        assert (SPACE, b"pending", b"?" * 32) in before["root"]
     crash_sql(
         path,
-        "CREATE TABLE scratch_upgrade(v INTEGER) STRICT\nPRAGMA user_version=2",
+        "CREATE TABLE scratch_upgrade(v BLOB) STRICT\n"
+        "INSERT INTO scratch_upgrade VALUES(zeroblob(4194304))\n"
+        "PRAGMA user_version=2",
         False,
     )
+    journal = source / "metadata.sqlite3-journal"
+    with journal.open("rb") as stream:
+        assert stream.read(8) == bytes.fromhex("d9d505f920a163d7")
     with PrivateStore.open(source, RepositoryId(REPO)):
         pass
+    assert not journal.exists()
     with closing(open_sql(path)) as old:
         assert records(old) == before
     counted("scratch v1 transactional interruption preserves original rows")
@@ -368,7 +402,15 @@ def migration(root: Path) -> None:
         newer.execute("INSERT INTO migration_gate VALUES(0)")
         newer.execute("COMMIT")
         assert records(newer) == before
+        assert (
+            newer.execute(
+                "UPDATE migration_gate SET active=1 WHERE active=0 AND NOT EXISTS"
+                "(SELECT 1 FROM request WHERE state='pending')"
+            ).rowcount
+            == 0
+        )
         assert newer.execute("SELECT active FROM migration_gate").fetchone() == (0,)
+        counted("incomplete v1 pending blocks promotion, remains recoverable")
     read_only_version(target_path, 2)
     counted("verified logical rows survive copy with distinct inert v2 version")
     assert path.stat().st_mode & 0o777 == 0o600
@@ -427,7 +469,7 @@ def migration(root: Path) -> None:
         old_handle.close()
 
 
-def handoff_trial(root: Path) -> None:
+def handoff_trial(root: Path, *, stale_source: bool = False) -> None:
     """Process windows around a caller-owned disposable v1 and inert copies."""
     source = root / "handoff-v1"
     seed_store(source, pending=False)
@@ -523,6 +565,14 @@ os._exit(77)
     assert locator.read_bytes() == receipt and original.stat().st_mode & 0o777 == 0o600
     assert active(target) == 0
     assert interrupt("activate") == 1
+    if stale_source:
+        with PrivateStore.open(source, RepositoryId(REPO)) as old:
+            assert old.register_workspace(WorkspaceId(B)).workspace == WorkspaceId(B)
+        assert interrupt("fence") == 1
+        assert original.stat().st_mode & 0o777 == 0o600
+        assert locator.read_bytes() == receipt and active(target) == 0
+        counted("changed unfenced v1 source refuses stale immutable handoff")
+        return
     counted("locator-only crash leaves v1 writable and target inert")
     assert interrupt("fence") == 77
     assert original.stat().st_mode & 0o777 == 0o400 and active(target) == 0
@@ -544,6 +594,9 @@ def main() -> None:
         modeled(root / "operation.sqlite")
         migration(root)
         handoff_trial(root)
+        stale = root / "stale"
+        stale.mkdir()
+        handoff_trial(stale, stale_source=True)
     print(json.dumps({"checked": CHECKS, "count": len(CHECKS)}))
 
 
