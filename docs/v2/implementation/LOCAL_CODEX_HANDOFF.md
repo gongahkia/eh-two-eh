@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.17 records **Done** for Keep current files in fresh `attached-keep-done-v1` stores. The writer verifies the private retained stage and its pins under the exact Switched generation. One transaction records fresh retention evidence, transfers the pins and releases the Space. The original key and serial replay the receipt after later Saves or restores. [Keep current Done report](M2_3B17_RESTORE_KEEP_DONE_REPORT.md) · [Done API](../../../python/src/yeokcham/restore_keep_done_store.py)
+
 M2.3B.16 records **Switched** for Keep current files in fresh `attached-keep-switched-v1` stores. One transaction selects the exact pre-restore Save when its State matches, or reserves, publishes and selects a recovery Save. Any reserved safety Save is published in the same transaction. Both new Saves parent to the pre-restore Save. The original key and serial replay the receipt. [Keep current Switched report](M2_3B16_RESTORE_KEEP_SWITCHED_REPORT.md) · [Switched API](../../../python/src/yeokcham/restore_keep_switched_store.py)
 
 M2.3B.15 records **Keep current files** at Materialized in fresh `attached-keep-current-v1` stores. The writer rechecks and syncs the live tree and earlier retained originals, then atomically records a zero-action proof under the confirmed Recovery generation. File placement, earlier evidence and the active owner are preserved. The original key and serial replay the proof. [Keep current report](M2_3B15_RESTORE_KEEP_CURRENT_REPORT.md) · [Keep current API](../../../python/src/yeokcham/restore_keep_current_store.py)
@@ -38,12 +40,12 @@ M2.3B.4 passed writable admission, absent-only publication and original-token re
 
 The qualified host is Linux x86-64 `7.2.15-1-omarchy`, glibc 2.44, local noatime Btrfs `/home`, CPython 3.14.8 and the exact SQLite 3.54.0 build. Use an admitted test interpreter. Keep Btrfs fixtures and logs outside the checkout. Run pytest with `PYTHONPATH=python/src`, `PYTHONDONTWRITEBYTECODE=1`, a disposable `HYPOTHESIS_STORAGE_DIRECTORY`, `-p no:cacheprovider` and an external `--basetemp`. Run Ruff lint/format, strict mypy and `make docs-check`.
 
-Regression checks passed all 831 Python tests and 553 Hypothesis examples. The installed wheel replayed the Keep current switch after a lost reply, preserving later work and reading both published Saves. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
+Regression checks passed all 843 Python tests and 553 Hypothesis examples. The installed wheel replayed Keep current Done after a lost reply, preserved retained originals and admitted a later Save. SQLite can retain a cold journal after recovery. Independent readers retain strict hot-journal refusal.
 
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Read the Keep current Switched report and the operation contract’s retention rules before extending the restore lifecycle. The next edge verifies final retention for the confirmed generation and releases the Space atomically.
+2. Read the Keep current Done report and the operation contract’s Recovery rules before extending the restore lifecycle. Restore safety State is mode 1 and requires its own exact confirmation, action preimages and retention plan for unexpected work.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
