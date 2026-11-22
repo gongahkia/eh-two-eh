@@ -1,4 +1,4 @@
-"""Typed progress for restore preparation."""
+"""Typed progress for the restore lifecycle."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,6 +19,7 @@ class OperationPhase(StrEnum):
     PAUSED = "paused"
     PREPARED = "prepared"
     APPLYING = "applying"
+    MATERIALIZED = "materialized"
 
 
 class OperationAction(StrEnum):
@@ -30,6 +31,9 @@ class OperationAction(StrEnum):
     APPLY_ACK = "apply-ack"
     APPLY_PAUSE = "apply-pause"
     APPLY_RESUME = "apply-resume"
+    MATERIALIZE = "materialize"
+    MATERIALIZE_PAUSE = "materialize-pause"
+    MATERIALIZE_RESUME = "materialize-resume"
 
 
 class PauseReason(StrEnum):
@@ -42,6 +46,9 @@ class PauseReason(StrEnum):
     STAGE_UNVERIFIED = "stage-unverified"
     PAIR_UNVERIFIED = "pair-unverified"
     DURABILITY_UNVERIFIED = "durability-unverified"
+    TARGET_UNVERIFIED = "target-unverified"
+    RETENTION_UNVERIFIED = "retention-unverified"
+    EVIDENCE_UNAVAILABLE = "evidence-unavailable"
 
 
 @dataclass(frozen=True)
@@ -85,16 +92,41 @@ class OperationProgress:
                     OperationAction.APPLY,
                     OperationAction.APPLY_ACK,
                     OperationAction.APPLY_RESUME,
+                    OperationAction.MATERIALIZE_RESUME,
                 )
-            )
-            and (self.action is OperationAction.APPLY_PAUSE)
-            == (
-                self.reason
-                in (PauseReason.PAIR_UNVERIFIED, PauseReason.DURABILITY_UNVERIFIED)
             ),
             Code.INVALID_CONTENT,
             "inconsistent Applying event",
         )
+        materialization_reasons = (
+            PauseReason.TARGET_UNVERIFIED,
+            PauseReason.RETENTION_UNVERIFIED,
+            PauseReason.EVIDENCE_UNAVAILABLE,
+        )
+        require(
+            (self.action is OperationAction.MATERIALIZE)
+            == (self.phase is OperationPhase.MATERIALIZED),
+            Code.INVALID_CONTENT,
+            "inconsistent Materialized event",
+        )
+        if self.action is OperationAction.APPLY_PAUSE:
+            valid = self.reason in (
+                PauseReason.PAIR_UNVERIFIED,
+                PauseReason.DURABILITY_UNVERIFIED,
+            )
+        elif self.action is OperationAction.MATERIALIZE_PAUSE:
+            valid = self.reason in (
+                *materialization_reasons,
+                PauseReason.DURABILITY_UNVERIFIED,
+                PauseReason.SPACE_CHANGED,
+            )
+        else:
+            valid = self.reason not in (
+                *materialization_reasons,
+                PauseReason.PAIR_UNVERIFIED,
+                PauseReason.DURABILITY_UNVERIFIED,
+            )
+        require(valid, Code.INVALID_CONTENT, "invalid restore verification reason")
 
     def projection(self) -> tuple[int, str, str, str | None]:
         return (

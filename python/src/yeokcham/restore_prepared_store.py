@@ -143,10 +143,13 @@ def _lookup_prepared(
         (operation.identity.raw,),
     ).fetchone()
     if row is None:
-        if (
-            operation.progress.phase
-            in (OperationPhase.PREPARED, OperationPhase.APPLYING)
-            or operation.progress.action is OperationAction.APPLY_PAUSE
+        if operation.progress.phase in (
+            OperationPhase.PREPARED,
+            OperationPhase.APPLYING,
+            OperationPhase.MATERIALIZED,
+        ) or operation.progress.action in (
+            OperationAction.APPLY_PAUSE,
+            OperationAction.MATERIALIZE_PAUSE,
         ):
             raise StoreError(
                 "InvalidStore", "Prepared operation lacks its ownership row"

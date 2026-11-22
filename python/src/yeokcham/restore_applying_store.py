@@ -149,8 +149,9 @@ def _lookup(
         or wire != _confirmation(prepared).encode(metadata.repository, space)
         or actions != len(prepared.staged.actions)
         or not (
-            op.progress.phase is OperationPhase.APPLYING
-            or op.progress.action is OperationAction.APPLY_PAUSE
+            op.progress.phase in (OperationPhase.APPLYING, OperationPhase.MATERIALIZED)
+            or op.progress.action
+            in (OperationAction.APPLY_PAUSE, OperationAction.MATERIALIZE_PAUSE)
         )
     ):
         raise StoreError("InvalidStore", "Applying owner differs from confirmed Plan")
@@ -163,6 +164,15 @@ def _lookup(
         started.progress.action is not OperationAction.APPLY
         or not 0 <= count <= actions
         or last != (None if count == 0 else count - 1)
+        or (
+            count != actions
+            and op.progress.action
+            in (
+                OperationAction.MATERIALIZE,
+                OperationAction.MATERIALIZE_PAUSE,
+                OperationAction.MATERIALIZE_RESUME,
+            )
+        )
     ):
         raise StoreError("InvalidStore", "invalid Applying progress or proof sequence")
     return _Application(op, inputs, state, prepared, started, count)

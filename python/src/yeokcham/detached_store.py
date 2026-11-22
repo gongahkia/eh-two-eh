@@ -56,6 +56,7 @@ Write = Literal[
     "restore-prepared",
     "restore-applying",
     "restore-action",
+    "restore-materialized",
 ]
 
 

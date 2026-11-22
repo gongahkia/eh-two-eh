@@ -342,10 +342,13 @@ class RestoreOperationStore(RestorePlanStore):
                     raise StoreError(
                         "Exhausted", "restore operation event serial exhausted"
                     )
-                elif (
-                    current.progress.phase
-                    in (OperationPhase.PREPARED, OperationPhase.APPLYING)
-                    or current.progress.action is OperationAction.APPLY_PAUSE
+                elif current.progress.phase in (
+                    OperationPhase.PREPARED,
+                    OperationPhase.APPLYING,
+                    OperationPhase.MATERIALIZED,
+                ) or current.progress.action in (
+                    OperationAction.APPLY_PAUSE,
+                    OperationAction.MATERIALIZE_PAUSE,
                 ):
                     raise StoreError("Stale", "restore requires its executor lifecycle")
                 elif action is OperationAction.PAUSE:
