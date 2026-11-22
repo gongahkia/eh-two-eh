@@ -172,18 +172,6 @@ def _observation(
     keys: dict[RawPath, NativeKey],
 ) -> list[codec.Value]:
     evidence = live.evidence
-    rows: list[codec.Value] = []
-    for entry in sorted(evidence.entries, key=lambda entry: entry.path):
-        state = working.entries[entry.path]
-        rows.append(
-            [
-                list(entry.path),
-                _image(state, keys[entry.path]),
-                None if state.mode == 3 else entry.stamp.size,
-                _timestamp(entry.stamp.modified_ns),
-                _timestamp(entry.stamp.changed_ns),
-            ]
-        )
     return [
         *_observation_prefix(inputs, live.snapshot),
         _timestamp(evidence.started_ns),
@@ -191,8 +179,26 @@ def _observation(
         evidence.elapsed_ns,
         0,
         _LIMITS,
-        rows,
+        _observation_entries(working, evidence, keys),
     ]
+
+
+def _observation_entries(
+    state: StageState, evidence: ObservationEvidence, keys: dict[RawPath, NativeKey]
+) -> list[codec.Value]:
+    entries: list[codec.Value] = []
+    for entry in sorted(evidence.entries, key=lambda entry: entry.path):
+        image = state.entries[entry.path]
+        entries.append(
+            [
+                list(entry.path),
+                _image(image, keys[entry.path]),
+                None if image.mode == 3 else entry.stamp.size,
+                _timestamp(entry.stamp.modified_ns),
+                _timestamp(entry.stamp.changed_ns),
+            ]
+        )
+    return entries
 
 
 def _actions(

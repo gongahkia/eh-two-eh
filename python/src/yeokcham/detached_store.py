@@ -60,6 +60,8 @@ Write = Literal[
     "restore-commit",
     "restore-complete",
     "restore-cancel",
+    "restore-recovery-draft",
+    "restore-recovery",
 ]
 
 

@@ -23,6 +23,7 @@ class OperationPhase(StrEnum):
     COMMITTED = "committed"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
+    RECOVERY = "recovery"
 
 
 class OperationAction(StrEnum):
@@ -46,6 +47,8 @@ class OperationAction(StrEnum):
     CANCEL = "cancel"
     CANCEL_PAUSE = "cancel-pause"
     CANCEL_RESUME = "cancel-resume"
+    RECOVER = "recover"
+    RECOVERY_PAUSE = "recovery-pause"
 
 
 class PauseReason(StrEnum):
@@ -62,6 +65,7 @@ class PauseReason(StrEnum):
     RETENTION_UNVERIFIED = "retention-unverified"
     EVIDENCE_UNAVAILABLE = "evidence-unavailable"
     CANCEL_REQUESTED = "cancel-requested"
+    RECOVERY_REQUESTED = "recovery-requested"
 
 
 @dataclass(frozen=True)
@@ -142,6 +146,14 @@ class OperationProgress:
             == (self.phase is OperationPhase.CANCELLED),
             Code.INVALID_CONTENT,
             "inconsistent Cancelled event",
+        )
+        require(
+            (self.action is OperationAction.RECOVER)
+            == (self.phase is OperationPhase.RECOVERY)
+            and (self.action is OperationAction.RECOVERY_PAUSE)
+            == (self.reason is PauseReason.RECOVERY_REQUESTED),
+            Code.INVALID_CONTENT,
+            "inconsistent Recovery event",
         )
         if self.action is OperationAction.APPLY_PAUSE:
             valid = self.reason in (

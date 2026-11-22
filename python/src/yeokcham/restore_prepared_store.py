@@ -149,12 +149,14 @@ def _lookup_prepared(
             OperationPhase.COMMITTED,
             OperationPhase.COMPLETED,
             OperationPhase.CANCELLED,
+            OperationPhase.RECOVERY,
         ) or operation.progress.action in (
             OperationAction.APPLY_PAUSE,
             OperationAction.MATERIALIZE_PAUSE,
             OperationAction.COMMIT_PAUSE,
             OperationAction.COMPLETE_PAUSE,
             OperationAction.CANCEL_PAUSE,
+            OperationAction.RECOVERY_PAUSE,
         ):
             raise StoreError(
                 "InvalidStore", "Prepared operation lacks its ownership row"
@@ -399,9 +401,12 @@ class RestorePreparedReader(RestoreRetentionReader):
                 op = _lookup_operation(metadata, db, space, key)
                 if op is None:
                     return None
-                if (
-                    op.progress.phase is OperationPhase.CANCELLED
-                    or op.progress.action is OperationAction.CANCEL_PAUSE
+                if op.progress.phase in (
+                    OperationPhase.CANCELLED,
+                    OperationPhase.RECOVERY,
+                ) or op.progress.action in (
+                    OperationAction.CANCEL_PAUSE,
+                    OperationAction.RECOVERY_PAUSE,
                 ):
                     return RestoreRecoveryInspection(op, op.progress.reason)
                 found = None

@@ -141,13 +141,13 @@ def _lookup(
         (op.identity.raw,),
     ).fetchone()
     if row is None:
-        if (
-            op.progress.phase
-            not in (
-                OperationPhase.PREPARED,
-                OperationPhase.CANCELLED,
-            )
-            and op.progress.action is not OperationAction.CANCEL_PAUSE
+        if op.progress.phase not in (
+            OperationPhase.PREPARED,
+            OperationPhase.CANCELLED,
+            OperationPhase.RECOVERY,
+        ) and op.progress.action not in (
+            OperationAction.CANCEL_PAUSE,
+            OperationAction.RECOVERY_PAUSE,
         ):
             raise StoreError("InvalidStore", "Applying operation lacks confirmation")
         return _Application(op, inputs, state, prepared, None, 0)
@@ -163,6 +163,7 @@ def _lookup(
                 OperationPhase.MATERIALIZED,
                 OperationPhase.COMMITTED,
                 OperationPhase.COMPLETED,
+                OperationPhase.RECOVERY,
             )
             or op.progress.action
             in (
@@ -170,6 +171,7 @@ def _lookup(
                 OperationAction.MATERIALIZE_PAUSE,
                 OperationAction.COMMIT_PAUSE,
                 OperationAction.COMPLETE_PAUSE,
+                OperationAction.RECOVERY_PAUSE,
             )
         )
     ):
@@ -353,7 +355,14 @@ class RestoreApplyingReader(RestorePreparedReader):
                 return None
             classification = None
             blocker = active.operation.progress.reason
-            if active.acknowledged < active.total:
+            if (
+                active.acknowledged < active.total
+                and active.operation.progress.action
+                not in (
+                    OperationAction.RECOVER,
+                    OperationAction.RECOVERY_PAUSE,
+                )
+            ):
                 try:
                     classification = _native(metadata, active).classify(
                         active.action(active.acknowledged)

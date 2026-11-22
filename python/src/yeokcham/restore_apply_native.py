@@ -91,6 +91,15 @@ def _private_modes(sample: _Sample | None) -> bool:
     return True
 
 
+def _original_keys(staged: StagedRestore) -> dict[obs.RawPath, NativeKey]:
+    old = _array(_decode_control(staged.observation), 12)
+    originals = {}
+    for raw in _array(old[11]):
+        path, image, _, _, _ = _array(raw, 5)
+        originals[decode_path(path)] = decode_image(image).key
+    return originals
+
+
 class NativeApplication:
     def __init__(
         self,
@@ -113,11 +122,7 @@ class NativeApplication:
         assert seal is not None
         self.root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
         self.binding = _attachment_binding(claim, seal, self.root, self.protected)
-        old = _array(_decode_control(staged.observation), 12)
-        self.originals = {}
-        for raw in _array(old[11]):
-            path, image, _, _, _ = _array(raw, 5)
-            self.originals[decode_path(path)] = decode_image(image).key
+        self.originals = _original_keys(staged)
 
     @contextmanager
     def _descriptors(
