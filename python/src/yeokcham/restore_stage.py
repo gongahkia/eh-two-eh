@@ -279,6 +279,15 @@ class PrivateStage:
             native_key=self._key,
         ) as result:
             verified = surveyed(result)
+            for entry in verified.evidence.entries:
+                mode = entry.stamp.mode
+                if stat.S_ISLNK(mode):
+                    continue
+                expected_mode = 0o700 if stat.S_ISDIR(mode) or mode & 0o111 else 0o600
+                if stat.S_IMODE(mode) != expected_mode:
+                    raise ContentError(
+                        Code.INTEGRITY, f"staged permissions changed at {entry.path!r}"
+                    )
             return StageSurvey(verified.snapshot, verified.evidence)
 
     def locate(self, nonce: bytes) -> bytes:

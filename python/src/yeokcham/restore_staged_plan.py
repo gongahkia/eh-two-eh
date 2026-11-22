@@ -136,6 +136,7 @@ def _timestamp(ns: int) -> int | None:
 def _keys(evidence: ObservationEvidence, root: NativeKey) -> dict[RawPath, NativeKey]:
     require(evidence.root_key == root, Code.INTEGRITY, "surveyed root identity changed")
     keys: dict[RawPath, NativeKey] = {(): root}
+    seen = {root}
     for entry in evidence.entries:
         key = entry.key
         require(
@@ -144,6 +145,12 @@ def _keys(evidence: ObservationEvidence, root: NativeKey) -> dict[RawPath, Nativ
             "survey lacks exact entry key",
         )
         assert key is not None
+        require(
+            key not in seen and (key.kind == 2 or entry.stamp.links == 1),
+            Code.INVALID_CONTENT,
+            "aliased native restore entry",
+        )
+        seen.add(key)
         keys[entry.path] = key
     return keys
 

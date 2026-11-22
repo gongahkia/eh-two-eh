@@ -1,18 +1,30 @@
+import errno
+import importlib
 import os
+import signal
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
 import test_restore_plan_store as plans
 from yeokcham import codec, observation
-from yeokcham.attachment_control import AttachmentToken
+from yeokcham.attachment_control import (
+    AttachmentClaimId,
+    AttachmentSealId,
+    AttachmentToken,
+)
+from yeokcham.attachment_writer import AttachmentReceipt
 from yeokcham.errors import Code, ContentError
+from yeokcham.identities import WorkspaceId
 from yeokcham.object_files import StoreError
 from yeokcham.restore_operation_progress import OperationPhase
 from yeokcham.restore_prepared_store import RestorePreparedReader, RestorePreparedStore
 
 REPO, SPACE = plans.REPO, plans.SPACE
 KEY, CHECKPOINT = b"original restore", b"working safety"
+probe = plans.probe
 
 
 def save_directory(store, path, key):
@@ -180,3 +192,280 @@ def test_foreign_private_slot_refuses_prepared_and_preserves_both_sides(operatio
     assert store.workspace(SPACE) == expected
     assert slot.read_bytes() == b"foreign but keep"
     assert (work / "remove" / "only-copy").read_bytes() == b"precious"
+
+
+def test_stage_change_during_live_survey_blocks_prepared(operation, monkeypatch):
+    from yeokcham import restore_prepared_store
+
+    store, path, work, original, expected, _, _ = operation
+    staged = stage(store)
+    slot = generation(path, original) / "2"
+    attached = restore_prepared_store.observe_attached
+
+    def change_during_survey(*args, **kwargs):
+        slot.write_bytes(b"unexpected staged bytes")
+        return attached(*args, **kwargs)
+
+    monkeypatch.setattr(
+        restore_prepared_store, "observe_attached", change_during_survey
+    )
+    with pytest.raises(ContentError, match="native stage changed") as refusal:
+        prepare(store, staged)
+    assert refusal.value.code is Code.INTEGRITY
+    assert store.workspace(SPACE) == expected
+    assert slot.read_bytes() == b"unexpected staged bytes"
+    assert (work / "f").read_bytes() == b"unsaved"
+
+
+def test_stage_sync_failure_leaves_same_plan_available_for_retry(
+    operation, monkeypatch
+):
+    store, path, work, original, expected, _, _ = operation
+    staged = stage(store)
+    slot = generation(path, original) / "2"
+    normal = os.fsync
+    refused = []
+
+    def fail_one_stage_file(fd):
+        if os.readlink(f"/proc/self/fd/{fd}") == str(slot):
+            refused.append(fd)
+            raise OSError(errno.EIO, "injected stage sync failure")
+        return normal(fd)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(os, "fsync", fail_one_stage_file)
+        with pytest.raises(StoreError, match="StorageIO"):
+            prepare(store, staged)
+    assert refused
+    assert store.workspace(SPACE) == expected
+    assert slot.read_bytes() == b"target executable"
+    assert (work / "f").read_bytes() == b"unsaved"
+    assert prepare(store, staged).reserved_sequence == expected.next_sequence
+
+
+def test_preserved_executable_bit_does_not_admit_unsafe_stage_permissions(operation):
+    store, path, work, original, expected, _, _ = operation
+    staged = stage(store)
+    slot = generation(path, original) / "2"
+    slot.chmod(0o4700)
+    with pytest.raises(ContentError, match="staged permissions") as refusal:
+        prepare(store, staged)
+    assert refusal.value.code is Code.INTEGRITY
+    assert store.workspace(SPACE) == expected
+    assert slot.read_bytes() == b"target executable"
+    assert (work / "f").read_bytes() == b"unsaved"
+
+
+def test_prepared_reservation_is_exclusive_and_rechecks_after_pause(operation):
+    store, path, work, original, expected, retained, baseline = operation
+    staged = stage(store)
+    other_key = b"competing target"
+    # Select a different Save from the same Space under a second Plan.
+    attachment = original.plan.intent
+    store.record_plan(
+        expected=expected,
+        attachment=AttachmentReceipt(
+            AttachmentClaimId(attachment.attachment_claim),
+            AttachmentSealId(attachment.attachment_seal),
+        ),
+        target=baseline.capture,
+        target_state=baseline.snapshot,
+        key=other_key,
+    )
+    other = store.start_operation(SPACE, key=other_key)
+    store.retain_state(SPACE, key=other_key, capture_key=CHECKPOINT, expected_serial=0)
+    other_stage = store.stage_restore(
+        SPACE,
+        key=other_key,
+        capture_key=CHECKPOINT,
+        expected_serial=other.progress.serial,
+    )
+
+    assert store.pause_operation(SPACE, key=KEY, expected_serial=0).progress.serial == 1
+    with pytest.raises(StoreError, match="Stale"):
+        prepare(store, staged, 1)
+    assert store.retry_operation(SPACE, key=KEY, expected_serial=1).progress.serial == 2
+    prepared = prepare(store, staged, 2)
+    assert stage(store) == staged
+    assert prepared.operation.progress.serial == 3
+    with pytest.raises(StoreError, match="Busy"):
+        store.prepare_restore(
+            SPACE, key=other_key, plan=other_stage.identity, expected_serial=0
+        )
+    with pytest.raises(StoreError, match="Stale"):
+        store.retry_operation(SPACE, key=KEY, expected_serial=3)
+    independent = WorkspaceId(b"i" * 16)
+    store.register_workspace(independent)
+    assert plans.save(store, b"independent", b"another Space", independent).changed
+    assert (work / "f").read_bytes() == b"unsaved"
+    with RestorePreparedReader.open(path, REPO) as reader:
+        assert reader.inspect_prepared(SPACE, other_key) is None
+        assert reader.inspect_retention(SPACE, KEY, CHECKPOINT) == retained
+
+
+def test_prepared_requires_matching_event_in_same_sql_commit(operation):
+    store, path, _, original, expected, _, _ = operation
+    staged = stage(store)
+    with closing(plans.connect(path)) as db:
+        db.execute("BEGIN")
+        db.execute(
+            "INSERT INTO restore_prepared VALUES(?,?,?,?,?)",
+            (
+                original.identity.raw,
+                SPACE.raw,
+                staged.identity.raw,
+                1,
+                expected.next_sequence,
+            ),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "INSERT INTO restore_operation_event VALUES(?,1,'retry','pending-preparation',NULL)",
+                (original.identity.raw,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("COMMIT")
+        db.execute("ROLLBACK")
+    assert store.workspace(SPACE) == expected
+    assert prepare(store, staged).operation.progress.serial == 1
+
+
+def test_zero_action_prepared_verifies_scope_without_reserving_save(tmp_path):
+    path, live, stage_parent = (tmp_path / name for name in ("store", "live", "stage"))
+    live.mkdir(mode=0o700)
+    stage_parent.mkdir(mode=0o700)
+    with RestorePreparedStore.initialize(path, REPO) as store:
+        store.register_workspace(SPACE)
+        attachment = store.attach(
+            SPACE,
+            parent=live,
+            staging=stage_parent,
+            leaf=b"report",
+            key=b"attach",
+            token=AttachmentToken(b"t" * 16),
+        )
+        target = plans.save(store, b"exact", b"baseline and target")
+        work = live / "report"
+        (work / "f").write_bytes(b"exact")
+        expected = store.workspace(SPACE)
+        store.record_plan(
+            expected=expected,
+            attachment=attachment,
+            target=target.capture,
+            target_state=target.snapshot,
+            key=KEY,
+        )
+        store.start_operation(SPACE, key=KEY)
+        store.retain_state(SPACE, key=KEY, capture_key=CHECKPOINT, expected_serial=0)
+        staged = stage(store)
+        assert staged.actions == ()
+        prepared = prepare(store, staged)
+        assert prepared.reserved_sequence is None
+        assert store.workspace(SPACE) == expected
+        (work / "another file").write_bytes(b"new ordinary work")
+        with RestorePreparedReader.open(path, REPO) as reader:
+            assert reader.inspect_prepared(SPACE, KEY) == prepared
+            assert reader.inspect_recovery(SPACE, KEY).blocker == "stage-unverified"
+        assert prepare(store, staged) == prepared
+        assert (work / "another file").read_bytes() == b"new ordinary work"
+
+
+def test_alias_of_actual_symlink_original_refuses_staging(operation):
+    store, path, work, original, _, _, _ = operation
+    original_link = work / "convert" / "original-link"
+    alias = work / "alias"
+    os.link(original_link, alias, follow_symlinks=False)
+    store.retain_state(SPACE, key=KEY, capture_key=b"aliased", expected_serial=0)
+    with pytest.raises(ContentError, match="aliased") as refusal:
+        stage(store, capture=b"aliased")
+    assert refusal.value.code is Code.INVALID_CONTENT
+    assert original_link.lstat().st_ino == alias.lstat().st_ino
+    assert not generation(path, original).exists()
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        "restore-stage-before-commit",
+        "restore-stage-committed",
+        "prepared-journal-sync",
+        "restore-prepared-committed",
+    ],
+)
+def test_process_death_resolves_original_stage_and_prepared_keys(
+    operation, tmp_path, probe, cut
+):
+    store, path, work, original, expected, _, _ = operation
+    original_stat = (work / "f").stat()
+    env = os.environ.copy()
+    staged = None
+    if cut.startswith(("prepared", "restore-prepared")):
+        staged = stage(store)
+    if cut == "prepared-journal-sync":
+        fault = tmp_path / "commit.so"
+        importlib.import_module("persistent_attachment_boundaries").compile_faults(
+            fault
+        )
+        env.update(
+            LD_PRELOAD=str(fault),
+            M1B1_FAULT_FILE=str(path / "metadata.sqlite3-journal"),
+            M1B1_FAULT_MODE="kill-sync",
+        )
+    worker = """
+import os
+import signal
+import sys
+from pathlib import Path
+from yeokcham.identities import RepositoryId, WorkspaceId
+from yeokcham.restore_prepared_store import RestorePreparedStore
+from yeokcham.restore_staged_plan import StagedPlanId
+with RestorePreparedStore.open(Path(sys.argv[1]), RepositoryId(b"r" * 32)) as store:
+    def interrupt(event):
+        if event == sys.argv[2]:
+            os.kill(os.getpid(), signal.SIGKILL)
+    store._metadata._event = interrupt
+    space = WorkspaceId(b"w" * 16)
+    if len(sys.argv) == 4:
+        store.prepare_restore(space, key=b"original restore",
+                              plan=StagedPlanId.from_hex(sys.argv[3]), expected_serial=0)
+    else:
+        store.stage_restore(space, key=b"original restore",
+                            capture_key=b"working safety", expected_serial=0)
+"""
+    command = [sys.executable, "-B", "-c", worker, str(path), cut]
+    if staged is not None:
+        command.append(staged.identity.hex())
+    stopped = subprocess.run(
+        command, capture_output=True, check=False, env=env, timeout=30
+    )
+    assert stopped.returncode == -signal.SIGKILL, stopped.stderr
+    if cut == "prepared-journal-sync":
+        assert b"SIGKILL at SQLite sync" in stopped.stderr
+        with pytest.raises(StoreError, match="RecoveryRequired"):
+            RestorePreparedReader.open(path, REPO)
+    leaves = generation(path, original)
+    original_candidates = tuple(leaves.parent.glob("candidate-*"))
+    with RestorePreparedStore.open(path, REPO) as reopened:
+        with closing(plans.connect(path)) as db:
+            prior_prepared = db.execute(
+                "SELECT serial FROM restore_prepared"
+            ).fetchall()
+            assert prior_prepared == (
+                [(1,)] if cut == "restore-prepared-committed" else []
+            )
+            if not prior_prepared:
+                assert reopened.workspace(SPACE) == expected
+        recovered_stage = stage(reopened)
+        if staged is not None:
+            assert recovered_stage == staged
+        if cut == "restore-stage-committed":
+            assert not leaves.exists() and len(original_candidates) == 1
+        recovered = prepare(reopened, recovered_stage)
+        assert reopened.workspace(SPACE).next_sequence == expected.next_sequence + 1
+    if cut == "restore-stage-before-commit":
+        assert len(original_candidates) == 1 and original_candidates[0].exists()
+    assert (leaves / "2").read_bytes() == b"target executable"
+    assert (work / "f").stat().st_ino == original_stat.st_ino
+    assert (work / "f").read_bytes() == b"unsaved"
+    with RestorePreparedReader.open(path, REPO) as reader:
+        assert reader.verify_prepared(SPACE, KEY) == recovered
