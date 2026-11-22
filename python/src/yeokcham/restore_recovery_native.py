@@ -199,7 +199,7 @@ def survey_recovery(
             if (action := context.action(ordinal)).before is not None
         }
         accounted_for = {*live_keys.values(), *stage_keys.values()}
-        for path, key in _original_keys(staged).items():
+        for path, key in _original_keys(staged.observation).items():
             if key not in accounted_for and any(
                 path[:length] in displaced for length in range(1, len(path) + 1)
             ):

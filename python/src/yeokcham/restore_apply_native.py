@@ -1,4 +1,4 @@
-"""Generation-zero native moves and independent proof of both physical sides."""
+"""Bounded native moves and independent proof of both physical sides."""
 
 import os
 import stat
@@ -91,8 +91,8 @@ def _private_modes(sample: _Sample | None) -> bool:
     return True
 
 
-def _original_keys(staged: StagedRestore) -> dict[obs.RawPath, NativeKey]:
-    old = _array(_decode_control(staged.observation), 12)
+def _original_keys(observation: bytes) -> dict[obs.RawPath, NativeKey]:
+    old = _array(_decode_control(observation), 12)
     originals = {}
     for raw in _array(old[11]):
         path, image, _, _, _ = _array(raw, 5)
@@ -100,18 +100,31 @@ def _original_keys(staged: StagedRestore) -> dict[obs.RawPath, NativeKey]:
     return originals
 
 
+@dataclass(frozen=True)
+class MoveStage:
+    stage: NativeKey
+    nonce: bytes
+    observation: bytes
+    generation: int
+
+
 class NativeApplication:
     def __init__(
         self,
         metadata: _AttachmentMetadata,
         inputs: StageInputs,
-        staged: StagedRestore,
+        staged: StagedRestore | MoveStage,
         *,
         retained_only: bool = False,
     ):
         self.metadata = metadata
         self.inputs = inputs
-        self.staged = staged
+        self.staged = (
+            MoveStage(staged.stage, staged.nonce, staged.observation, 0)
+            if isinstance(staged, StagedRestore)
+            else staged
+        )
+        self.numbered = str(self.staged.generation).encode("ascii")
         self.private = (
             _private_stage(metadata, inputs)
             if retained_only
@@ -122,7 +135,7 @@ class NativeApplication:
         assert seal is not None
         self.root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
         self.binding = _attachment_binding(claim, seal, self.root, self.protected)
-        self.originals = _original_keys(staged)
+        self.originals = _original_keys(staged.observation)
 
     @contextmanager
     def _descriptors(
@@ -132,7 +145,9 @@ class NativeApplication:
             ExitStack() as stack,
             self.binding() as chain,
             self.private._owner() as owner,
-            self.private._generation(owner, b"0", self.staged.stage) as generation,
+            self.private._generation(
+                owner, self.numbered, self.staged.stage
+            ) as generation,
         ):
             parent = chain[-1]
             if self.private._key(parent) != keys[()]:
@@ -149,7 +164,12 @@ class NativeApplication:
                     )
             if self.private._key(parent) != action.parent:
                 raise StoreError("RecoveryRequired", "live action parent changed")
-            if self.private.locate(self.staged.nonce) != b"0":
+            if (
+                self.private.locate(
+                    self.staged.nonce, generation=self.staged.generation
+                )
+                != self.numbered
+            ):
                 raise StoreError("RecoveryRequired", "ambiguous restore generation")
             yield chain[0], parent, generation
 
@@ -352,4 +372,5 @@ class NativeApplication:
                 proof_serial,
                 observed.snapshot,
                 proof,
+                generation=self.staged.generation,
             )

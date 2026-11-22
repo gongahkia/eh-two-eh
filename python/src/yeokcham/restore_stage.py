@@ -273,7 +273,10 @@ class PrivateStage:
                 os.fsync(parent)
                 return self._key(fd)
 
-    def survey(self, leaf: bytes, expected: NativeKey) -> StageSurvey:
+    @contextmanager
+    def observe(
+        self, leaf: bytes, expected: NativeKey
+    ) -> Iterator[obs.ObservedDirectory]:
         @contextmanager
         def bind() -> Iterator[tuple[int, ...]]:
             with (
@@ -290,7 +293,10 @@ class PrivateStage:
             frozenset(),
             native_key=self._key,
         ) as result:
-            verified = surveyed(result)
+            yield surveyed(result)
+
+    def survey(self, leaf: bytes, expected: NativeKey) -> StageSurvey:
+        with self.observe(leaf, expected) as verified:
             for entry in verified.evidence.entries:
                 mode = entry.stamp.mode
                 if stat.S_ISLNK(mode):

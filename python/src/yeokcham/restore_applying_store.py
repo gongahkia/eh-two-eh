@@ -249,7 +249,12 @@ def _read_row(
 
 
 def _load_pair(
-    metadata: _AttachmentMetadata, context: _Application, row: _ProofRow
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    row: _ProofRow,
+    *,
+    action: RestoreAction | None = None,
+    generation: int = 0,
 ) -> AppliedPair:
     verified = content.Verifier(metadata._files.read).content(
         ContentId(row.observation),
@@ -266,9 +271,17 @@ def _load_pair(
             _LIMITS,
         ]:
             raise ValueError("observation scope differs")
-        action = context.action(row.ordinal)
+        if action is None:
+            action = context.action(row.ordinal)
+        if action.ordinal != row.ordinal:
+            raise ValueError("post-pair ordinal differs from the action")
         pair = post_pair(
-            context.operation.identity, action, row.serial, state, observation
+            context.operation.identity,
+            action,
+            row.serial,
+            state,
+            observation,
+            generation=generation,
         )
         if pair.wire != row.wire or pair.digest != row.digest:
             raise ValueError("post-pair projection differs")

@@ -183,13 +183,15 @@ def post_pair(
     serial: int,
     state: SnapshotId,
     observation: bytes,
+    *,
+    generation: int = 0,
 ) -> AppliedPair:
     wire = _encode(
         [
             3,
             1,
             operation.raw,
-            0,
+            generation,
             serial,
             action.ordinal,
             _digest(b"observation", b"v2", observation),
