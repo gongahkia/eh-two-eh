@@ -20,6 +20,7 @@ class OperationPhase(StrEnum):
     PREPARED = "prepared"
     APPLYING = "applying"
     MATERIALIZED = "materialized"
+    COMMITTED = "committed"
 
 
 class OperationAction(StrEnum):
@@ -34,6 +35,9 @@ class OperationAction(StrEnum):
     MATERIALIZE = "materialize"
     MATERIALIZE_PAUSE = "materialize-pause"
     MATERIALIZE_RESUME = "materialize-resume"
+    COMMIT = "commit"
+    COMMIT_PAUSE = "commit-pause"
+    COMMIT_RESUME = "commit-resume"
 
 
 class PauseReason(StrEnum):
@@ -104,10 +108,19 @@ class OperationProgress:
             PauseReason.EVIDENCE_UNAVAILABLE,
         )
         require(
-            (self.action is OperationAction.MATERIALIZE)
+            (
+                self.action
+                in (OperationAction.MATERIALIZE, OperationAction.COMMIT_RESUME)
+            )
             == (self.phase is OperationPhase.MATERIALIZED),
             Code.INVALID_CONTENT,
             "inconsistent Materialized event",
+        )
+        require(
+            (self.action is OperationAction.COMMIT)
+            == (self.phase is OperationPhase.COMMITTED),
+            Code.INVALID_CONTENT,
+            "inconsistent Committed event",
         )
         if self.action is OperationAction.APPLY_PAUSE:
             valid = self.reason in (
@@ -117,6 +130,12 @@ class OperationProgress:
         elif self.action is OperationAction.MATERIALIZE_PAUSE:
             valid = self.reason in (
                 *materialization_reasons,
+                PauseReason.DURABILITY_UNVERIFIED,
+                PauseReason.SPACE_CHANGED,
+            )
+        elif self.action is OperationAction.COMMIT_PAUSE:
+            valid = self.reason in (
+                PauseReason.EVIDENCE_UNAVAILABLE,
                 PauseReason.DURABILITY_UNVERIFIED,
                 PauseReason.SPACE_CHANGED,
             )

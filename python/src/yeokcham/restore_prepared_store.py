@@ -147,9 +147,11 @@ def _lookup_prepared(
             OperationPhase.PREPARED,
             OperationPhase.APPLYING,
             OperationPhase.MATERIALIZED,
+            OperationPhase.COMMITTED,
         ) or operation.progress.action in (
             OperationAction.APPLY_PAUSE,
             OperationAction.MATERIALIZE_PAUSE,
+            OperationAction.COMMIT_PAUSE,
         ):
             raise StoreError(
                 "InvalidStore", "Prepared operation lacks its ownership row"

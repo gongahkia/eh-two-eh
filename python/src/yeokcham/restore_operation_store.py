@@ -346,9 +346,11 @@ class RestoreOperationStore(RestorePlanStore):
                     OperationPhase.PREPARED,
                     OperationPhase.APPLYING,
                     OperationPhase.MATERIALIZED,
+                    OperationPhase.COMMITTED,
                 ) or current.progress.action in (
                     OperationAction.APPLY_PAUSE,
                     OperationAction.MATERIALIZE_PAUSE,
+                    OperationAction.COMMIT_PAUSE,
                 ):
                     raise StoreError("Stale", "restore requires its executor lifecycle")
                 elif action is OperationAction.PAUSE:

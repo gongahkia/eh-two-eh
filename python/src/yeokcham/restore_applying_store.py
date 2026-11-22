@@ -149,9 +149,18 @@ def _lookup(
         or wire != _confirmation(prepared).encode(metadata.repository, space)
         or actions != len(prepared.staged.actions)
         or not (
-            op.progress.phase in (OperationPhase.APPLYING, OperationPhase.MATERIALIZED)
+            op.progress.phase
+            in (
+                OperationPhase.APPLYING,
+                OperationPhase.MATERIALIZED,
+                OperationPhase.COMMITTED,
+            )
             or op.progress.action
-            in (OperationAction.APPLY_PAUSE, OperationAction.MATERIALIZE_PAUSE)
+            in (
+                OperationAction.APPLY_PAUSE,
+                OperationAction.MATERIALIZE_PAUSE,
+                OperationAction.COMMIT_PAUSE,
+            )
         )
     ):
         raise StoreError("InvalidStore", "Applying owner differs from confirmed Plan")
@@ -171,6 +180,9 @@ def _lookup(
                 OperationAction.MATERIALIZE,
                 OperationAction.MATERIALIZE_PAUSE,
                 OperationAction.MATERIALIZE_RESUME,
+                OperationAction.COMMIT,
+                OperationAction.COMMIT_PAUSE,
+                OperationAction.COMMIT_RESUME,
             )
         )
     ):

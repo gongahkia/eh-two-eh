@@ -91,14 +91,22 @@ def _read_materialized(
            FROM restore_materialized WHERE operation=?""",
         (op.identity.raw,),
     ).fetchone()
+    materialized_actions = (
+        OperationAction.MATERIALIZE,
+        OperationAction.COMMIT,
+        OperationAction.COMMIT_PAUSE,
+        OperationAction.COMMIT_RESUME,
+    )
     if raw is None:
-        if op.progress.phase is OperationPhase.MATERIALIZED:
+        if op.progress.action in materialized_actions:
             raise StoreError("InvalidStore", "Materialized operation lacks its proof")
         return None
     row = _MaterializedRow(*raw)
     if (
-        op.progress.action is not OperationAction.MATERIALIZE
-        or row.serial != op.progress.serial
+        op.progress.action not in materialized_actions
+        or not 0 < row.serial <= op.progress.serial
+        or _at_serial(db, op, row.serial).progress.action
+        is not OperationAction.MATERIALIZE
         or row.plan != context.prepared.staged.identity.raw
         or row.state != context.inputs.checkpoint.target.raw
     ):
@@ -207,7 +215,13 @@ def _load_materialized(
         raise StoreError(
             "InvalidStore", f"invalid Materialized proof: {error}"
         ) from error
-    return MaterializationResult(context.operation, proof)
+    operation = replace(
+        context.operation,
+        progress=OperationProgress(
+            row.serial, OperationAction.MATERIALIZE, OperationPhase.MATERIALIZED
+        ),
+    )
+    return MaterializationResult(operation, proof)
 
 
 def _event(
@@ -246,7 +260,6 @@ def _verify_closures(
     context: _Application,
     pairs: tuple[_ProofRow, ...],
 ) -> None:
-    _check_reserved(context.state, context.inputs, context.prepared)
     checkpoint = context.inputs.checkpoint
     roots = {checkpoint.working, checkpoint.target, checkpoint.baseline}
     for pair in pairs:
@@ -309,6 +322,8 @@ class RestoreMaterializedReader(RestoreApplyingReader):
                 pairs = _coverage(db, active, materialized=True)
             result = _load_materialized(metadata, active, row, pairs)
             if verify:
+                if active.operation.progress.phase is not OperationPhase.COMMITTED:
+                    _check_reserved(active.state, active.inputs, active.prepared)
                 _verify_closures(metadata, active, pairs)
                 metadata._verify(SnapshotId(row.retained))
                 _native(metadata, active).verify(
@@ -358,7 +373,11 @@ class RestoreMaterializedStore(RestoreApplyingStore):
                     and replay.progress.action is OperationAction.MATERIALIZE_PAUSE
                 ):
                     pairs = ()
-                elif row is not None and replay == current:
+                elif (
+                    row is not None
+                    and replay is not None
+                    and replay.progress.serial == row.serial
+                ):
                     pairs = _coverage(db, active, materialized=True)
                 elif (
                     current.progress.serial == expected_serial
@@ -371,7 +390,7 @@ class RestoreMaterializedStore(RestoreApplyingStore):
                     )
             if replay is not None:
                 self._seal_replay()
-                if row is not None and replay == current:
+                if row is not None and replay.progress.serial == row.serial:
                     return _load_materialized(metadata, active, row, pairs)
                 return MaterializationResult(replay, None)
 
@@ -380,6 +399,7 @@ class RestoreMaterializedStore(RestoreApplyingStore):
             )
             proof = None
             try:
+                _check_reserved(active.state, active.inputs, active.prepared)
                 _verify_closures(metadata, active, pairs)
                 actions = _actions(active)
                 target = active.inputs.checkpoint.target
@@ -471,6 +491,7 @@ class RestoreMaterializedStore(RestoreApplyingStore):
             outcome = _event(
                 active, OperationAction.MATERIALIZE_RESUME, OperationPhase.APPLYING
             )
+            _check_reserved(active.state, active.inputs, active.prepared)
             _verify_closures(metadata, active, pairs)
             _native(metadata, active).verify(
                 active.inputs.checkpoint.target, _actions(active), sync=False
