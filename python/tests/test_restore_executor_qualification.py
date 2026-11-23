@@ -32,12 +32,12 @@ O, T, U = b"original\n", b"target\n", b"external\n"
 
 
 @contextmanager
-def attached(root):
+def attached(root, *, store_type=RestorePartialRecoveryStore):
     root.mkdir(mode=0o700, exist_ok=True)
     path, parent, provision = (root / name for name in ("store", "live", "provision"))
     for directory in (parent, provision):
         directory.mkdir(mode=0o700)
-    with RestorePartialRecoveryStore.initialize(path, REPO) as store:
+    with store_type.initialize(path, REPO) as store:
         store.register_workspace(SPACE)
         receipt = store.attach(
             SPACE,
