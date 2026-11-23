@@ -258,3 +258,99 @@ All 1,336 collected Python test IDs have passing grouped and focused
 receipts. Ruff lint and format, strict mypy, documentation links and
 whitespace checks passed. Fixture and benchmark records are under
 `/home/gongahkia/yc37` and `/home/gongahkia/yc37b`.
+
+## Rebound restore and reference workflows
+
+Initialize a fresh local store with `--profile managed-rebind-restore` to use
+generation-bound in-place restore. Enroll the attached Space before its
+native identity changes. Confirm the exact rebind plan and then create a new
+restore plan for that generation. Plan history continues to resolve against
+its recorded generation. Active Prepared ownership still blocks rebind.
+A real mount namespace changed the native mount binding. The fixture
+replayed an earlier Done receipt, refused an obsolete unapplied Plan and
+completed the new Plan. Same-key replay returned Done with the final bytes
+and cursor. A hardware reboot and mount cycle still needs its own fixture.
+
+The same profile can exchange existing tracked files when the working and
+target States retain identical active bytes in the root `.yeokchamignore`.
+The observer parses the bounded rule file and prunes ignored paths. Active
+nested rule files and actions that add, remove or move directories, install
+or remove leaves, or edit rule files are refused in this mode. Preparation
+and Recovery reobserve the exact scope. The executor checks the affected
+ancestry and both native slot images at the rename boundary. Disposable
+fixtures preserved an ignored regular file and a FIFO with their original
+inodes. SIGKILL immediately before and after rename replayed the exact
+pair to Done. A rule introduced just before rename paused the operation.
+Keep current files and Restore safety State each reached Done under
+explicit confirmation after checking that the original rules were restored.
+Both Recovery runs replayed the same result and retained the ignored file.
+
+`ignore-explain SPACE PATH` runs on the managed profiles. It returns the
+winning rule file and line, plus the raw matched path in hexadecimal.
+The command stops at an ignored ancestor. Use `--directory-if-missing` for
+a prospective directory when the path does not yet exist.
+
+Reference candidate signing binds the repository, Topic, exact predecessor,
+direct Accepted or Revision basis, projected public State, changed scope and
+author epoch. The fixture started with an acknowledged Save and an unsaved
+later edit. Isolated receipt required the retained authority heads, a valid
+signature, exact packet closure and independently derived changed scope.
+Direct-basis acceptance used a separate ACCEPT grant and refused to
+substitute another revision with identical result bytes. Public CBOR and
+capability formats, durable outbox and admission, composition-based
+acceptance, atomic branch advancement and native exchange remain D4 gates.
+
+Yeokcham, Git 2.56.0 and Jujutsu 0.45.1 each passed three local
+interruption-and-handoff cases, rotating the interrupted participant across
+three separate workspaces. The fixtures checked exact acknowledged bytes,
+executable mode and symlink after SIGKILL. Later work remained recoverable
+and the other two acknowledged revisions stayed intact. Jujutsu ran from a
+Linux binary verified against the upstream release digest. The full M6
+comparison still needs verified exchange and acceptance, matched timing and
+counterbalanced workloads. [Jujutsu 0.45.1 release](https://github.com/jj-vcs/jj/releases/tag/v0.45.1)
+
+Review fixtures verified a signed roster against the pinned repository,
+authority epoch and roster identity, and verified the exact request, version,
+context and author set in a device signature. Two devices for one principal
+counted as one reviewer. The archive fixture verified a signed completion
+receipt against a locally expected account, repository, epoch, generation and
+manifest, then read back every encrypted blob for the exact saved history.
+An older or re-scoped receipt, or a missing ciphertext behind a valid receipt,
+refused. A new recipient process unwrapped the epoch key with a separate
+fixture recovery key and verified the completed metadata and both Save
+closures from the encrypted artifact directory. Persistent policy admission,
+durable archive pins, recovery-key provisioning and custody, and installation
+on a fresh device remain open.
+
+The new profile's compact observation keeps the exact native kind and handle
+per entry and records shared mount scope once. A flat 8,192-file, 64 MiB
+fixture planned an exchange of one edited file, reached Done and compared all
+8,192 files byte for byte. The initial and follow-up applications took
+132.776 and 156.697 seconds while other qualification ran. A separate exact
+copy-out of the same corpus reached Done with locator cleanup and checked
+every file. The 10,000-file, 100 MiB extension still hit the source path
+limit and retained the same Save and cursor. It did not reach the
+medium-source capture timing workload.
+
+The runtime now reuses digests only for unchanged root-owned SQLite
+binaries in the approved system library directories. Each access verifies
+the open descriptor and path stamp. The mount validator still rereads
+mountinfo and selects the deepest path-component match. A host-table
+comparison found the same result for 96 paths, including mount boundaries
+and sibling prefixes.
+
+The two 600-second systemd windows used three 1 KiB Spaces across two
+repositories. The first used **0.629%** of one core. After the mount
+matching change the repeat used **0.556%** of one core and peaked at
+96,481,280 bytes of cgroup memory. Both advanced all checked times with
+no new Saves or Save requests. Other fixture work overlapped the
+windows. The 0.5% idle gate remains open.
+
+Grouped and final focused receipts cover all **1,357** collected Python
+cases exactly once, with zero failures, errors or skips. Ruff lint and
+format, strict mypy, documentation links and whitespace checks passed.
+All 34 predecessor schema files matched their starting bytes. The native
+fixture used the admitted runtime on the existing Linux/Btrfs host.
+Access to the Docker daemon was denied, so the namespace run shares the
+host kernel. Records are under `/home/gongahkia/yc38`,
+`/home/gongahkia/yc38measure` and `/home/gongahkia/yc38perf`.
