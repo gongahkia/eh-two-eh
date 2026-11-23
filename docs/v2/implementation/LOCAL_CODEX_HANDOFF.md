@@ -10,38 +10,27 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
-Fresh stores initialized with `--profile managed-rebind-restore` bind new
-in-place restore intents and native proofs to the confirmed Btrfs attachment
-generation. A real mount-namespace fixture read the old Plan, refused to apply
-it, and restored the same selected Save using a newly confirmed Plan. The
-legacy managed-rebind profile retains its in-place fence. Hardware reboot
-qualification remains open.
+The managed rebound profile passed a real guest reboot and Btrfs remount
+fixture. A new generation restored and replayed the exact historical result.
+On a third guest boot, Prepared ownership fenced rebind. Ignore-aware
+restore supports retained root and nested rules, visible leaf actions, and
+directory actions with complete native membership. Changed rule sets stay
+gated. [Managed restore qualification](M3_M7_DURABLE_WORKFLOW_QUALIFICATION.md#reboot-and-ignore-protection)
 
-The new profile permits exchanges of existing tracked files under one
-unchanged active root ignore file. It preserves ignored native entries and
-refuses rule changes, active nested rules, and structural actions in that
-mode. Process-death cuts immediately before and after rename replayed under
-the same operation. Both explicit Recovery choices passed after a partial
-restore. The `ignore-explain` command gives the winning rule and line for a
-path through the effective managed attachment. [Restore and ignore qualification](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md#rebound-restore-and-reference-workflows)
+Managed Save and exact copy-out passed at 10,000 files and 100 MiB. The latest
+ten-minute idle sample used 0.3395% of one core against the 0.5% target.
+Medium-source capture measured 9.767 s p95 against the five-second target.
+[Resource records](M3_M7_DURABLE_WORKFLOW_QUALIFICATION.md#managed-resource-checks)
 
-At 8,192 files and 64 MiB, in-place restore and copy-out reached Done and
-matched every file. The 10,000-file, 100 MiB case still refused at the source
-path limit and kept its previous Save. The latest ten-minute idle fixture
-used 0.556% of one core against the 0.5% target. The final regression audit
-covers all 1,357 Python cases. [Qualification records](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md#rebound-restore-and-reference-workflows)
-
-The reference workflows verify an exact candidate from an acknowledged
-private Save and a direct-basis acceptance of one verified candidate. The
-local interruption and exact handoff fixture now runs with Git and Jujutsu.
-Signed roster checks map devices to distinct review principals. The archive
-receipt check binds a pinned signer to an exact scoped generation and manifest
-before verifying the completed SQLite image and retained Save closure.
-An independent recipient used a separate fixture secret to unwrap the archive
-epoch key and verify that closure from ciphertext.
-Canonical public controls, durable publication and native exchange, a
-counterbalanced agent evaluation, persistent policy admission, durable archive
-pins, key recovery and reclamation remain open. [D4 gates](../D4_BLOCKER_RESOLUTION.md#10-protocolschema-closure-and-exact-consumer-gates)
+The fresh reference-workflow CLI persists exact signed publication,
+exchanges bounded offline offers and atomically accepts a direct selection.
+The Git and Jujutsu peer fixtures establish local selection and acceptance
+baselines. Fresh reviewed and archive APIs requalify signed review decisions
+at acceptance COMMIT and pin the completed backup image and its Save roots
+through encrypted acknowledgement. Canonical public controls, production
+custody, native clone and network exchange, composed acceptance, the full
+agent comparison, and fresh-device archive installation and reclamation
+remain open. [Workflow qualification](M3_M7_DURABLE_WORKFLOW_QUALIFICATION.md)
 
 The local CLI now exposes Space discovery and status, paged diffs between exact
 Saves, local history closure verification and both explicitly confirmed
@@ -138,6 +127,6 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. Keep historical profiles and stores separate. Continue M3 with an authorized hardware reboot fixture, broader TC07 protection and the medium-source and idle budgets. Continue M4 with canonical signed records and a durable publication outbox, then M5 with verified exchange, clone and native acceptance. Use those workflows for the full M6 comparison. Continue M7 with persistent membership and policy admission plus archive pins, custody and key recovery. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
+4. Keep historical profiles and stores separate. Continue M3 with bare-metal qualification, changed ignore rules and the medium-source latency target. Continue M4 with canonical public records and production custody, then M5 with native clone, verified transport and composed acceptance. Use those workflows for the full M6 comparison. Continue M7 with device onboarding and recovery, broader policy qualification, archive key provisioning, fresh-device installation and verified reclamation. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
