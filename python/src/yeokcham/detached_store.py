@@ -57,6 +57,8 @@ Write = Literal[
     "copy-out-applying",
     "copy-out-publication",
     "copy-out-publication-pause",
+    "copy-out-materialized",
+    "copy-out-materialization-pause",
     "restore-operation",
     "restore-retention",
     "restore-stage",
