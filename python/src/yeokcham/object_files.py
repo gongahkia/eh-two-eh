@@ -371,6 +371,23 @@ class ObjectFiles:
                 fd, identity, max_bytes=min(max_bytes, codec.MAX_OBJECT)
             )
 
+    def sync_existing(self, identity: StoredObjectId, raw: bytes) -> bool:
+        """Verify and sync an exact canonical object when its name already exists."""
+        fd = self._open_canonical(identity)
+        if fd is None:
+            return False
+        with cleanup_preserving_error(lambda: os.close(fd)):
+            require(
+                self._read_verified(fd, identity) == raw,
+                Code.INTEGRITY,
+                "existing immutable bytes differ",
+            )
+            os.fsync(fd)
+            self.event("existing-object-synced")
+            os.fsync(self.objects)
+            self.event("existing-object-dir-synced")
+        return True
+
     def put(
         self, identity: StoredObjectId, length: int, feeds: Iterable[bytes]
     ) -> None:

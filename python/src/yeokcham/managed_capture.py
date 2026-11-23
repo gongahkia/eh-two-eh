@@ -194,6 +194,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                 lambda _: None,
                 expected=replay,
                 key=key,
+                reuse_existing=True,
             ).capture
         if (pending.expected_version, pending.parent) != (
             expected.version,
@@ -212,6 +213,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             lambda _: None,
             expected=expected,
             key=key,
+            reuse_existing=True,
         ).capture
 
     def _new_capture(
@@ -269,6 +271,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                 observed.resolve,
                 expected=expected,
                 key=key,
+                reuse_existing=True,
             ).capture
 
     def reconcile_managed(

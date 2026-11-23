@@ -190,3 +190,45 @@ def test_fresh_profile_refuses_old_reader(space):
     _, path, _, _ = space
     with pytest.raises(StoreError, match="InvalidStore"):
         CopyOutRecoveryReader.open(path, REPO)
+
+
+@pytest.mark.parametrize(
+    "failed_at", ("existing-object-synced", "existing-object-dir-synced")
+)
+def test_reused_object_must_sync_before_managed_save_can_commit(space, failed_at):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    (work / "changed").write_bytes(b"before")
+    (work / "retained").write_bytes(b"reuse exact bytes")
+    first = store.reconcile_managed(SPACE)
+    (work / "changed").write_bytes(b"after")
+    events = []
+
+    def fail(event):
+        events.append(event)
+        if event == failed_at:
+            raise OSError(errno.EIO, "fixture existing-object sync")
+
+    store._metadata.fault = fail
+    failed = store.reconcile_managed(SPACE)
+    store._metadata.fault = None
+    assert failed.failure is not None and failed.failure[0] == "StorageIO"
+    assert failed.last_capture == first.last_capture and failed.pending_key is not None
+    assert failed_at in events and "completion-committed" not in events
+    assert executor.rows(path, "SELECT count(*) FROM save") == [(1,)]
+
+    events.clear()
+    store._metadata.fault = events.append
+    final = store.reconcile_managed(SPACE)
+    store._metadata.fault = None
+    assert final.failure is None and final.last_capture is not None
+    assert final.last_capture.identity.sequence == 1
+    assert events.count("existing-object-synced") >= 1
+    assert events.count("existing-object-synced") == events.count(
+        "existing-object-dir-synced"
+    )
+    assert events.count("temp-created") <= 3
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        tree = reader.read_snapshot(final.last_capture.identity, max_file_bytes=100)
+        assert tree[(b"changed",)].data == b"after"
+        assert tree[(b"retained",)].data == b"reuse exact bytes"

@@ -659,7 +659,9 @@ class DetachedStore:
                 "UncertainCommit", "cannot sync recovered database directory"
             ) from error
 
-    def _publish(self, snapshot: SnapshotId, resolver: Resolver) -> None:
+    def _publish(
+        self, snapshot: SnapshotId, resolver: Resolver, *, reuse_existing: bool = False
+    ) -> None:
         published: set[StoredObjectId] = set()
 
         def get(identity: StoredObjectId) -> bytes | None:
@@ -669,11 +671,12 @@ class DetachedStore:
             if raw is None:
                 raw = self._files.read(identity)
             if raw is not None:
-                self._files.put(
-                    identity,
-                    len(raw),
-                    (raw[i : i + 65536] for i in range(0, len(raw), 65536)),
-                )
+                if not (reuse_existing and self._files.sync_existing(identity, raw)):
+                    self._files.put(
+                        identity,
+                        len(raw),
+                        (raw[i : i + 65536] for i in range(0, len(raw), 65536)),
+                    )
                 published.add(identity)
             return raw
 
@@ -714,6 +717,7 @@ class DetachedStore:
         *,
         expected: SpaceState,
         key: bytes,
+        reuse_existing: bool = False,
     ) -> CaptureResult:
         parent = None if expected.cursor is None else expected.cursor.sequence
         digest = _arguments(space, expected.version, parent, snapshot)
@@ -747,7 +751,7 @@ class DetachedStore:
             if request.result is not None:
                 self._verify(snapshot)
                 return request.result
-        self._publish(snapshot, resolver)
+        self._publish(snapshot, resolver, reuse_existing=reuse_existing)
         self._event("objects-durable")
         with self._transaction("completion") as connection:
             request = self._request(connection, space, key)
