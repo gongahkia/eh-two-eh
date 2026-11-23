@@ -144,3 +144,36 @@ def test_cli_explicit_recovery_same_key_and_serial(tmp_path, mode):
         else:
             assert current == original.capture
             assert (work / "file").read_bytes() == b"durable original"
+
+
+def test_cli_resume_same_intent_after_obstruction_is_preserved_elsewhere(tmp_path):
+    with attached(tmp_path, store_type=CopyOutRecoveryStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        (work / "file").write_bytes(b"requested")
+        target = save_sample(store, work, tmp_path / "target", b"target")
+        (work / "file").write_bytes(b"retained")
+        save_sample(store, work, tmp_path / "source", b"source")
+        key = b"same intent"
+        restore = stage(store, path, work, attachment, target, key)
+        restore.prepare()
+        applying = restore.apply_all()
+        later = work / "later"
+        later.write_bytes(b"preserve separately")
+        paused = restore.materialize(applying)
+        assert paused.proof is None
+        serial = paused.operation.progress.serial
+        args = ("restore-resume", SPACE.hex(), "--key-hex", key.hex(), "--serial")
+        cmd(path, *args, str(applying), fail="explicit restore Recovery plan")
+        cmd(path, *args, str(serial), fail="target")
+        assert later.read_bytes() == b"preserve separately"
+        retained = tmp_path / "retained-later"
+        later.rename(retained)
+        done = cmd(path, *args, str(serial))
+        assert done["status"] == "Done"
+        assert cmd(path, *args, str(serial)) == done
+        assert retained.read_bytes() == b"preserve separately"
+        assert (work / "file").read_bytes() == b"requested"
