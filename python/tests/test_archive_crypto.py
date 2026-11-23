@@ -12,6 +12,7 @@ from yeokcham.archive_crypto import (
     open_archive_blob,
     seal_archive_blob,
 )
+from yeokcham.archive_recovery_key import recover_epoch_key, wrap_epoch_key
 from yeokcham.errors import ContentError
 from yeokcham.identities import RepositoryId
 
@@ -50,3 +51,27 @@ def test_private_archive_blob_round_trip_key_epoch_and_purpose():
     with pytest.raises(ContentError, match="lengths"):
         open_archive_blob(SCOPE, key, codec.encode([header, ciphertext[:-1]]))
     assert open_archive_blob(SCOPE, key, seal_archive_blob(SCOPE, key, b"")) == b""
+
+
+def test_wrapped_archive_key_requires_the_separate_key_and_exact_scope():
+    scope = replace(SCOPE, kind=ArchiveBlobKind.RECOVERY_KEY)
+    key, recovery = bytes(range(32)), bytes(range(32, 64))
+    envelope = wrap_epoch_key(scope, recovery, key)
+    assert key not in envelope
+    assert recover_epoch_key(scope, recovery, envelope) == key
+    with pytest.raises(ContentError, match="distinct archive recovery key"):
+        wrap_epoch_key(scope, key, key)
+    with pytest.raises(ContentError, match="archive authentication"):
+        recover_epoch_key(scope, key, envelope)
+    with pytest.raises(ContentError, match="recovery key scope"):
+        recover_epoch_key(SCOPE, recovery, envelope)
+    with pytest.raises(ContentError, match="scope or lengths"):
+        recover_epoch_key(
+            replace(scope, epoch=ArchiveEpochId(bytes(32))), recovery, envelope
+        )
+    with pytest.raises(ContentError, match="byte limit"):
+        recover_epoch_key(scope, recovery, bytes(513))
+    with pytest.raises(ContentError, match="32-byte archive epoch key"):
+        recover_epoch_key(
+            scope, recovery, seal_archive_blob(scope, recovery, b"invalid")
+        )

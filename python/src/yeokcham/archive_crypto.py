@@ -28,6 +28,7 @@ class ArchiveBlobKind(IntEnum):
     OBJECT = 1
     INDEX = 2
     MANIFEST = 3
+    RECOVERY_KEY = 4
 
 
 @dataclass(frozen=True)

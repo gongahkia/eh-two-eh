@@ -1,9 +1,13 @@
 """Prove readback of the complete retained Save closure from encrypted bytes."""
 
 import hashlib
+import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from ed25519_fixture import external_signer
@@ -27,6 +31,7 @@ from yeokcham.archive_receipt import (
     ArchiveCompletion,
     verify_completed_history_coverage,
 )
+from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.copy_out_recovery_store import CopyOutRecoveryReader
 from yeokcham.errors import ContentError
 from yeokcham.identities import CaptureId, SnapshotId, WorkspaceId
@@ -162,3 +167,80 @@ def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path
     too_many = seal(entries=[extra, *inventory])
     with pytest.raises(ContentError, match="unrelated"):
         check(too_many, _identifier(too_many))
+
+    transfer = tmp_path / "recipient"
+    transfer.mkdir()
+    recovery_key = bytes(range(32, 64))
+    (transfer / "wrapped").write_bytes(
+        wrap_epoch_key(
+            replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, key
+        )
+    )
+    (transfer / "manifest").write_bytes(manifest)
+    (transfer / "expected").write_bytes(
+        codec.encode(
+            [
+                scope.account.raw,
+                scope.repository.raw,
+                scope.epoch.raw,
+                completion.generation,
+                ack.raw,
+                signer.public_key,
+                signature,
+                digest.raw,
+                wire_rows,
+            ]
+        )
+    )
+    expected_blobs = {CiphertextId(ref) for _, ref in inventory}
+    expected_blobs.add(CiphertextId(metadata_ref))
+    for identity in expected_blobs:
+        (transfer / identity.hex()).write_bytes(encrypted[identity])
+    # Run the recipient from the encrypted artifact directory with a separate fixture key.
+    reopened = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import sys
+from dataclasses import replace
+from pathlib import Path
+from yeokcham import codec
+from yeokcham.archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId, MetadataDigest
+from yeokcham.archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
+from yeokcham.archive_receipt import ArchiveCompletion, verify_completed_history_coverage
+from yeokcham.archive_recovery_key import recover_epoch_key
+from yeokcham.identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+
+account, repo, epoch, generation, manifest, signer, signature, digest, rows = codec.decode(
+    Path("expected").read_bytes()
+)
+scope = ArchiveScope(AccountId(account), RepositoryId(repo), ArchiveEpochId(epoch),
+                     ArchiveBlobKind.MANIFEST)
+key = recover_epoch_key(
+    replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY),
+    sys.stdin.buffer.read(), Path("wrapped").read_bytes(),
+)
+history = ArchiveHistory(MetadataDigest(digest), tuple(
+    ArchivedSave(CaptureId(WorkspaceId(space), seq), SnapshotId(snapshot))
+    for space, seq, snapshot in rows
+))
+verified = verify_completed_history_coverage(
+    expected_completion=ArchiveCompletion(scope, generation, CiphertextId(manifest)),
+    trusted_receipt_key=signer, signature=signature, key=key, expected=history,
+    encrypted_manifest=Path("manifest").read_bytes(),
+    read=lambda identity: Path(identity.hex()).read_bytes(),
+)
+print(len(verified.history.saves), verified.objects)
+""",
+        ],
+        cwd=transfer,
+        env=os.environ | {"PYTHONPATH": str(Path(codec.__file__).resolve().parents[1])},
+        input=recovery_key,
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    assert reopened.returncode == 0, reopened.stderr
+    assert reopened.stdout == f"2 {len(objects)}\n".encode()
