@@ -51,11 +51,11 @@ class ObservationLimits:
     def __post_init__(self) -> None:
         for field, ceiling in (
             ("depth", 64),
-            ("entries", 8192),
+            ("entries", 10000),
             ("path_bytes", 4 * 1024 * 1024),
-            ("source_bytes", 64 * 1024 * 1024),
-            ("object_bytes", 80 * 1024 * 1024),
-            ("objects", 16384),
+            ("source_bytes", 100 * 1024 * 1024),
+            ("object_bytes", 128 * 1024 * 1024),
+            ("objects", 32768),
         ):
             value = getattr(self, field)
             if type(value) is not int or not 0 <= value <= ceiling:
@@ -63,6 +63,12 @@ class ObservationLimits:
 
 
 DEFAULT_LIMITS = ObservationLimits()
+MEDIUM_LIMITS = ObservationLimits(
+    entries=10000,
+    source_bytes=100 * 1024 * 1024,
+    object_bytes=128 * 1024 * 1024,
+    objects=32768,
+)
 
 
 @dataclass(frozen=True)

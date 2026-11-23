@@ -262,10 +262,17 @@ class CopyOutCompletedStore(CopyOutMaterializedStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, recorded.plan.parent)
-                load_copy_out_state(materialized.state, metadata._files.read)
+                load_copy_out_state(
+                    materialized.state,
+                    metadata._files.read,
+                    limits=metadata._capture_export_limits,
+                )
                 staged = materialized.published.applying.prepared.staged
                 CopyOutPublisher(
-                    metadata._files, recorded.plan, staged.claim
+                    metadata._files,
+                    recorded.plan,
+                    staged.claim,
+                    limits=metadata._capture_export_limits,
                 ).verify_placement(staged.binding)
                 metadata._event("copy-out-result-inputs-verified")
                 with metadata._transaction("copy-out-result") as db:
@@ -341,7 +348,11 @@ class CopyOutCompletedStore(CopyOutMaterializedStore):
                 return completed
             staged = result.materialized.published.applying.prepared.staged
             try:
-                load_copy_out_state(result.materialized.state, metadata._files.read)
+                load_copy_out_state(
+                    result.materialized.state,
+                    metadata._files.read,
+                    limits=metadata._capture_export_limits,
+                )
                 metadata._event("copy-out-completion-inputs-verified")
                 with metadata._transaction("copy-out-completed") as db:
                     if (

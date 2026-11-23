@@ -49,8 +49,8 @@ def load_state(
     *,
     target: bool = False,
     copy_ignore_bytes: bool = False,
+    limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
 ) -> StageState:
-    limits = obs.DEFAULT_LIMITS
     object_bytes = 0
     seen: set[StoredObjectId] = set()
 
@@ -93,8 +93,15 @@ def load_state(
     return StageState(entries, children)
 
 
-def load_copy_out_state(snapshot: SnapshotId, resolve: obs.Resolver) -> StageState:
-    return load_state(snapshot, resolve, target=True, copy_ignore_bytes=True)
+def load_copy_out_state(
+    snapshot: SnapshotId,
+    resolve: obs.Resolver,
+    *,
+    limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
+) -> StageState:
+    return load_state(
+        snapshot, resolve, target=True, copy_ignore_bytes=True, limits=limits
+    )
 
 
 @dataclass(frozen=True)

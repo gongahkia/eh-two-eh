@@ -24,6 +24,7 @@ from .detached_store import (
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, WorkspaceId
 from .object_files import StoreError, private_stat
+from .observation import DEFAULT_LIMITS
 from .private_schema import APPLICATION_ID, schema_rows
 from .private_store import Capture, _workspace_id
 
@@ -48,6 +49,7 @@ class AttachmentEvidence:
 class _AttachmentMetadata(DetachedStore):
     _compact_restore_observation = False
     _fixed_restore_ignore = False
+    _capture_export_limits = DEFAULT_LIMITS
 
     """Reuse detached logical reads over a bounded, fd-bound SQLite image."""
 

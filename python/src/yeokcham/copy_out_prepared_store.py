@@ -132,8 +132,17 @@ class CopyOutPreparedStore(CopyOutStageStore):
                 )
 
             _check_destination(metadata, recorded)
-            load_copy_out_state(recorded.plan.target_state, metadata._files.read)
-            private = PrivateCopyOutStage(metadata._files, recorded.plan, staged.claim)
+            load_copy_out_state(
+                recorded.plan.target_state,
+                metadata._files.read,
+                limits=metadata._capture_export_limits,
+            )
+            private = PrivateCopyOutStage(
+                metadata._files,
+                recorded.plan,
+                staged.claim,
+                limits=metadata._capture_export_limits,
+            )
             if private.verify(staged.binding, sync=True) != staged.evidence:
                 raise StoreError(
                     "RecoveryRequired", "sealed copy-out stage inventory changed"

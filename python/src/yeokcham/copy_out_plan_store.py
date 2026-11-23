@@ -254,7 +254,11 @@ class CopyOutPlanStore(RestorePartialRecoveryStore):
             plan = CopyOutPlan(
                 metadata.repository, target, target_state, binding, leaf, root, source
             )
-            load_copy_out_state(target_state, metadata._files.read)
+            load_copy_out_state(
+                target_state,
+                metadata._files.read,
+                limits=metadata._capture_export_limits,
+            )
             if _survey_destination(metadata, parent, leaf) != (binding, root):
                 raise StoreError(
                     "RecoveryRequired", "copy-out destination parent binding changed"

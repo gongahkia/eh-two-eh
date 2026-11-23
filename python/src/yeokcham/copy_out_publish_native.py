@@ -99,7 +99,9 @@ class CopyOutPublisher(PrivateCopyOutStage):
                     raise StoreError(
                         "DestinationExists", "copy-out destination is occupied"
                     )
-                private = PrivateCopyOutStage(self.files, self.plan, self.claim)
+                private = PrivateCopyOutStage(
+                    self.files, self.plan, self.claim, limits=self.limits
+                )
                 if private.verify(seal, sync=True) != evidence:
                     raise StoreError(
                         "RecoveryRequired", "sealed copy-out inventory changed"

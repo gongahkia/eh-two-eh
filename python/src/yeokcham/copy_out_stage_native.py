@@ -30,10 +30,18 @@ _MARKER = b"claim.cbor"
 
 
 class PrivateCopyOutStage:
-    def __init__(self, files: ObjectFiles, plan: CopyOutPlan, claim: CopyOutClaim):
+    def __init__(
+        self,
+        files: ObjectFiles,
+        plan: CopyOutPlan,
+        claim: CopyOutClaim,
+        *,
+        limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
+    ):
         self.files = files
         self.plan = plan
         self.claim = claim
+        self.limits = limits
         self.leaf = claim.token.hex().encode("ascii")
         self.marker_bytes = claim.encode()
 
@@ -225,7 +233,7 @@ class PrivateCopyOutStage:
         with obs._observe_bound(
             b"private copy-out stage",
             bind,
-            obs.DEFAULT_LIMITS,
+            self.limits,
             frozenset(),
             root_metadata=native._META,
             native_key=self._key,

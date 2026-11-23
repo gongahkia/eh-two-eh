@@ -188,8 +188,17 @@ class CopyOutApplyingStore(CopyOutPreparedStore):
                 raise ContentError(Code.UNAVAILABLE, "copy-out Plan needs Prepared")
             staged = prepared.staged
             _check_destination(metadata, recorded)
-            load_copy_out_state(recorded.plan.target_state, metadata._files.read)
-            private = PrivateCopyOutStage(metadata._files, recorded.plan, staged.claim)
+            load_copy_out_state(
+                recorded.plan.target_state,
+                metadata._files.read,
+                limits=metadata._capture_export_limits,
+            )
+            private = PrivateCopyOutStage(
+                metadata._files,
+                recorded.plan,
+                staged.claim,
+                limits=metadata._capture_export_limits,
+            )
             if private.verify(staged.binding, sync=True) != staged.evidence:
                 raise StoreError(
                     "RecoveryRequired", "sealed copy-out inventory changed"
@@ -242,9 +251,16 @@ class CopyOutApplyingStore(CopyOutPreparedStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, recorded.plan.parent)
-                load_copy_out_state(recorded.plan.target_state, metadata._files.read)
+                load_copy_out_state(
+                    recorded.plan.target_state,
+                    metadata._files.read,
+                    limits=metadata._capture_export_limits,
+                )
                 publisher = CopyOutPublisher(
-                    metadata._files, recorded.plan, staged.claim
+                    metadata._files,
+                    recorded.plan,
+                    staged.claim,
+                    limits=metadata._capture_export_limits,
                 )
                 evidence = publisher.publish(staged.binding, staged.evidence)
                 with metadata._transaction("copy-out-publication") as db:

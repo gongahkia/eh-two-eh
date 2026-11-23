@@ -174,7 +174,10 @@ class CopyOutStageStore(CopyOutPlanStore):
                 staged = _read_stage(db, recorded)
             if staged is not None:
                 private = PrivateCopyOutStage(
-                    metadata._files, recorded.plan, staged.claim
+                    metadata._files,
+                    recorded.plan,
+                    staged.claim,
+                    limits=metadata._capture_export_limits,
                 )
                 if private.verify(staged.binding, sync=False) != staged.evidence:
                     raise StoreError(
@@ -185,7 +188,9 @@ class CopyOutStageStore(CopyOutPlanStore):
 
             _check_destination(metadata, recorded)
             target = load_copy_out_state(
-                recorded.plan.target_state, metadata._files.read
+                recorded.plan.target_state,
+                metadata._files.read,
+                limits=metadata._capture_export_limits,
             )
             _check_destination(metadata, recorded)
             with metadata._transaction("copy-out-stage-attempt") as db:
@@ -208,7 +213,12 @@ class CopyOutStageStore(CopyOutPlanStore):
                     (token.raw, plan.raw),
                 )
             claim = _claim(recorded, operation, token)
-            private = PrivateCopyOutStage(metadata._files, recorded.plan, claim)
+            private = PrivateCopyOutStage(
+                metadata._files,
+                recorded.plan,
+                claim,
+                limits=metadata._capture_export_limits,
+            )
             binding = private.build(target)
             evidence = private.verify(binding, sync=True)
             with metadata._transaction("copy-out-stage") as db:

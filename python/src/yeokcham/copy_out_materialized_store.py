@@ -130,9 +130,16 @@ class CopyOutMaterializedReader(CopyOutApplyingReader):
                     )
             if verify and isinstance(result, MaterializedCopyOut):
                 staged = result.published.applying.prepared.staged
-                load_copy_out_state(result.state, metadata._files.read)
+                load_copy_out_state(
+                    result.state,
+                    metadata._files.read,
+                    limits=metadata._capture_export_limits,
+                )
                 CopyOutPublisher(
-                    metadata._files, staged.recorded.plan, staged.claim
+                    metadata._files,
+                    staged.recorded.plan,
+                    staged.claim,
+                    limits=metadata._capture_export_limits,
                 ).verify_installed(staged.binding, sync=False)
             return result
 
@@ -186,9 +193,16 @@ class CopyOutMaterializedStore(CopyOutApplyingStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, recorded.plan.parent)
-                load_copy_out_state(recorded.plan.target_state, metadata._files.read)
+                load_copy_out_state(
+                    recorded.plan.target_state,
+                    metadata._files.read,
+                    limits=metadata._capture_export_limits,
+                )
                 evidence = CopyOutPublisher(
-                    metadata._files, recorded.plan, staged.claim
+                    metadata._files,
+                    recorded.plan,
+                    staged.claim,
+                    limits=metadata._capture_export_limits,
                 ).verify_installed(staged.binding, sync=True)
                 with metadata._transaction("copy-out-materialized") as db:
                     if (

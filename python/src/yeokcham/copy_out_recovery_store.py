@@ -268,7 +268,10 @@ class CopyOutRecoveryStore(CopyOutCleanupStore):
                     "DestinationExists", "copy-out destination is occupied"
                 )
             private = PrivateCopyOutStage(
-                self._metadata._files, publisher.plan, staged.claim
+                self._metadata._files,
+                publisher.plan,
+                staged.claim,
+                limits=self._metadata._capture_export_limits,
             )
             current = private.verify(staged.binding, sync=False)
             if current != staged.evidence:
@@ -282,11 +285,20 @@ class CopyOutRecoveryStore(CopyOutCleanupStore):
     def _sample(
         self, staged: StagedCopyOut, phase: Phase, placement: CopyOutPlan
     ) -> tuple[Mode, bytes | None]:
-        load_copy_out_state(placement.target_state, self._metadata._files.read)
+        load_copy_out_state(
+            placement.target_state,
+            self._metadata._files.read,
+            limits=self._metadata._capture_export_limits,
+        )
         if phase == "completion":
             return "retention", None
         self._scope(placement)
-        publisher = CopyOutPublisher(self._metadata._files, placement, staged.claim)
+        publisher = CopyOutPublisher(
+            self._metadata._files,
+            placement,
+            staged.claim,
+            limits=self._metadata._capture_export_limits,
+        )
         if phase == "result":
             publisher.verify_placement(staged.binding)
             return "installed", None
@@ -463,8 +475,17 @@ class CopyOutRecoveryStore(CopyOutCleanupStore):
             return None, None
 
         self._scope(placement)
-        load_copy_out_state(placement.target_state, self._metadata._files.read)
-        publisher = CopyOutPublisher(self._metadata._files, placement, staged.claim)
+        load_copy_out_state(
+            placement.target_state,
+            self._metadata._files.read,
+            limits=self._metadata._capture_export_limits,
+        )
+        publisher = CopyOutPublisher(
+            self._metadata._files,
+            placement,
+            staged.claim,
+            limits=self._metadata._capture_export_limits,
+        )
         if intent.mode == "stage":
             assert intent.evidence is not None
             published = publisher.publish(staged.binding, intent.evidence)

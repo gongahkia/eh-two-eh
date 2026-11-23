@@ -143,9 +143,12 @@ class CopyOutCleanupStore(CopyOutCompletedStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, placement.parent)
-                CopyOutCleaner(metadata._files, placement, staged.claim).clean(
-                    staged.binding
-                )
+                CopyOutCleaner(
+                    metadata._files,
+                    placement,
+                    staged.claim,
+                    limits=metadata._capture_export_limits,
+                ).clean(staged.binding)
             except StoreError as error:
                 return DeferredCopyOutCleanup(done, str(error))
             with metadata._transaction("copy-out-cleanup") as db:
