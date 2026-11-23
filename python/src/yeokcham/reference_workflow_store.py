@@ -259,6 +259,18 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             state = _read_candidate(db, record).intent.state
         return VerifiedBasis(self._metadata.repository, kind, record, state)
 
+    def seed_save(self, source: CaptureId, record: RecordId) -> VerifiedBasis:
+        store = self._metadata
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                snapshot = store._capture(db, source).snapshot
+            packet = freeze_snapshot(snapshot, store._files.read)
+            basis = VerifiedBasis(
+                store.repository, BasisKind.ACCEPTED, record, snapshot
+            )
+            self.seed(basis, packet)
+            return basis
+
     def accepted(self) -> VerifiedBasis:
         with (
             self._metadata._reader(),

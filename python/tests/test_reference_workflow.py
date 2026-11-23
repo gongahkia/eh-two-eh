@@ -94,15 +94,61 @@ def test_offline_exact_publication_and_acceptance_recover_original_keys(tmp_path
             _,
         ),
     ):
-        for store in (sender, recipient):
-            store.set_authority(root.public_key, (genesis,))
-            store.seed(basis, packet)
+        sender.set_authority(root.public_key, (genesis,))
+        sender.seed(basis, packet)
+        epoch_file = tmp_path / "epoch"
+        epoch_file.write_bytes(genesis)
+        assert (
+            cli(
+                recipient_path,
+                "workflow-pin-authority",
+                root.public_key.hex(),
+                epoch_file,
+            )["status"]
+            == "Pinned"
+        )
+        (untouched / "base").write_bytes(b"public base")
+        recipient_base = recipient.save_attached(SPACE, b"seed")
+        assert (
+            cli(
+                recipient_path,
+                "workflow-seed",
+                SPACE.hex(),
+                "--save",
+                recipient_base.capture.sequence,
+                "--record",
+                basis.record.hex(),
+            )["state"]
+            == basis.state.hex()
+        )
         (work / "shared").write_bytes(b"chosen Save bytes")
         (work / "private").write_bytes(b"private bytes")
         saved = sender.save_attached(SPACE, b"saved")
         intended = sender.reserve(saved.capture, b"publish", **args)
         (work / "shared").write_bytes(b"unsaved continuation")
         assert sender.reserve(saved.capture, b"publish", **args) == intended
+        reserved = cli(
+            sender_path,
+            "workflow-reserve",
+            SPACE.hex(),
+            "--key",
+            "publish",
+            "--save",
+            saved.capture.sequence,
+            "--topic",
+            intended.topic.hex(),
+            "--basis",
+            basis.record.hex(),
+            "--basis-state",
+            basis.state.hex(),
+            "--epoch",
+            epoch.hex(),
+            "--author",
+            author.public_key.hex(),
+            "--choose",
+            "shared",
+        )
+        assert bytes.fromhex(reserved["signing_bytes_hex"]) == intended.signing_bytes()
         with pytest.raises(StoreError, match="original publication key differs"):
             sender.reserve(
                 saved.capture,
@@ -163,6 +209,20 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sen
             assert signed.intent == intended
             offer = reopened.offer(signed.identity)
         assert SignedCandidate.decode(offer.candidate) == signed
+        assert (
+            cli(
+                sender_path,
+                "workflow-publish",
+                SPACE.hex(),
+                "--key",
+                "publish",
+                "--author",
+                author.public_key.hex(),
+                "--signature",
+                tmp_path / "unavailable",
+            )["record"]
+            == signed.identity.hex()
+        )
         assert all(b"private bytes" not in raw for _, raw in offer.packet.objects)
         artifact = tmp_path / "transfer"
         exported = cli(sender_path, "workflow-offer", signed.identity.hex(), artifact)
