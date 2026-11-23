@@ -306,6 +306,14 @@ def test_restore_uses_the_confirmed_successor_and_fences_the_old_plan(tmp_path):
         file = work / "file"
         file.write_bytes(b"target")
         target = save_sample(store, work, tmp_path / "target", b"target")
+        file.write_bytes(b"before prior restore")
+        save_sample(store, work, tmp_path / "prior", b"before prior restore")
+        finished = stage(store, path, work, receipt, target, b"finished")
+        finished.prepare()
+        serial = finished.apply_all()
+        finished.materialize(serial)
+        finished.commit(serial + 1)
+        finished.complete(serial + 2)
         file.write_bytes(b"current")
         source = save_sample(store, work, tmp_path / "current", b"current")
         previous = stage(store, path, work, receipt, target, b"obsolete")
@@ -319,6 +327,7 @@ def test_restore_uses_the_confirmed_successor_and_fences_the_old_plan(tmp_path):
             target.capture.sequence,
             source.capture.sequence,
             previous.staged.identity.hex(),
+            finished.staged.identity.hex(),
         ),
         capture_output=True,
         timeout=180,
@@ -328,7 +337,7 @@ def test_restore_uses_the_confirmed_successor_and_fences_the_old_plan(tmp_path):
     assert file.read_bytes() == b"target"
 
 
-def _restore_bound(path, work, target, source, previous):
+def _restore_bound(path, work, target, source, previous, finished):
     def run(*arguments, rc=0):
         result = subprocess.run(
             _rebound_command(path, *arguments),
@@ -342,6 +351,9 @@ def _restore_bound(path, work, target, source, previous):
     space = SPACE.hex()
     candidate = run("rebind-plan", space, "--key", "mount")
     run("rebind-confirm", space, "--key", "mount", "--confirm", candidate["confirm"])
+    recorded = run("restore-status", space, "--key", "finished")
+    assert recorded["status"] == "Done"
+    assert run("restore", space, "--key", "finished", "--confirm", finished) == recorded
     assert run("restore-status", space, "--key", "obsolete")["serial"] == 0
     stale = run("restore", space, "--key", "obsolete", "--confirm", previous, rc=1)
     assert stale["code"] == "Stale", stale
