@@ -83,6 +83,14 @@ def write_content(
             )
             yield feed
 
+    if expected_size is not None and expected_size <= 65536:
+        # Inline encoding ignores chunk boundaries.
+        data = bytearray()
+        for feed in checked_feeds():
+            data.extend(feed)
+        require(len(data) == expected_size, C.INVALID_CONTENT, "file size mismatch")
+        return ContentId(put(1, [1, bytes(data)]).raw)
+
     chunks = iter(chunk_bytes(checked_feeds()))
     prefix: list[bytes] = []
     prefix_size = 0
