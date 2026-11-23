@@ -292,24 +292,25 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
         """Record one complete observation or retain the prior checked capture."""
         metadata = self._metadata
         with metadata._writer(space):
-            with metadata._connection(read_only=False) as db:
-                status = _managed(metadata, db, space)
-                if status is None:
-                    raise ContentError(
-                        Code.UNAVAILABLE, "Space is not registered for managed capture"
-                    )
-                if status.paused:
-                    return status
-                expected = metadata._state(db, space)
-                current = (
-                    None
-                    if expected.cursor is None
-                    else metadata._capture(db, expected.cursor).snapshot
-                )
-                key = status.pending_key
-                pending = None if key is None else metadata._request(db, space, key)
+            status = None
             try:
-                with metadata._connection() as db:
+                with metadata._connection(read_only=False) as db:
+                    status = _managed(metadata, db, space)
+                    if status is None:
+                        raise ContentError(
+                            Code.UNAVAILABLE,
+                            "Space is not registered for managed capture",
+                        )
+                    if status.paused:
+                        return status
+                    expected = metadata._state(db, space)
+                    current = (
+                        None
+                        if expected.cursor is None
+                        else metadata._capture(db, expected.cursor).snapshot
+                    )
+                    key = status.pending_key
+                    pending = None if key is None else metadata._request(db, space, key)
                     metadata._require_unowned(db, space)
                     attachment = self._capture_attachment(db, space)
                 resumed = self._resume_managed(expected, key, pending)
@@ -331,12 +332,16 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                     space, failure=(str(error.refusal.code), error.refusal.detail)
                 )
             except OSError as error:
+                if status is None:
+                    raise
                 problem = io_error(error)
                 return self._record_observation(
                     space, failure=(problem.code, str(problem))
                 )
             except (ContentError, StoreError) as error:
-                if isinstance(error, StoreError) and error.code == "UncertainCommit":
+                if status is None or (
+                    isinstance(error, StoreError) and error.code == "UncertainCommit"
+                ):
                     raise
                 return self._record_observation(
                     space, failure=(str(error.code), str(error))
