@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
+from ed25519_fixture import external_signer
 from test_local_cli import REPO, SPACE, cmd, setup
 from yeokcham import codec
 from yeokcham.archive_coverage import (
@@ -21,6 +22,10 @@ from yeokcham.archive_crypto import (
     ArchiveEpochId,
     ArchiveScope,
     seal_archive_blob,
+)
+from yeokcham.archive_receipt import (
+    ArchiveCompletion,
+    verify_completed_history_coverage,
 )
 from yeokcham.copy_out_recovery_store import CopyOutRecoveryReader
 from yeokcham.errors import ContentError
@@ -103,6 +108,34 @@ def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path
 
     covered = check()
     assert covered.history == expected and covered.objects == len(objects)
+    signer = external_signer(tmp_path / "archive-receipt.pem")
+    completion = ArchiveCompletion(scope, 5, ack)
+    signature = signer.sign_exact(completion.signing_bytes())
+
+    def check_completion(sig=signature, blobs=encrypted):
+        return verify_completed_history_coverage(
+            expected_completion=completion,
+            trusted_receipt_key=signer.public_key,
+            signature=sig,
+            key=key,
+            expected=expected,
+            encrypted_manifest=manifest,
+            read=blobs.get,
+        )
+
+    assert check_completion() == covered
+    for wrong_receipt in (
+        replace(completion, generation=4),
+        replace(completion, manifest=_identifier(seal())),
+        replace(completion, scope=replace(scope, account=AccountId(b"b" * 32))),
+        replace(completion, scope=replace(scope, epoch=ArchiveEpochId(b"f" * 32))),
+    ):
+        with pytest.raises(ContentError, match="signature did not verify"):
+            check_completion(signer.sign_exact(wrong_receipt.signing_bytes()))
+    missing = dict(encrypted)
+    del missing[CiphertextId(metadata_ref)]
+    with pytest.raises(ContentError, match="missing exact archive ciphertext"):
+        check_completion(blobs=missing)
     with pytest.raises(ContentError, match="acknowledged identity"):
         check(seal())
     wrong_history = seal(saves=wire_rows[1:])
