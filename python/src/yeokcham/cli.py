@@ -1,0 +1,488 @@
+"""Local Yeokcham V2 command line for the qualified native store profile."""
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+from .attached_observation import observe_attached
+from .attachment_control import AttachmentToken
+from .attachment_reader import RecordedPhase
+from .attachment_writer import AttachmentReceipt
+from .copy_out_applying_store import PausedCopyOut
+from .copy_out_cleanup_store import DeferredCopyOutCleanup
+from .copy_out_completed_store import PausedCopyOutCompletion, PausedCopyOutResult
+from .copy_out_materialized_store import PausedCopyOutMaterialization
+from .copy_out_plan import CopyOutPlanId
+from .copy_out_recovery_store import (
+    CopyOutRecoveryId,
+    CopyOutRecoveryReader,
+    CopyOutRecoveryStore,
+    RecoveredCopyOut,
+)
+from .detached_store import SpaceState
+from .errors import Code, ContentError
+from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .object_files import StoreError
+from .observation import ObservationRefused
+from .private_store import CaptureResult
+from .restore_apply_control import RestoreConfirmation, decode_action
+from .restore_operation_progress import OperationPhase
+from .restore_operation_store import RestoreOperation
+from .restore_staged_plan import StagedPlanId
+
+JsonLine = dict[str, object]
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="yeokcham-v2")
+    parser.add_argument("--store", required=True, type=Path)
+    parser.add_argument("--repository", required=True, type=RepositoryId.from_hex)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init", help="initialize a fresh V2 store")
+
+    def command(
+        name: str, help_text: str, *, key: bool = False
+    ) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=help_text)
+        sub.add_argument("space", type=WorkspaceId.from_hex)
+        if key:
+            sub.add_argument("--key", required=True, type=os.fsencode)
+        return sub
+
+    attach = command(
+        "attach", "register a Space and attach a new working directory", key=True
+    )
+    attach.add_argument("--parent", required=True, type=Path)
+    attach.add_argument("--staging", required=True, type=Path)
+    attach.add_argument("--leaf", required=True, type=os.fsencode)
+    attach.add_argument("--token", required=True, type=AttachmentToken.from_hex)
+    command("save", "save the attached working directory", key=True)
+    history = command("history", "list retained Saves")
+    history.add_argument("--after", default=-1, type=int)
+    history.add_argument("--limit", default=100, type=int)
+
+    preview = command(
+        "restore-plan",
+        "retain the working State and preview an exact restore",
+        key=True,
+    )
+    preview.add_argument("--save", required=True, type=int)
+    restore = command("restore", "confirm and apply an exact restore plan", key=True)
+    restore.add_argument("--confirm", required=True, type=StagedPlanId.from_hex)
+    command("restore-status", "inspect a restore by its original key", key=True)
+
+    copy_plan = command(
+        "copy-out-plan", "plan an exact Save at an absent destination", key=True
+    )
+    copy_plan.add_argument("--save", required=True, type=int)
+    copy_plan.add_argument("--destination", required=True, type=os.fsencode)
+    command(
+        "copy-out", "confirm, publish and complete a copy-out", key=True
+    ).add_argument("--plan", required=True, type=CopyOutPlanId.from_hex)
+    command("copy-out-status", "inspect a copy-out by its original key", key=True)
+    for name, description in (
+        ("copy-out-cleanup", "verify and clean up an owned locator after Done"),
+        ("copy-out-recovery-plan", "preview Recovery from a recorded copy-out pause"),
+        ("copy-out-recover", "confirm the exact copy-out Recovery preview"),
+    ):
+        sub = command(name, description, key=True)
+        sub.add_argument("--plan", required=True, type=CopyOutPlanId.from_hex)
+        if name == "copy-out-recovery-plan":
+            sub.add_argument("--after", default=0, type=int)
+            sub.add_argument("--destination", type=os.fsencode)
+        elif name == "copy-out-recover":
+            sub.add_argument(
+                "--confirm", required=True, type=CopyOutRecoveryId.from_hex
+            )
+    return parser
+
+
+def _capture_state(reader: CopyOutRecoveryReader, target: CaptureId) -> SnapshotId:
+    records = reader.history(target.workspace, after=target.sequence - 1, limit=1)
+    if not records or records[0].identity != target:
+        raise ContentError(Code.UNAVAILABLE, "missing exact Save")
+    return records[0].snapshot
+
+
+def _saved(result: CaptureResult) -> JsonLine:
+    return {
+        "status": "Saved" if result.changed else "Unchanged",
+        "save": result.capture.sequence,
+        "state": result.snapshot.hex(),
+    }
+
+
+def _save(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+) -> JsonLine:
+    prior = reader.inspect_request(space, key)
+    expected = reader.workspace(space)
+    if prior is not None:
+        if prior.result is not None:
+            expected = SpaceState(space, prior.expected_version, prior.parent, None)
+        if prior.result is not None or prior.closure == "verified":
+            return _saved(
+                store.append_capture(
+                    space, prior.snapshot, lambda _: None, expected=expected, key=key
+                )
+            )
+
+    attachment = reader.inspect_claim(space)
+    if (
+        attachment is None
+        or attachment.phase is not RecordedPhase.ACTIVATION
+        or attachment.seal is None
+    ):
+        raise StoreError("RecoveryRequired", "Save needs an active attachment")
+    with observe_attached(
+        attachment.claim,
+        attachment.seal,
+        protected=store._metadata._protected_directories(),
+    ) as observed:
+        if isinstance(observed, ObservationRefused):
+            raise StoreError("RecoveryRequired", f"{observed.code}: {observed.detail}")
+        return _saved(
+            store.append_capture(
+                space, observed.snapshot, observed.resolve, expected=expected, key=key
+            )
+        )
+
+
+def _restore_plan(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    target: CaptureId,
+) -> JsonLine:
+    prior = reader.inspect_plan(space, key)
+    if prior is None:
+        attachment = reader.inspect_claim(space)
+        if (
+            attachment is None
+            or attachment.phase is not RecordedPhase.ACTIVATION
+            or attachment.seal is None
+        ):
+            raise StoreError("RecoveryRequired", "restore needs an active attachment")
+        store.record_plan(
+            expected=reader.workspace(space),
+            attachment=AttachmentReceipt(
+                attachment.claim.identity, attachment.seal.identity
+            ),
+            target=target,
+            target_state=_capture_state(reader, target),
+            key=key,
+        )
+    elif prior.intent.target != target:
+        raise StoreError(
+            "RequestMismatch", "original restore key targets a different Save"
+        )
+    operation = store.start_operation(space, key=key)
+    checkpoint = hashlib.sha256(b"yeokcham-v2/restore-checkpoint\0" + key).digest()
+    staged = reader.inspect_staged(space, key)
+    if staged is None:
+        store.retain_state(
+            space,
+            key=key,
+            capture_key=checkpoint,
+            expected_serial=operation.progress.serial,
+        )
+        staged = store.stage_restore(
+            space,
+            key=key,
+            capture_key=checkpoint,
+            expected_serial=operation.progress.serial,
+        )
+    return {
+        "status": "Preview",
+        "operation": operation.identity.hex(),
+        "confirm": staged.identity.hex(),
+        "target": target.sequence,
+        "actions": [
+            {
+                "path": os.fsdecode(b"/".join(action.path)),
+                "kind": action.kind.name.lower(),
+            }
+            for ordinal in range(len(staged.actions))
+            for action in (decode_action(staged, operation.identity, ordinal),)
+        ],
+    }
+
+
+def _restore_status(operation: RestoreOperation) -> JsonLine:
+    progress = operation.progress
+    label = {
+        OperationPhase.COMPLETED: "Done",
+        OperationPhase.COMMITTED: "Switched",
+    }.get(progress.phase, progress.phase.value)
+    return {
+        "status": label,
+        "operation": operation.identity.hex(),
+        "serial": progress.serial,
+        "reason": progress.reason,
+    }
+
+
+def _restore(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    confirm: StagedPlanId,
+) -> JsonLine:
+    staged = reader.inspect_staged(space, key)
+    if staged is None or staged.identity != confirm:
+        raise StoreError("RequestMismatch", "restore requires its exact staged plan")
+    prepared = store.prepare_restore(
+        space, key=key, expected_serial=staged.serial, plan=confirm
+    )
+    store.begin_applying(
+        space,
+        key=key,
+        expected_serial=prepared.operation.progress.serial,
+        confirmation=RestoreConfirmation(
+            prepared.operation.identity, confirm, staged.nonce
+        ),
+    )
+    while True:
+        operation = reader.inspect_operation(space, key)
+        if operation is None:
+            raise StoreError("InvalidStore", "restore operation disappeared")
+        progress = operation.progress
+        serial = progress.serial
+        if progress.phase is OperationPhase.APPLYING:
+            inspection = reader.inspect_application(space, key)
+            if inspection is None or inspection.operation != operation:
+                continue
+            if inspection.acknowledged < inspection.total:
+                store.apply_next(space, key=key, expected_serial=serial)
+            else:
+                store.materialize_restore(space, key=key, expected_serial=serial)
+        elif progress.phase is OperationPhase.MATERIALIZED:
+            store.commit_restore(space, key=key, expected_serial=serial)
+        elif progress.phase is OperationPhase.COMMITTED:
+            store.complete_restore(space, key=key, expected_serial=serial)
+        else:
+            return _restore_status(operation)
+
+
+def _copy_out(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    plan: CopyOutPlanId,
+) -> JsonLine:
+    if reader.inspect_copy_out_stage(space, key) is None:
+        store.stage_copy_out(space, key=key, plan=plan)
+    store.prepare_copy_out(space, key=key, plan=plan)
+    store.begin_copy_out(space, key=key, plan=plan)
+    store.publish_copy_out(space, key=key, plan=plan)
+    store.materialize_copy_out(space, key=key, plan=plan)
+    store.commit_copy_out(space, key=key, plan=plan)
+    store.complete_copy_out(space, key=key, plan=plan)
+    return _cleanup(store, reader, space, key, plan)
+
+
+def _cleanup(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    plan: CopyOutPlanId,
+) -> JsonLine:
+    cleanup = store.clean_copy_out(space, key=key, plan=plan)
+    result = cleanup.completed.result
+    recovered = reader.inspect_copy_out_recovery(space, key)
+    destination = (
+        recovered.intent.placement.destination
+        if isinstance(recovered, RecoveredCopyOut)
+        else result.destination
+    )
+    return {
+        "status": "Done",
+        "save": result.target.sequence,
+        "destination": os.fsdecode(destination),
+        "cleanup": "deferred"
+        if isinstance(cleanup, DeferredCopyOutCleanup)
+        else "complete",
+        "cleanup_reason": cleanup.reason
+        if isinstance(cleanup, DeferredCopyOutCleanup)
+        else None,
+    }
+
+
+def _copy_status(
+    reader: CopyOutRecoveryReader, space: WorkspaceId, key: bytes
+) -> JsonLine:
+    recorded = reader.inspect_copy_out_plan(space, key)
+    if recorded is None:
+        raise ContentError(Code.UNAVAILABLE, "copy-out Plan not found for original key")
+    recovery = reader.inspect_copy_out_recovery(space, key)
+    placement = (
+        recovery.intent.placement
+        if isinstance(recovery, RecoveredCopyOut)
+        else recorded.plan
+    )
+    status: JsonLine = {
+        "plan": recorded.identity.hex(),
+        "save": recorded.plan.target.sequence,
+        "destination": os.fsdecode(placement.destination),
+    }
+    for label, inspector in (
+        ("Done", reader.inspect_copy_out_completed),
+        ("Committed", reader.inspect_copy_out_result),
+        ("Materialized", reader.inspect_copy_out_materialized),
+        ("Published", reader.inspect_copy_out_publication),
+        ("Applying", reader.inspect_copy_out_applying),
+        ("Prepared", reader.inspect_copy_out_prepared),
+    ):
+        receipt = inspector(space, key)
+        if receipt is not None:
+            if isinstance(
+                receipt,
+                (
+                    PausedCopyOut,
+                    PausedCopyOutMaterialization,
+                    PausedCopyOutResult,
+                    PausedCopyOutCompletion,
+                ),
+            ):
+                status["status"] = "Paused"
+                status["phase"] = label
+            else:
+                status["status"] = label
+                if label == "Done":
+                    status["cleanup"] = (
+                        "complete"
+                        if reader.inspect_copy_out_cleanup(space, key)
+                        else "pending"
+                    )
+            return status
+    status["status"] = "Planned"
+    return status
+
+
+def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
+    space = args.space
+    if args.command == "history":
+        state = reader.workspace(space)
+        return {
+            "space": space.hex(),
+            "cursor": None if state.cursor is None else state.cursor.sequence,
+            "saves": [
+                {
+                    "save": item.identity.sequence,
+                    "parent": None if item.parent is None else item.parent.sequence,
+                    "state": item.snapshot.hex(),
+                }
+                for item in reader.history(space, after=args.after, limit=args.limit)
+            ],
+        }
+    if args.command == "restore-status":
+        operation = reader.inspect_operation(space, args.key)
+        if operation is None:
+            raise ContentError(Code.UNAVAILABLE, "missing restore operation")
+        return _restore_status(operation)
+    return _copy_status(reader, space, args.key)
+
+
+def _write(
+    store: CopyOutRecoveryStore, reader: CopyOutRecoveryReader, args: argparse.Namespace
+) -> JsonLine:
+    space, key = args.space, args.key
+    match args.command:
+        case "attach":
+            store.register_workspace(space)
+            receipt = store.attach(
+                space,
+                parent=args.parent,
+                staging=args.staging,
+                leaf=args.leaf,
+                key=key,
+                token=args.token,
+            )
+            return {
+                "status": "Attached",
+                "claim": receipt.claim.hex(),
+                "seal": receipt.seal.hex(),
+            }
+        case "save":
+            return _save(store, reader, space, key)
+        case "restore-plan":
+            return _restore_plan(store, reader, space, key, CaptureId(space, args.save))
+        case "restore":
+            return _restore(store, reader, space, key, args.confirm)
+        case "copy-out-plan":
+            target = CaptureId(space, args.save)
+            plan = store.plan_copy_out(
+                target,
+                target_state=_capture_state(reader, target),
+                destination=args.destination,
+                key=key,
+            )
+            return {
+                "status": "Planned",
+                "plan": plan.identity.hex(),
+                "destination": os.fsdecode(plan.plan.destination),
+            }
+        case "copy-out":
+            return _copy_out(store, reader, space, key, args.plan)
+        case "copy-out-cleanup":
+            return _cleanup(store, reader, space, key, args.plan)
+        case "copy-out-recovery-plan":
+            draft = store.prepare_copy_out_recovery(
+                space,
+                key=key,
+                plan=args.plan,
+                after=args.after,
+                destination=args.destination,
+            )
+            return {
+                "status": "Recovery preview",
+                "confirm": draft.identity.hex(),
+                "generation": draft.generation,
+                "phase": draft.phase,
+                "mode": draft.mode,
+                "destination": os.fsdecode(draft.placement.destination),
+            }
+        case "copy-out-recover":
+            recovered = store.recover_copy_out(
+                space, key=key, plan=args.plan, intent=args.confirm
+            )
+            return {
+                "status": "Done",
+                "save": recovered.completed.result.target.sequence,
+                "destination": os.fsdecode(recovered.intent.placement.destination),
+                "generation": recovered.intent.generation,
+            }
+        case _:
+            raise ValueError(f"unknown command {args.command}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "init":
+            with CopyOutRecoveryStore.initialize(args.store, args.repository):
+                result: JsonLine = {"status": "Initialized", "store": str(args.store)}
+        elif args.command in ("history", "restore-status", "copy-out-status"):
+            with CopyOutRecoveryReader.open(args.store, args.repository) as reader:
+                result = _read(reader, args)
+        else:
+            with (
+                CopyOutRecoveryStore.open(args.store, args.repository) as store,
+                CopyOutRecoveryReader.open(args.store, args.repository) as reader,
+            ):
+                result = _write(store, reader, args)
+    except (ContentError, StoreError, OSError, ValueError, TypeError) as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 1 if result.get("status") in ("Paused", "paused") else 0

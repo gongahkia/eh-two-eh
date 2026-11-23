@@ -6,7 +6,10 @@ build-backend = "setuptools.build_meta"
 name = "yeokcham-content"
 version = "0.1.0"
 requires-python = ">=3.13"
-description = "Experimental pure retained-content core; no repository access"
+description = "Experimental Yeokcham V2 retained content and local workflows"
+
+[project.scripts]
+yeokcham-v2 = "yeokcham.cli:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "hypothesis>=6"]
