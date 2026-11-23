@@ -120,3 +120,69 @@ The receipts and disposable probes are under `/home/gongahkia/yc35`.
 The native tests use the pinned CPython 3.14.8 and SQLite 3.54.0 binaries.
 A separate distro remains unqualified. Docker socket access was denied
 on this host.
+
+## Managed rebind, ignore rules and collaboration follow-up
+
+The fresh `managed-rebind` CLI profile supports durable enrollment and an
+explicit successor for managed observation. Use it from initialization. After
+attaching the Space while its original binding is valid, run
+`rebind-enroll SPACE`. After a mount identity change, run
+`rebind-plan SPACE --key KEY`, inspect its generation and confirm with
+`rebind-confirm SPACE --key KEY --confirm ID`. Reuse the key and confirmation
+if the reply is lost. `rebind-status SPACE` shows the recorded generation
+and current managed placement. The original seal, marker and historical
+receipts remain the source of attachment history.
+
+Both ancestry chains, the bound root, metadata directory, marker and vacant
+staging slot are verified against the enrolled Btrfs volume before activation.
+A pending restore blocks a new activation. The real mount-namespace fixture
+refused a same-byte replacement marker and killed the confirming process
+immediately before and after SQLite COMMIT. The original key replayed one
+durable generation. The service recovered from the rollback sidecar left by
+the test and captured subsequent bytes. Ordinary Save and in-place restore
+still use the original native binding. A real reboot and standalone Linux
+environment remain to be tested.
+
+Managed Saves now parse bounded root and nested `.yeokchamignore` files as byte
+patterns. Parent exclusion stops traversal, nested rules can override parent
+rules in reached directories, and malformed rules identify the source and line
+while preserving the last Save. Managed copy-out publishes the exact retained
+ignore-file bytes at an absent destination. In-place restore still refuses
+active rules before writes. Extending it requires tracking and protecting
+ignored paths through confirmation and native verification. CLI ignore
+explanation remains open.
+
+Two further ten-minute systemd runs measured **0.515%** and **0.621%** of one
+core with the same two-repository, three-Space workload. Both exceeded the
+**0.5% target**, and both advanced all checked times without extra Saves or
+requests. The second run used the consolidated managed metadata read and
+overlapped verification on the host. These samples do not establish a speed
+improvement from the further consolidation. The 100 MiB and 10,000-file
+round trip still needs a consistent larger profile for capture and restore.
+
+The local reference authority bundle verifies root-signed V2 epochs against a
+pinned root. It distinguishes historical key verification from new admission
+and refuses a missing predecessor, revoked current key or authority fork.
+The isolated public packet verifier accepts an exact authorized State and
+refuses absent, corrupt or unrelated objects. Signed record and capability
+wire formats, durable publication and native exchange and acceptance remain
+open. The Git worktree fixture repeated the exact local process-death and
+handoff scenario. The formal matched comparison still needs verified exchange,
+acceptance and a jj environment.
+
+The strict-freshness review evaluator consumes already verified review facts
+and principal membership. It requires distinct current reviewers for required
+policy, refuses incompatible concurrent reviewer decisions as approval, and
+retains blockers until exact clearance. Signed onboarding, policy admission,
+and the earlier-review opt-out remain open. The private archive reference
+authenticates each bounded blob with libsodium XChaCha20-Poly1305 under an
+explicit account, repository, epoch and purpose. A disconnected fixture
+recovered an exact historical State from encrypted index and object bytes.
+Durable archive pins, key wrapping, complete manifest receipts, real
+fresh-device recovery and reclamation remain open.
+
+Grouped and focused receipts cover all 1,327 collected Python test IDs. All
+eleven copy-out test files passed a final rerun. Ruff lint and format, strict
+mypy, documentation links and whitespace checks passed. The disposable runs
+and receipts are under `/home/gongahkia/yc36` and `/home/gongahkia/yc36b`.
+Docker socket access was denied and jj was unavailable in this environment.

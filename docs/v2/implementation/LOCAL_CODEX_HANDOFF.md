@@ -10,6 +10,20 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+The fresh managed-rebind profile records Btrfs enrollment and an explicitly
+confirmed successor for managed capture. Mount-namespace and process-death
+fixtures passed. Managed Saves recognize nested byte-wise ignore rules and
+their exact copy-out includes the retained rule bytes. In-place restore with
+active rules and ordinary Save after rebind still require further work. Two
+ten-minute idle runs remained above the 0.5% target. [Managed follow-up](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md#managed-rebind-ignore-rules-and-collaboration-follow-up)
+
+Reference checks now cover signed authority epochs, exact public object
+packets, strict-freshness review decisions and authenticated private archive
+blobs. The Git worktree handoff and disconnected encrypted historical State
+fixtures passed. Finish the public wire and durable publication before native
+exchange, acceptance and the matched agent comparison. Complete account,
+archive, review and reclamation authority before enabling those workflows.
+
 The local CLI now exposes Space discovery and status, paged diffs between exact
 Saves, local history closure verification and both explicitly confirmed
 in-place Recovery choices. A three-Space fixture killed one participant after
@@ -115,6 +129,6 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. The Linux/Btrfs local copy-out path now has Done, verified locator cleanup and explicit Recovery. The historical OCaml V1 issue is isolated from that scoped Python path and remains open for V1 parity. Keep historical profiles and stores separate. Continue M3 with durable new-Space rebind enrollment, TC07 ignore semantics and resource qualification. Continue M4 with the V2 authority and canonical record gates for the selected external signing path. M5 acceptance precedes the matched M6 comparison. See the backup and review gates for M7. M8 packaging and migration are deferred at the owner's request. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
+4. The Linux/Btrfs local copy-out path now has Done, verified locator cleanup and explicit Recovery. The historical OCaml V1 issue is isolated from that scoped Python path and remains open for V1 parity. Keep historical profiles and stores separate. Continue M3 with rebind qualification for other native commands, TC07 in-place protection and resource measurements. Continue M4 with authority admission and canonical signed records for the selected external signing path. M5 acceptance precedes the matched M6 comparison. See the backup and review gates for M7. M8 packaging and migration are deferred at the owner's request. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
