@@ -187,3 +187,72 @@ if __name__ == "__main__":
     (work / "scratch").write_bytes(b"unfinished work\n")
     print(handoff.decode("ascii"), flush=True)
     signal.pause()
+
+
+@pytest.mark.parametrize("tool", ("git", "jj"))
+def test_local_exact_selection_reaches_peer_before_explicit_acceptance(tmp_path, tool):
+    if tool == "jj" and shutil.which("jj") is None:
+        pytest.skip("Jujutsu binary unavailable")
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "--quiet", "-b", "main")
+    (seed / "base").write_bytes(b"public base")
+    _git(seed, "add", "base")
+    _git(seed, "commit", "-qm", "agreed base")
+    base = _git(seed, "rev-parse", "HEAD").decode().strip()
+    relay = tmp_path / "offline-relay"
+    _git(tmp_path, "clone", "--quiet", "--bare", str(seed), str(relay))
+    sender, recipient = tmp_path / "sender", tmp_path / "recipient"
+    for working in (sender, recipient):
+        if tool == "git":
+            _git(tmp_path, "clone", "--quiet", str(relay), str(working))
+        else:
+            _jj(tmp_path, "git", "clone", "--no-colocate", str(relay), str(working))
+    (sender / "shared").write_bytes(b"chosen Save bytes")
+    (sender / "private").write_bytes(b"private bytes")
+    if tool == "git":
+        _git(sender, "switch", "-qc", "candidate")
+        _git(sender, "add", "shared")
+        _git(sender, "commit", "-qm", "selected file")
+        exact = _git(sender, "rev-parse", "HEAD").decode().strip()
+        _git(sender, "push", "origin", "refs/heads/candidate")
+        _git(
+            recipient,
+            "fetch",
+            "origin",
+            "refs/heads/candidate:refs/remotes/origin/candidate",
+        )
+        assert _git(recipient, "rev-parse", "main").decode().strip() == base
+        assert (
+            _git(recipient, "rev-parse", "origin/candidate").decode().strip() == exact
+        )
+        assert _git(recipient, "show", f"{exact}:shared") == b"chosen Save bytes"
+        assert _git(recipient, "ls-tree", "--name-only", exact).splitlines() == [
+            b"base",
+            b"shared",
+        ]
+        assert not (recipient / "shared").exists()
+        _git(recipient, "update-ref", "refs/heads/main", exact, base)
+        assert _git(recipient, "rev-parse", "main").decode().strip() == exact
+    else:
+        _jj(recipient, "bookmark", "create", "accepted", "-r", base)
+        _jj(sender, "commit", "-m", "selected file", "shared")
+        exact = _jj_revision(sender, "@-").decode()
+        _jj(sender, "bookmark", "create", "candidate", "-r", exact)
+        _jj(sender, "git", "push", "--remote", "origin", "-b", "candidate")
+        _jj(recipient, "git", "fetch", "--remote", "origin", "-b", "candidate")
+        assert _jj_revision(recipient, "accepted").decode() == base
+        assert _jj_revision(recipient, "candidate@origin").decode() == exact
+        assert (
+            _jj(recipient, "file", "show", "-r", exact, "shared")
+            == b"chosen Save bytes"
+        )
+        assert _jj(recipient, "file", "list", "-r", exact).splitlines() == [
+            b"base",
+            b"shared",
+        ]
+        assert not (recipient / "shared").exists()
+        _jj(recipient, "bookmark", "set", "accepted", "-r", exact)
+        assert _jj_revision(recipient, "accepted").decode() == exact
+    assert (sender / "private").read_bytes() == b"private bytes"
+    assert not (recipient / "private").exists()
