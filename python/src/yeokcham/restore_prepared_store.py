@@ -56,6 +56,7 @@ from .restore_staged_plan import (
     StagedRestore,
     StageInputs,
     build_plan,
+    check_observation_budget,
     decode_plan,
     encode_actions,
 )
@@ -207,6 +208,7 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     if checkpoint.baseline not in (checkpoint.working, checkpoint.target):
         metadata._verify(checkpoint.baseline)
     paths, affected = action_paths(working, target)
+    check_observation_budget(inputs, working, target, paths)
     return _Scope(working, target, paths, affected)
 
 

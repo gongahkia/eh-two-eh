@@ -131,6 +131,57 @@ def _observation_prefix(
     ]
 
 
+def _control_items(value: codec.Value) -> int:
+    return 1 + sum(map(_control_items, value)) if isinstance(value, list) else 1
+
+
+def check_observation_budget(
+    inputs: StageInputs,
+    working: StageState,
+    target: StageState,
+    actions: tuple[ActionPath, ...],
+) -> None:
+    """Charge the frozen observation shape before staging a restore."""
+    header = _control_items(
+        [*_observation_prefix(inputs), None, None, 0, 0, _LIMITS, []]
+    )
+    # Each row's only variable item count is the number of raw path components.
+    row = _control_items(
+        [[], [inputs.binding.keys[-1].value(), 0, b""], None, None, None]
+    )
+    roots = {action.path for action in actions}
+
+    def count(state: StageState) -> tuple[int, dict[RawPath, int]]:
+        total = 0
+        covered: dict[RawPath, int] = {}
+        for path in state.entries:
+            weight = row + len(path)
+            total += weight
+            for depth in range(1, len(path) + 1):
+                ancestor = path[:depth]
+                if ancestor in roots:
+                    covered[ancestor] = covered.get(ancestor, 0) + weight
+                    break
+        return total, covered
+
+    items, before = count(working)
+    _, after = count(target)
+    items += header
+    require(
+        items <= _MAX_ITEMS,
+        Code.RESOURCE_LIMIT,
+        "restore observation exceeds control item budget",
+    )
+    for action in actions:
+        path = action.path
+        items += after.get(path, 0) - before.get(path, 0)
+        require(
+            items <= _MAX_ITEMS,
+            Code.RESOURCE_LIMIT,
+            "restore intermediate observation exceeds control item budget",
+        )
+
+
 def _timestamp(ns: int) -> int | None:
     return ns if 0 <= ns <= MAX_SERIAL else None
 

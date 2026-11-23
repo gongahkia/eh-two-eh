@@ -9,7 +9,7 @@ from contextlib import closing
 
 import pytest
 import test_restore_plan_store as plans
-from yeokcham import codec, observation
+from yeokcham import codec, observation, restore_prepared_store, restore_staged_plan
 from yeokcham.attachment_control import (
     AttachmentClaimId,
     AttachmentSealId,
@@ -96,6 +96,37 @@ def stage(store, *, serial=0, capture=CHECKPOINT):
     return store.stage_restore(
         SPACE, key=KEY, capture_key=capture, expected_serial=serial
     )
+
+
+@pytest.mark.parametrize("cut", ["initial", "intermediate"])
+def test_restore_observation_budget_refuses_before_building_stage(
+    operation, monkeypatch, cut
+):
+    store, _, work, op, _, _, _ = operation
+    with store._metadata._connection() as db:
+        _, inputs = restore_prepared_store._stage_inputs(
+            store._metadata, db, op, CHECKPOINT
+        )
+    prefix = restore_staged_plan._observation_prefix(inputs)
+    header = restore_staged_plan._control_items(
+        [*prefix, None, None, 0, 0, restore_staged_plan._LIMITS, []]
+    )
+    # The endpoints fit 92 entry items. Adding new/ before removing remove/
+    # pushes the intermediate observation above that threshold.
+    cap = 1 if cut == "initial" else header + 92
+    monkeypatch.setattr(restore_staged_plan, "_MAX_ITEMS", cap)
+
+    def no_stage(*_):
+        pytest.fail("over-budget restore entered the private stage builder")
+
+    monkeypatch.setattr(restore_prepared_store.PrivateStage, "build", no_stage)
+    qualifier = "intermediate " if cut == "intermediate" else ""
+    with pytest.raises(
+        ContentError, match=f"{qualifier}observation exceeds"
+    ) as refused:
+        stage(store)
+    assert refused.value.code is Code.RESOURCE_LIMIT
+    assert (work / "remove" / "only-copy").read_bytes() == b"precious"
 
 
 def prepare(store, staged, serial=0):
