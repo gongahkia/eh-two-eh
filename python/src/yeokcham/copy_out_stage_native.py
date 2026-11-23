@@ -128,25 +128,18 @@ class PrivateCopyOutStage:
             yield staging, parent
 
     @contextmanager
-    def _locator(
+    def _claim_at(
         self, parent: int, leaf: bytes, seal: CopyOutStageBinding
-    ) -> Iterator[tuple[int, int, int]]:
+    ) -> Iterator[tuple[int, int]]:
         with (
-            obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as root,
-            obs._fd(linux.open_at(root, native._META, linux.DIRECTORY)) as metadata,
+            obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as metadata,
             obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker,
         ):
-            private_stat(root, directory=True)
             private_stat(metadata, directory=True)
             info = os.fstat(marker)
             metadata_stamp = obs._stamp(os.fstat(metadata))
             if (
-                (
-                    self._key(root),
-                    self._key(metadata),
-                    self._key(marker),
-                )
-                != (seal.root, seal.metadata, seal.marker)
+                (self._key(metadata), self._key(marker)) != (seal.metadata, seal.marker)
                 or info.st_uid != os.geteuid()
                 or stat.S_IMODE(info.st_mode) != 0o400
                 or info.st_nlink != 1
@@ -158,27 +151,51 @@ class PrivateCopyOutStage:
                     "RecoveryRequired", "copy-out private stage or locator changed"
                 )
             obs._same(obs._stamp(os.fstat(metadata)), metadata_stamp, ())
-            yield root, metadata, marker
+            yield metadata, marker
             obs._same(obs._stamp(os.fstat(metadata)), metadata_stamp, ())
+
+    @contextmanager
+    def _locator(
+        self, parent: int, leaf: bytes, seal: CopyOutStageBinding
+    ) -> Iterator[tuple[int, int, int]]:
+        with (
+            self._owned_root(parent, leaf, seal) as root,
+            self._claim_at(root, native._META, seal) as (metadata, marker),
+        ):
+            yield root, metadata, marker
+
+    @contextmanager
+    def _owned_root(
+        self, parent: int, leaf: bytes, seal: CopyOutStageBinding
+    ) -> Iterator[int]:
+        with obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as root:
+            private_stat(root, directory=True)
+            if self._key(root) != seal.root:
+                raise StoreError("RecoveryRequired", "copy-out root changed")
+            yield root
+
+    @staticmethod
+    def _only_claim(metadata: int) -> None:
+        stamp = obs._stamp(os.fstat(metadata))
+        with os.scandir(metadata) as entries:
+            member = next(entries, None)
+            if (
+                member is None
+                or os.fsencode(member.name) != _MARKER
+                or next(entries, None)
+            ):
+                raise StoreError(
+                    "RecoveryRequired",
+                    "unexpected copy-out locator directory entry",
+                )
+        obs._same(obs._stamp(os.fstat(metadata)), stamp, ())
 
     @contextmanager
     def _image(
         self, parent: int, leaf: bytes, seal: CopyOutStageBinding
     ) -> Iterator[tuple[int, int, int]]:
         with self._locator(parent, leaf, seal) as (root, metadata, marker):
-            metadata_stamp = obs._stamp(os.fstat(metadata))
-            with os.scandir(metadata) as entries:
-                member = next(entries, None)
-                if (
-                    member is None
-                    or os.fsencode(member.name) != _MARKER
-                    or next(entries, None)
-                ):
-                    raise StoreError(
-                        "RecoveryRequired",
-                        "unexpected copy-out locator directory entry",
-                    )
-            obs._same(obs._stamp(os.fstat(metadata)), metadata_stamp, ())
+            self._only_claim(metadata)
             # Ordinary observation omits root .git. It is foreign in this private tree.
             if native._present(root, b".git"):
                 raise StoreError(
