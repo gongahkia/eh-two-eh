@@ -2,11 +2,13 @@
 
 import ctypes
 import errno
+import fcntl
 import os
 import stat
 import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -25,6 +27,8 @@ from .object_files import StoreError, private_stat
 _AT_EMPTY_PATH = 0x1000
 _STATX_INO = 0x0100
 _STATX_MNT_ID_UNIQUE = 0x4000
+_BTRFS_IOC_FS_INFO = 0x8400941F
+_BTRFS_IOC_GET_SUBVOL_INFO = 0x81F8943C
 _META = b".yeokcham-v2"
 _MARKER = b"attachment.cbor"
 
@@ -42,6 +46,14 @@ class Placement(StrEnum):
 class _Mismatch(Exception):
     def __init__(self, placement: Placement):
         self.placement = placement
+
+
+@dataclass(frozen=True)
+class StableBtrfsIdentity:
+    filesystem_uuid: bytes
+    subvolume_uuid: bytes
+    kind: Literal[0, 1, 2]
+    handle: bytes
 
 
 class _FileHandle(ctypes.Structure):
@@ -107,6 +119,31 @@ def _key(fd: int, boot: bytes, *, allow_symlink: bool = False) -> NativeKey:
         kind,
         bytes(handle.payload[:20]),
     )
+
+
+def stable_btrfs_identity(fd: int) -> StableBtrfsIdentity:
+    """Read rebind evidence from an open ordinary directory or file descriptor."""
+    if linux.filesystem(fd) != linux.BTRFS:
+        raise _Mismatch(Placement.RECOVERY_REQUIRED)
+    native = _key(fd, boot_id())
+    # linux/btrfs.h x86-64 ioctl layouts. The file handle carries the object
+    # generation, and the subvolume UUID distinguishes snapshots and clones.
+    volume = bytearray(504)
+    filesystem = bytearray(1024)
+    fcntl.ioctl(fd, _BTRFS_IOC_FS_INFO, filesystem)
+    fcntl.ioctl(fd, _BTRFS_IOC_GET_SUBVOL_INFO, volume)
+    fsid, uuid = bytes(filesystem[16:32]), bytes(volume[296:312])
+    (tree,) = struct.unpack_from("=Q", volume)
+    inode, subvolume, generation = struct.unpack("=QQI", native.handle)
+    if (
+        fsid == bytes(16)
+        or uuid == bytes(16)
+        or inode != os.fstat(fd).st_ino
+        or subvolume != tree
+        or generation == 0
+    ):
+        raise _Mismatch(Placement.RECOVERY_REQUIRED)
+    return StableBtrfsIdentity(fsid, uuid, native.kind, native.handle)
 
 
 @contextmanager
