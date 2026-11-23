@@ -423,6 +423,8 @@ class CopyOutRecoveryStore(CopyOutCleanupStore):
                         "INSERT INTO copy_out_recovery_confirmation VALUES(?,?,?)",
                         (plan.raw, current.generation, intent.raw),
                     )
+            else:
+                self._seal_replay()
 
             publication, materialized = self._resume_recovery(staged, current)
             metadata._event("copy-out-recovery-inputs-verified")

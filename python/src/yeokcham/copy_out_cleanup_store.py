@@ -134,8 +134,9 @@ class CopyOutCleanupStore(CopyOutCompletedStore):
                     raise ContentError(Code.UNAVAILABLE, "copy-out cleanup needs Done")
                 cleaned = _read_cleanup(db, done)
                 placement = self._copy_out_cleanup_plan(db, recorded)
+            # A visible receipt may have outlived a failed final directory sync.
+            self._seal_replay()
             if cleaned is not None:
-                self._seal_replay()
                 return cleaned
 
             staged = done.result.materialized.published.applying.prepared.staged

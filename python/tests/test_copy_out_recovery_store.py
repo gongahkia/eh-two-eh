@@ -1,5 +1,6 @@
 """Qualify explicitly confirmed copy-out Recovery across native and SQL boundaries."""
 
+import errno
 import signal
 import sqlite3
 import subprocess
@@ -264,3 +265,28 @@ def test_recovery_replays_after_kill_without_second_publication(
         assert prepared.identities(dest) == identities
         assert stages.inventory(dest) == stages.inventory(target)
         completion.assert_owner(path, recorded, staged, completed=True)
+
+
+def test_replayed_confirmation_is_sealed_before_publication(tmp_path, monkeypatch):
+    with paused(tmp_path, "publication") as data:
+        store, path, _, dest, _, recorded, staged, _ = data
+        plan = preview(store, recorded)
+
+        def lose_response(event):
+            if event == "copy-out-recovery-confirmation-committed":
+                raise OSError(errno.EIO, "confirmation response lost")
+
+        store._metadata.fault = lose_response
+        with pytest.raises(StoreError, match="UncertainCommit"):
+            confirm(store, recorded, plan)
+        store._metadata.fault = None
+
+        def fail_to_sync():
+            raise StoreError("UncertainCommit", "database sync failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store._metadata, "_seal_database", fail_to_sync)
+            with pytest.raises(StoreError, match="database sync failed"):
+                confirm(store, recorded, plan)
+        assert stages.path_for(path, staged.claim.token).is_dir() and not dest.exists()
+        assert confirm(store, recorded, plan).intent == plan

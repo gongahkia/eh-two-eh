@@ -18,6 +18,7 @@ from yeokcham.copy_out_cleanup_store import (
     DeferredCopyOutCleanup,
 )
 from yeokcham.errors import ContentError
+from yeokcham.object_files import StoreError
 
 REPO, SPACE, KEY = stages.REPO, stages.SPACE, stages.KEY
 
@@ -183,3 +184,20 @@ def test_cleanup_interruption_recovers_exact_owned_pair(
     assert prepared.identities(retained(path, staged)) == initial
     assert stages.inventory(dest) == before
     completion.assert_owner(path, recorded, staged, completed=True)
+
+
+def test_cleanup_requires_durable_done_before_moving_locator(source, monkeypatch):
+    store, path, _, dest, _, recorded, staged, _, _ = source
+    completion.commit(store, recorded)
+    completion.complete(store, recorded)
+
+    def fail_to_sync():
+        raise StoreError("UncertainCommit", "database sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._metadata, "_seal_database", fail_to_sync)
+        with pytest.raises(StoreError, match="UncertainCommit"):
+            clean(store, recorded)
+    assert stages.locator(dest).read_bytes() == staged.claim.encode()
+    assert not retained(path, staged).exists()
+    assert isinstance(clean(store, recorded), CleanedCopyOut)
