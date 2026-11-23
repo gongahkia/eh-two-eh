@@ -27,7 +27,13 @@ from .copy_out_recovery_store import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
-from .local_inspection import compare_saves, diff_cursor, list_spaces, space_status
+from .local_inspection import (
+    compare_saves,
+    diff_cursor,
+    list_spaces,
+    space_status,
+    verify_history,
+)
 from .managed_capture import ManagedCaptureReader, ManagedCaptureStore
 from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
@@ -72,6 +78,9 @@ def _parser() -> argparse.ArgumentParser:
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
     history.add_argument("--limit", default=100, type=int)
+    verify = command("history-verify", "verify the object closure of retained Saves")
+    verify.add_argument("--after", default=-1, type=int)
+    verify.add_argument("--limit", default=10, type=int)
 
     spaces = commands.add_parser("space-list", help="discover local Spaces")
     spaces.add_argument("--after", type=WorkspaceId.from_hex)
@@ -589,6 +598,8 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
             args.limit,
             args.after_path_hex,
         )
+    if args.command == "history-verify":
+        return verify_history(reader, space, args.after, args.limit)
     if args.command == "history":
         state = reader.workspace(space)
         return {
@@ -765,6 +776,7 @@ def main(argv: list[str] | None = None) -> int:
                     result = {"status": "Initialized", "store": str(args.store)}
             elif args.command in (
                 "history",
+                "history-verify",
                 "restore-status",
                 "copy-out-status",
                 "space-list",

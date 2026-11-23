@@ -6,10 +6,11 @@ from . import _attachment_linux as native
 from .content import Entry
 from .copy_out_recovery_store import CopyOutRecoveryReader
 from .errors import Code, ContentError
-from .identities import CaptureId, WorkspaceId
+from .identities import CaptureId, SnapshotId, WorkspaceId
 from .managed_capture import ManagedCaptureReader, _managed
 from .managed_service import status_fields
 from .object_files import StoreError
+from .private_store import MAX_SEQUENCE
 from .restore_operation_store import _lookup_operation
 
 Fields = dict[str, object]
@@ -97,6 +98,34 @@ def space_status(reader: CopyOutRecoveryReader, space: WorkspaceId) -> Fields:
             "reason": active.progress.reason,
             "target_save": active.plan.intent.target.sequence,
         },
+    }
+
+
+def verify_history(
+    reader: CopyOutRecoveryReader, space: WorkspaceId, after: int, limit: int
+) -> Fields:
+    """Verify every retained State in a bounded Save page under the publication gate."""
+    if not -1 <= after < MAX_SEQUENCE or not 1 <= limit <= 100:
+        raise ValueError("history verification page requires a limit of 1..100")
+    metadata = reader._metadata
+    with metadata._reader():
+        with metadata._connection() as db:
+            state = metadata._state(db, space)
+            rows = db.execute(
+                """SELECT seq,snapshot FROM save WHERE space=? AND seq>?
+                   ORDER BY seq LIMIT ?""",
+                (space.raw, after, limit + 1),
+            ).fetchall()
+        page = rows[:limit]
+        for raw in dict.fromkeys(raw for _, raw in page):
+            metadata._verify(SnapshotId(raw))
+    return {
+        "space": space.hex(),
+        "version": state.version,
+        "verified": [
+            {"save": sequence, "state": SnapshotId(raw).hex()} for sequence, raw in page
+        ],
+        "next_after": page[-1][0] if len(rows) > limit else None,
     }
 
 
