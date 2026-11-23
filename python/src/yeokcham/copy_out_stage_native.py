@@ -128,7 +128,7 @@ class PrivateCopyOutStage:
             yield staging, parent
 
     @contextmanager
-    def _image(
+    def _locator(
         self, parent: int, leaf: bytes, seal: CopyOutStageBinding
     ) -> Iterator[tuple[int, int, int]]:
         with (
@@ -157,6 +157,16 @@ class PrivateCopyOutStage:
                 raise StoreError(
                     "RecoveryRequired", "copy-out private stage or locator changed"
                 )
+            obs._same(obs._stamp(os.fstat(metadata)), metadata_stamp, ())
+            yield root, metadata, marker
+            obs._same(obs._stamp(os.fstat(metadata)), metadata_stamp, ())
+
+    @contextmanager
+    def _image(
+        self, parent: int, leaf: bytes, seal: CopyOutStageBinding
+    ) -> Iterator[tuple[int, int, int]]:
+        with self._locator(parent, leaf, seal) as (root, metadata, marker):
+            metadata_stamp = obs._stamp(os.fstat(metadata))
             with os.scandir(metadata) as entries:
                 member = next(entries, None)
                 if (

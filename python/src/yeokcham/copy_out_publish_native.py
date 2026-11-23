@@ -71,6 +71,21 @@ class CopyOutPublisher(PrivateCopyOutStage):
             self.files.event("copy-out-installed-verified")
             return evidence
 
+    def verify_placement(self, seal: CopyOutStageBinding) -> None:
+        """Check the pending result's namespace without observing later user contents."""
+        with _native_errors():
+            for _ in range(2):
+                with (
+                    self._staging(seal) as (_, source),
+                    self._destination(self._protected()) as destination,
+                    self._locator(destination, self.plan.leaf, seal),
+                ):
+                    if native._present(source, self.leaf):
+                        raise StoreError(
+                            "RecoveryRequired", "copy-out stage slot reappeared"
+                        )
+            self.files.event("copy-out-result-placement-verified")
+
     def publish(self, seal: CopyOutStageBinding, evidence: bytes) -> bytes:
         """Recheck the exact pre-pair or owned post-pair; never rebuild or replace."""
         protected = self._protected()
