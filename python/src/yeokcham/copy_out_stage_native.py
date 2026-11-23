@@ -169,9 +169,9 @@ class PrivateCopyOutStage:
         self, parent: int, leaf: bytes, seal: CopyOutStageBinding
     ) -> Iterator[int]:
         with obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as root:
-            private_stat(root, directory=True)
             if self._key(root) != seal.root:
                 raise StoreError("RecoveryRequired", "copy-out root changed")
+            private_stat(root, directory=True)
             yield root
 
     @staticmethod
