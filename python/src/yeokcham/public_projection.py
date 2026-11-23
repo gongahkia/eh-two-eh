@@ -32,6 +32,17 @@ def _covered(path: Path, roots: set[Path]) -> bool:
     return any(path[:size] in roots for size in range(1, len(path) + 1))
 
 
+def changed_scope(
+    baseline: dict[Path, content.Entry], result: dict[Path, content.Entry]
+) -> tuple[Path, ...]:
+    changes = {
+        path
+        for path in baseline.keys() | result.keys()
+        if baseline.get(path) != result.get(path)
+    }
+    return tuple(sorted(path for path in changes if not _covered(path[:-1], changes)))
+
+
 def _assemble(
     entries: dict[Path, content.Entry],
 ) -> tuple[SnapshotId, dict[StoredObjectId, bytes]]:
@@ -124,19 +135,8 @@ def project_public(
                 "unselected public file obstructs selected path",
             )
 
-    actual_changes = {
-        path
-        for path in baseline.keys() | next_entries.keys()
-        if baseline.get(path) != next_entries.get(path)
-    }
-    require(
-        bool(actual_changes), Code.INVALID_CONTENT, "selection has no public effect"
-    )
-    scope = tuple(
-        sorted(
-            path for path in actual_changes if not _covered(path[:-1], actual_changes)
-        )
-    )
+    scope = changed_scope(baseline, next_entries)
+    require(bool(scope), Code.INVALID_CONTENT, "selection has no public effect")
     result, trees = _assemble(next_entries)
 
     authentic: set[StoredObjectId] = set()
