@@ -198,6 +198,8 @@ def _compare(
 def _validate_target(
     tree: Tree,
     verifier: content.Verifier,
+    *,
+    copy_ignore_bytes: bool = False,
 ) -> dict[RawPath, tuple[Obstruction, ...]]:
     defects = {}
     for path, entry in tree.items():
@@ -219,7 +221,7 @@ def _validate_target(
             target = verifier.content(entry.content, max_bytes=_MAX_SYMLINK).data
             if not target or b"\0" in target:
                 blocked.append(Obstruction.UNSUPPORTED_SYMLINK)
-        if name == _IGNORE:
+        if name == _IGNORE and not copy_ignore_bytes:
             if entry.mode in (content.Mode.REGULAR, content.Mode.EXECUTABLE):
                 assert entry.content is not None
                 rules = verifier.content(entry.content, max_bytes=_MAX_IGNORE).data

@@ -1,9 +1,12 @@
 """Exercise byte-wise ignore rules through the managed Save boundary."""
 
+import json
 import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
+from test_managed_service import command
 from test_restore_executor_qualification import REPO, SPACE, attached, stage
 from yeokcham.ignore_rules import IgnoreBudget, parse_rules, winner
 from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
@@ -87,6 +90,35 @@ def test_managed_save_prunes_excluded_parents_and_keeps_old_history(tmp_path):
             )
             stage(store, path, work, attachment, target)
         assert before.read_bytes() == b"new ignored bytes"
+
+        destination = tmp_path / "exact-export"
+        args = (SPACE.hex(), "--key", "with-ignore")
+        planned = json.loads(
+            subprocess.check_output(
+                command(
+                    path,
+                    "copy-out-plan",
+                    *args,
+                    "--save",
+                    str(followup.identity.sequence),
+                    "--destination",
+                    str(destination),
+                ),
+                timeout=60,
+            )
+        )
+        copied = json.loads(
+            subprocess.check_output(
+                command(path, "copy-out", *args, "--plan", planned["plan"]),
+                timeout=60,
+            )
+        )
+        assert copied["status"] == "Done"
+        assert (destination / ".yeokchamignore").read_bytes() == rules.read_bytes()
+        assert (destination / "keep.tmp").read_bytes() == b"keep.tmp"
+        assert not (destination / "prior.tmp").exists()
+        assert not (destination / "private").exists()
+
         rules.write_bytes(b"# invalid follows\n[z-a]\n")
         blocked = store.reconcile_managed(SPACE)
         assert blocked.last_capture == followup

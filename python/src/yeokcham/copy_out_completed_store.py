@@ -30,7 +30,7 @@ from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .private_store import _key, _workspace_id
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 
 @dataclass(frozen=True)
@@ -262,7 +262,7 @@ class CopyOutCompletedStore(CopyOutMaterializedStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, recorded.plan.parent)
-                load_state(materialized.state, metadata._files.read, target=True)
+                load_copy_out_state(materialized.state, metadata._files.read)
                 staged = materialized.published.applying.prepared.staged
                 CopyOutPublisher(
                     metadata._files, recorded.plan, staged.claim
@@ -341,7 +341,7 @@ class CopyOutCompletedStore(CopyOutMaterializedStore):
                 return completed
             staged = result.materialized.published.applying.prepared.staged
             try:
-                load_state(result.materialized.state, metadata._files.read, target=True)
+                load_copy_out_state(result.materialized.state, metadata._files.read)
                 metadata._event("copy-out-completion-inputs-verified")
                 with metadata._transaction("copy-out-completed") as db:
                     if (

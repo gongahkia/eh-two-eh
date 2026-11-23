@@ -24,7 +24,7 @@ from .errors import Code, ContentError
 from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .private_store import _key, _workspace_id
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 
 @dataclass(frozen=True)
@@ -188,7 +188,7 @@ class CopyOutApplyingStore(CopyOutPreparedStore):
                 raise ContentError(Code.UNAVAILABLE, "copy-out Plan needs Prepared")
             staged = prepared.staged
             _check_destination(metadata, recorded)
-            load_state(recorded.plan.target_state, metadata._files.read, target=True)
+            load_copy_out_state(recorded.plan.target_state, metadata._files.read)
             private = PrivateCopyOutStage(metadata._files, recorded.plan, staged.claim)
             if private.verify(staged.binding, sync=True) != staged.evidence:
                 raise StoreError(
@@ -242,9 +242,7 @@ class CopyOutApplyingStore(CopyOutPreparedStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, recorded.plan.parent)
-                load_state(
-                    recorded.plan.target_state, metadata._files.read, target=True
-                )
+                load_copy_out_state(recorded.plan.target_state, metadata._files.read)
                 publisher = CopyOutPublisher(
                     metadata._files, recorded.plan, staged.claim
                 )

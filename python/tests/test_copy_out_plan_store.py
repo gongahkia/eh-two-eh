@@ -184,7 +184,7 @@ def test_preflight_rechecks_parent_and_absence_after_verifying_target(
     store, path, _, _, output, _, earlier = source
     moved = output.with_name("moved")
     dest = output / "export"
-    verify = copy_out_plan_store.load_state
+    verify = copy_out_plan_store.load_copy_out_state
 
     def change_destination(*args, **kwargs):
         result = verify(*args, **kwargs)
@@ -195,7 +195,7 @@ def test_preflight_rechecks_parent_and_absence_after_verifying_target(
             dest.mkdir()
         return result
 
-    monkeypatch.setattr(copy_out_plan_store, "load_state", change_destination)
+    monkeypatch.setattr(copy_out_plan_store, "load_copy_out_state", change_destination)
     refusal = "parent binding changed" if change == "parent" else "DestinationExists"
     with pytest.raises(StoreError, match=refusal):
         write_plan(store, earlier, dest)

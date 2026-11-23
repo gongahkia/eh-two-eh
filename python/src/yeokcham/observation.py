@@ -393,6 +393,7 @@ class _Scan:
         root_metadata: bytes | None = None,
         native_key: Callable[[int], NativeKey] | None = None,
         use_ignore_rules: bool = False,
+        copy_ignore_bytes: bool = False,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -401,6 +402,7 @@ class _Scan:
         self.root_metadata = root_metadata
         self.native_key = native_key
         self.use_ignore_rules = use_ignore_rules
+        self.copy_ignore_bytes = copy_ignore_bytes
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -559,7 +561,11 @@ class _Scan:
                 return None
             if recheck:
                 _same(start, self.evidence[path].stamp, path)
-            if name == _IGNORE and (not stat.S_ISREG(start.mode) or start.size > 65536):
+            if (
+                name == _IGNORE
+                and not self.copy_ignore_bytes
+                and (not stat.S_ISREG(start.mode) or start.size > 65536)
+            ):
                 raise _Refusal(
                     "IgnoreUnsupported", path, "expected bounded regular ignore file"
                 )
@@ -621,7 +627,7 @@ class _Scan:
                         pass
                 else:
                     stream = feeds()
-                    if name == _IGNORE:
+                    if name == _IGNORE and not self.copy_ignore_bytes:
                         rules = b"".join(stream)
                         if not self.use_ignore_rules and not _inert_ignore(rules):
                             raise _Refusal(
@@ -679,6 +685,7 @@ def _observe_bound(
     root_metadata: bytes | None = None,
     native_key: Callable[[int], NativeKey] | None = None,
     use_ignore_rules: bool = False,
+    copy_ignore_bytes: bool = False,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -697,6 +704,7 @@ def _observe_bound(
                             root_metadata,
                             native_key,
                             use_ignore_rules,
+                            copy_ignore_bytes,
                         )
                         try:
                             with _operation(()):

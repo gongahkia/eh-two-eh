@@ -26,7 +26,7 @@ from .errors import Code, ContentError
 from .identities import RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .private_store import _key, _workspace_id
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 
 @dataclass(frozen=True)
@@ -130,7 +130,7 @@ class CopyOutMaterializedReader(CopyOutApplyingReader):
                     )
             if verify and isinstance(result, MaterializedCopyOut):
                 staged = result.published.applying.prepared.staged
-                load_state(result.state, metadata._files.read, target=True)
+                load_copy_out_state(result.state, metadata._files.read)
                 CopyOutPublisher(
                     metadata._files, staged.recorded.plan, staged.claim
                 ).verify_installed(staged.binding, sync=False)
@@ -186,9 +186,7 @@ class CopyOutMaterializedStore(CopyOutApplyingStore):
             try:
                 with metadata._connection() as db:
                     _avoid_recorded_roots(db, recorded.plan.parent)
-                load_state(
-                    recorded.plan.target_state, metadata._files.read, target=True
-                )
+                load_copy_out_state(recorded.plan.target_state, metadata._files.read)
                 evidence = CopyOutPublisher(
                     metadata._files, recorded.plan, staged.claim
                 ).verify_installed(staged.binding, sync=True)

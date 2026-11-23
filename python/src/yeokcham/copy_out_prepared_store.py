@@ -23,7 +23,7 @@ from .errors import Code, ContentError
 from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .private_store import _key, _workspace_id
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 
 @dataclass(frozen=True)
@@ -132,7 +132,7 @@ class CopyOutPreparedStore(CopyOutStageStore):
                 )
 
             _check_destination(metadata, recorded)
-            load_state(recorded.plan.target_state, metadata._files.read, target=True)
+            load_copy_out_state(recorded.plan.target_state, metadata._files.read)
             private = PrivateCopyOutStage(metadata._files, recorded.plan, staged.claim)
             if private.verify(staged.binding, sync=True) != staged.evidence:
                 raise StoreError(

@@ -32,7 +32,7 @@ from .restore_partial_recovery_store import (
     _PartialRecoveryReaderMetadata,
     _PartialRecoveryWriterMetadata,
 )
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 
 @dataclass(frozen=True)
@@ -254,7 +254,7 @@ class CopyOutPlanStore(RestorePartialRecoveryStore):
             plan = CopyOutPlan(
                 metadata.repository, target, target_state, binding, leaf, root, source
             )
-            load_state(target_state, metadata._files.read, target=True)
+            load_copy_out_state(target_state, metadata._files.read)
             if _survey_destination(metadata, parent, leaf) != (binding, root):
                 raise StoreError(
                     "RecoveryRequired", "copy-out destination parent binding changed"

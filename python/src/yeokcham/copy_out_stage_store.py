@@ -32,7 +32,7 @@ from .errors import Code, ContentError
 from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .private_store import _key, _workspace_id
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 
 @dataclass(frozen=True)
@@ -184,8 +184,8 @@ class CopyOutStageStore(CopyOutPlanStore):
                 return staged
 
             _check_destination(metadata, recorded)
-            target = load_state(
-                recorded.plan.target_state, metadata._files.read, target=True
+            target = load_copy_out_state(
+                recorded.plan.target_state, metadata._files.read
             )
             _check_destination(metadata, recorded)
             with metadata._transaction("copy-out-stage-attempt") as db:

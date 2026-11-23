@@ -44,7 +44,11 @@ class StageSurvey:
 
 
 def load_state(
-    snapshot: SnapshotId, resolve: obs.Resolver, *, target: bool = False
+    snapshot: SnapshotId,
+    resolve: obs.Resolver,
+    *,
+    target: bool = False,
+    copy_ignore_bytes: bool = False,
 ) -> StageState:
     limits = obs.DEFAULT_LIMITS
     object_bytes = 0
@@ -66,7 +70,9 @@ def load_state(
         max_file_bytes=limits.source_bytes if target else 0,
         max_source_bytes=limits.source_bytes,
     )
-    if target and (defects := _validate_target(flat, verifier)):
+    if target and (
+        defects := _validate_target(flat, verifier, copy_ignore_bytes=copy_ignore_bytes)
+    ):
         path, issues = next(iter(defects.items()))
         raise ContentError(
             Code.INVALID_CONTENT, f"unsupported target at {path!r}: {issues}"
@@ -85,6 +91,10 @@ def load_state(
             assert entry.content is not None and entry.mode is not None
             entries[path] = StageEntry(entry.content, int(entry.mode), entry.data)
     return StageState(entries, children)
+
+
+def load_copy_out_state(snapshot: SnapshotId, resolve: obs.Resolver) -> StageState:
+    return load_state(snapshot, resolve, target=True, copy_ignore_bytes=True)
 
 
 @dataclass(frozen=True)

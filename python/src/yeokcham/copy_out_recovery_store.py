@@ -49,7 +49,7 @@ from .errors import Code, ContentError
 from .identities import Identity, RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .private_store import _key, _workspace_id
-from .restore_stage import load_state
+from .restore_stage import load_copy_out_state
 
 Phase = Literal["publication", "materialization", "result", "completion"]
 Mode = Literal["stage", "installed", "retention"]
@@ -282,7 +282,7 @@ class CopyOutRecoveryStore(CopyOutCleanupStore):
     def _sample(
         self, staged: StagedCopyOut, phase: Phase, placement: CopyOutPlan
     ) -> tuple[Mode, bytes | None]:
-        load_state(placement.target_state, self._metadata._files.read, target=True)
+        load_copy_out_state(placement.target_state, self._metadata._files.read)
         if phase == "completion":
             return "retention", None
         self._scope(placement)
@@ -463,7 +463,7 @@ class CopyOutRecoveryStore(CopyOutCleanupStore):
             return None, None
 
         self._scope(placement)
-        load_state(placement.target_state, self._metadata._files.read, target=True)
+        load_copy_out_state(placement.target_state, self._metadata._files.read)
         publisher = CopyOutPublisher(self._metadata._files, placement, staged.claim)
         if intent.mode == "stage":
             assert intent.evidence is not None

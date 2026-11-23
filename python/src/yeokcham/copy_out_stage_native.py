@@ -229,6 +229,7 @@ class PrivateCopyOutStage:
             frozenset(),
             root_metadata=native._META,
             native_key=self._key,
+            copy_ignore_bytes=True,
         ) as observed:
             result = surveyed(observed)
             if result.snapshot != self.plan.target_state:
