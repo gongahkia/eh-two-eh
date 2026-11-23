@@ -27,7 +27,7 @@ probe = plans.probe
 
 
 @contextmanager
-def planned(root, kind="small"):
+def planned(root, kind="small", *, store_type=CopyOutStageStore):
     path, parent, provision, output, target = (
         root / name for name in ("store", "live", "provision", "exports", "target")
     )
@@ -44,7 +44,7 @@ def planned(root, kind="small"):
         os.symlink(b"raw-\xff\n", os.fsencode(target / "link"))
         (target / "nested").mkdir()
         (target / "nested" / ".git").write_bytes(b"included nested name")
-    with CopyOutStageStore.initialize(path, REPO, timeout=5) as store:
+    with store_type.initialize(path, REPO, timeout=5) as store:
         store.register_workspace(SPACE)
         store.attach(
             SPACE,

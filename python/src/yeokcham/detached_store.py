@@ -53,6 +53,7 @@ Write = Literal[
     "copy-out-plan",
     "copy-out-stage-attempt",
     "copy-out-stage",
+    "copy-out-prepared",
     "restore-operation",
     "restore-retention",
     "restore-stage",
