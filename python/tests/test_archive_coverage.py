@@ -1,0 +1,131 @@
+"""Prove readback of the complete retained Save closure from encrypted bytes."""
+
+import hashlib
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+from test_local_cli import REPO, SPACE, cmd, setup
+from yeokcham import codec
+from yeokcham.archive_coverage import (
+    ArchivedSave,
+    ArchiveHistory,
+    CiphertextId,
+    MetadataDigest,
+    verify_history_coverage,
+)
+from yeokcham.archive_crypto import (
+    AccountId,
+    ArchiveBlobKind,
+    ArchiveEpochId,
+    ArchiveScope,
+    seal_archive_blob,
+)
+from yeokcham.copy_out_recovery_store import CopyOutRecoveryReader
+from yeokcham.errors import ContentError
+from yeokcham.identities import CaptureId, SnapshotId, WorkspaceId
+from yeokcham.snapshot_packet import freeze_snapshot
+
+
+def _identifier(data):
+    return CiphertextId(hashlib.sha256(data).digest())
+
+
+def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path):
+    store, work, _ = setup(tmp_path)
+    member = work / "private"
+    for value in (b"only in the old Save", b"newer bytes"):
+        member.write_bytes(value)
+        cmd(store, "save", SPACE.hex(), "--key", value.decode("ascii"))
+    scope = ArchiveScope(
+        AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
+    )
+    key = bytes(range(32))
+    encrypted = {}
+
+    def add(kind, data):
+        envelope = seal_archive_blob(replace(scope, kind=kind), key, data)
+        identity = _identifier(envelope)
+        encrypted[identity] = envelope
+        return identity.raw
+
+    with (
+        CopyOutRecoveryReader.open(store, REPO) as reader,
+        closing(sqlite3.connect(":memory:", autocommit=True)) as backup,
+    ):
+        metadata = reader._metadata
+        with metadata._reader():
+            with metadata._connection() as source:
+                source.backup(backup)
+            rows = backup.execute(
+                "SELECT space,seq,snapshot FROM save ORDER BY space,seq"
+            ).fetchall()
+            image = backup.serialize()
+            objects = {}
+            for _, _, raw in rows:
+                state = freeze_snapshot(SnapshotId(raw), metadata._files.read)
+                for identity, material in state.objects:
+                    if identity not in objects:
+                        objects[identity] = add(ArchiveBlobKind.OBJECT, material)
+            metadata_ref = add(ArchiveBlobKind.INDEX, image)
+    digest = MetadataDigest(hashlib.sha256(image).digest())
+    expected = ArchiveHistory(
+        digest,
+        tuple(
+            ArchivedSave(CaptureId(WorkspaceId(space), seq), SnapshotId(raw))
+            for space, seq, raw in rows
+        ),
+    )
+    wire_rows = [list(row) for row in rows]
+    inventory = [
+        [obj.raw, ref]
+        for obj, ref in sorted(objects.items(), key=lambda item: item[0].raw)
+    ]
+
+    def seal(saves=wire_rows, entries=inventory, meta=metadata_ref):
+        return seal_archive_blob(
+            scope, key, codec.encode([1, digest.raw, meta, saves, entries])
+        )
+
+    manifest = seal()
+    ack = _identifier(manifest)
+
+    def check(candidate=manifest, acknowledged=ack, blobs=encrypted):
+        return verify_history_coverage(
+            scope=scope,
+            key=key,
+            expected=expected,
+            acknowledged_manifest=acknowledged,
+            encrypted_manifest=candidate,
+            read=blobs.get,
+        )
+
+    covered = check()
+    assert covered.history == expected and covered.objects == len(objects)
+    with pytest.raises(ContentError, match="acknowledged identity"):
+        check(seal())
+    wrong_history = seal(saves=wire_rows[1:])
+    with pytest.raises(ContentError, match="history differs"):
+        check(wrong_history, _identifier(wrong_history))
+    old_only = CiphertextId(
+        objects[next(obj for obj in objects if obj.raw == rows[0][2])]
+    )
+    for removed in (old_only, CiphertextId(metadata_ref)):
+        with pytest.raises(ContentError, match="missing exact archive ciphertext"):
+            check(
+                blobs={
+                    identity: raw
+                    for identity, raw in encrypted.items()
+                    if identity != removed
+                }
+            )
+    with pytest.raises(ContentError, match="ciphertext identity differs"):
+        check(blobs=encrypted | {old_only: encrypted[old_only][:-1]})
+    wrong_metadata = seal(meta=add(ArchiveBlobKind.INDEX, b"other metadata image"))
+    with pytest.raises(ContentError, match="metadata differs"):
+        check(wrong_metadata, _identifier(wrong_metadata))
+    extra = [bytes(32), add(ArchiveBlobKind.OBJECT, b"unrelated")]
+    too_many = seal(entries=[extra, *inventory])
+    with pytest.raises(ContentError, match="unrelated"):
+        check(too_many, _identifier(too_many))
