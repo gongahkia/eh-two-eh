@@ -27,14 +27,16 @@ from .copy_out_recovery_store import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .local_inspection import compare_saves, diff_cursor, list_spaces, space_status
 from .managed_capture import ManagedCaptureReader, ManagedCaptureStore
 from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
 from .observation import ObservationRefused
 from .private_store import CaptureResult
 from .restore_apply_control import RestoreConfirmation, decode_action
-from .restore_operation_progress import OperationPhase
-from .restore_operation_store import RestoreOperation
+from .restore_operation_progress import OperationAction, OperationPhase
+from .restore_operation_store import RestoreOperation, _at_serial, _lookup_operation
+from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
 
 JsonLine = dict[str, object]
@@ -54,7 +56,9 @@ def _parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=help_text)
         sub.add_argument("space", type=WorkspaceId.from_hex)
         if key:
-            sub.add_argument("--key", required=True, type=os.fsencode)
+            options = sub.add_mutually_exclusive_group(required=True)
+            options.add_argument("--key", type=os.fsencode)
+            options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
         return sub
 
     attach = command(
@@ -69,6 +73,17 @@ def _parser() -> argparse.ArgumentParser:
     history.add_argument("--after", default=-1, type=int)
     history.add_argument("--limit", default=100, type=int)
 
+    spaces = commands.add_parser("space-list", help="discover local Spaces")
+    spaces.add_argument("--after", type=WorkspaceId.from_hex)
+    spaces.add_argument("--limit", default=100, type=int)
+    command("status", "inspect a Space and its active restore")
+    diff = command("diff", "compare two exact retained Saves")
+    diff.add_argument("--from-save", required=True, type=int)
+    diff.add_argument("--to-save", required=True, type=int)
+    diff.add_argument("--to-space", type=WorkspaceId.from_hex)
+    diff.add_argument("--limit", default=1000, type=int)
+    diff.add_argument("--after-path-hex", default=(), type=diff_cursor)
+
     preview = command(
         "restore-plan",
         "retain the working State and preview an exact restore",
@@ -78,6 +93,29 @@ def _parser() -> argparse.ArgumentParser:
     restore = command("restore", "confirm and apply an exact restore plan", key=True)
     restore.add_argument("--confirm", required=True, type=StagedPlanId.from_hex)
     command("restore-status", "inspect a restore by its original key", key=True)
+
+    draft = command(
+        "restore-recovery-plan",
+        "preview Recovery from a recorded restore pause",
+        key=True,
+    )
+    draft.add_argument("--serial", required=True, type=int)
+    draft.add_argument(
+        "--mode", choices=("keep-current", "restore-safety"), required=True
+    )
+    recover = command(
+        "restore-recover",
+        "confirm and finish an exact restore Recovery draft",
+        key=True,
+    )
+    recover.add_argument("--serial", required=True, type=int)
+    recover.add_argument("--confirm", required=True, type=RecoveryIntentId.from_hex)
+    resume = command(
+        "restore-resume",
+        "recheck a paused restore and continue the same intent",
+        key=True,
+    )
+    resume.add_argument("--serial", required=True, type=int)
 
     copy_plan = command(
         "copy-out-plan", "plan an exact Save at an absent destination", key=True
@@ -250,6 +288,8 @@ def _restore_status(operation: RestoreOperation) -> JsonLine:
         "operation": operation.identity.hex(),
         "serial": progress.serial,
         "reason": progress.reason,
+        "action": progress.action,
+        "key_hex": operation.plan.key.hex(),
     }
 
 
@@ -274,10 +314,46 @@ def _restore(
             prepared.operation.identity, confirm, staged.nonce
         ),
     )
-    while True:
-        operation = reader.inspect_operation(space, key)
+    return _drive_restore(store, reader, space, key, generation=0)
+
+
+def _operation_generation(
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    serial: int | None = None,
+) -> tuple[RestoreOperation, int]:
+    metadata = reader._metadata
+    with metadata._reader(), metadata._connection() as db:
+        operation = _lookup_operation(metadata, db, space, key)
         if operation is None:
-            raise StoreError("InvalidStore", "restore operation disappeared")
+            raise ContentError(Code.UNAVAILABLE, "missing restore operation")
+        if serial is not None:
+            if not 0 <= serial <= operation.progress.serial:
+                raise StoreError("Stale", "requested restore serial does not exist")
+            operation = _at_serial(db, operation, serial)
+        generation = db.execute(
+            """SELECT coalesce(max(generation),0) FROM restore_recovery_generation
+               WHERE operation=? AND serial<=?""",
+            (operation.identity.raw, operation.progress.serial),
+        ).fetchone()[0]
+    return operation, int(generation)
+
+
+def _drive_restore(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    *,
+    generation: int,
+) -> JsonLine:
+    while True:
+        operation, current_generation = _operation_generation(reader, space, key)
+        if current_generation != generation:
+            raise StoreError(
+                "Stale", "restore is owned by a different Recovery generation"
+            )
         progress = operation.progress
         serial = progress.serial
         if progress.phase is OperationPhase.APPLYING:
@@ -288,12 +364,118 @@ def _restore(
                 store.apply_next(space, key=key, expected_serial=serial)
             else:
                 store.materialize_restore(space, key=key, expected_serial=serial)
+        elif progress.phase is OperationPhase.RECOVERY:
+            if progress.action is OperationAction.RECOVER_SAFETY:
+                store.publish_safety_stage(space, key=key, expected_serial=serial)
+            elif progress.action in (
+                OperationAction.RECOVERY_SAFETY_READY,
+                OperationAction.RECOVERY_SAFETY_ACK,
+                OperationAction.RECOVERY_SAFETY_RESUME,
+            ):
+                applied = store.apply_next(space, key=key, expected_serial=serial)
+                if applied.pair is None and applied.operation == operation:
+                    store.materialize_restore(space, key=key, expected_serial=serial)
+            else:
+                store.materialize_restore(space, key=key, expected_serial=serial)
         elif progress.phase is OperationPhase.MATERIALIZED:
             store.commit_restore(space, key=key, expected_serial=serial)
         elif progress.phase is OperationPhase.COMMITTED:
             store.complete_restore(space, key=key, expected_serial=serial)
         else:
             return _restore_status(operation)
+
+
+def _prepare_restore_recovery(
+    store: CopyOutRecoveryStore,
+    space: WorkspaceId,
+    key: bytes,
+    serial: int,
+    mode: str,
+) -> JsonLine:
+    draft = (
+        store.prepare_recovery(space, key=key, expected_serial=serial)
+        if mode == "keep-current"
+        else store.prepare_restore_safety(space, key=key, expected_serial=serial).draft
+    )
+    intent = draft.intent
+    return {
+        "status": "Recovery preview",
+        "mode": mode,
+        "operation": intent.operation.hex(),
+        "key_hex": key.hex(),
+        "serial": intent.paused_serial,
+        "generation": intent.generation,
+        "confirm": intent.identity.hex(),
+        "observed_state": draft.observed_state.hex(),
+        "result_state": intent.result.hex(),
+        "safety_state": intent.safety.hex(),
+        "affected": [os.fsdecode(b"/".join(path)) for path in intent.affected],
+    }
+
+
+def _recover_restore(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    serial: int,
+    identity: RecoveryIntentId,
+) -> JsonLine:
+    draft = reader.inspect_recovery_intent(space, key, serial)
+    if draft is None or draft.intent.identity != identity:
+        raise StoreError(
+            "RequestMismatch", "restore requires its exact Recovery preview"
+        )
+    intent = draft.intent
+    store.begin_recovery(
+        space,
+        key=key,
+        expected_serial=serial,
+        confirmation=RecoveryConfirmation(
+            intent.operation, intent.generation, identity, intent.nonce
+        ),
+    )
+    return _drive_restore(store, reader, space, key, generation=intent.generation)
+
+
+def _resume_restore(
+    store: CopyOutRecoveryStore,
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    key: bytes,
+    serial: int,
+) -> JsonLine:
+    pause, generation = _operation_generation(reader, space, key, serial)
+    action = pause.progress.action
+    if action is OperationAction.APPLY_PAUSE:
+        resume = store.resume_applying
+    elif action is OperationAction.RECOVERY_SAFETY_PAUSE:
+        resume = store.resume_safety_action
+    elif action is OperationAction.RECOVERY_MATERIALIZE_PAUSE:
+        resume = store.resume_keep_current
+    elif action in (
+        OperationAction.MATERIALIZE_PAUSE,
+        OperationAction.RECOVERY_SAFETY_MATERIALIZE_PAUSE,
+    ):
+        resume = store.resume_materialization
+    elif action in (
+        OperationAction.COMMIT_PAUSE,
+        OperationAction.RECOVERY_COMMIT_PAUSE,
+        OperationAction.RECOVERY_SAFETY_COMMIT_PAUSE,
+    ):
+        resume = store.resume_commit
+    elif action in (
+        OperationAction.COMPLETE_PAUSE,
+        OperationAction.RECOVERY_COMPLETE_PAUSE,
+        OperationAction.RECOVERY_SAFETY_COMPLETE_PAUSE,
+    ):
+        resume = store.resume_completion
+    else:
+        raise StoreError(
+            "RecoveryRequired", "this pause needs an explicit restore Recovery plan"
+        )
+    resume(space, key=key, expected_serial=serial)
+    return _drive_restore(store, reader, space, key, generation=generation)
 
 
 def _copy_out(
@@ -394,7 +576,19 @@ def _copy_status(
 
 
 def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
+    if args.command == "space-list":
+        return list_spaces(reader, args.after, args.limit)
     space = args.space
+    if args.command == "status":
+        return space_status(reader, space)
+    if args.command == "diff":
+        return compare_saves(
+            reader,
+            CaptureId(space, args.from_save),
+            CaptureId(args.to_space or space, args.to_save),
+            args.limit,
+            args.after_path_hex,
+        )
     if args.command == "history":
         state = reader.workspace(space)
         return {
@@ -443,6 +637,14 @@ def _write(
             return _restore_plan(store, reader, space, key, CaptureId(space, args.save))
         case "restore":
             return _restore(store, reader, space, key, args.confirm)
+        case "restore-recovery-plan":
+            return _prepare_restore_recovery(store, space, key, args.serial, args.mode)
+        case "restore-recover":
+            return _recover_restore(
+                store, reader, space, key, args.serial, args.confirm
+            )
+        case "restore-resume":
+            return _resume_restore(store, reader, space, key, args.serial)
         case "copy-out-plan":
             target = CaptureId(space, args.save)
             plan = store.plan_copy_out(
@@ -561,7 +763,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "init":
                 with writer_type.initialize(args.store, args.repository):
                     result = {"status": "Initialized", "store": str(args.store)}
-            elif args.command in ("history", "restore-status", "copy-out-status"):
+            elif args.command in (
+                "history",
+                "restore-status",
+                "copy-out-status",
+                "space-list",
+                "status",
+                "diff",
+            ):
                 with reader_type.open(args.store, args.repository) as reader:
                     result = _read(reader, args)
             else:
@@ -571,7 +780,12 @@ def main(argv: list[str] | None = None) -> int:
                 ):
                     result = _write(store, reader, args)
     except (ContentError, StoreError, OSError, ValueError, TypeError) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        code = (
+            error.code
+            if isinstance(error, (StoreError, ContentError))
+            else type(error).__name__
+        )
+        print(json.dumps({"error": str(error), "code": code}), file=sys.stderr)
         return 1
     print(json.dumps(result))
     return (

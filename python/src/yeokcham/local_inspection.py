@@ -1,0 +1,181 @@
+"""Read immutable local facts for the command line."""
+
+import os
+
+from . import _attachment_linux as native
+from .content import Entry
+from .copy_out_recovery_store import CopyOutRecoveryReader
+from .errors import Code, ContentError
+from .identities import CaptureId, WorkspaceId
+from .managed_capture import ManagedCaptureReader, _managed
+from .managed_service import status_fields
+from .object_files import StoreError
+from .restore_operation_store import _lookup_operation
+
+Fields = dict[str, object]
+
+
+def list_spaces(
+    reader: CopyOutRecoveryReader, after: WorkspaceId | None, limit: int
+) -> Fields:
+    if not 1 <= limit <= 1000:
+        raise ValueError("Space page requires a limit of 1..1000")
+    metadata = reader._metadata
+    with metadata._reader(), metadata._connection() as db:
+        rows = db.execute(
+            "SELECT id,cursor FROM space WHERE id>? ORDER BY id LIMIT ?",
+            (b"" if after is None else after.raw, limit + 1),
+        ).fetchall()
+    page = rows[:limit]
+    return {
+        "spaces": [
+            {"space": WorkspaceId(raw).hex(), "cursor": cursor} for raw, cursor in page
+        ],
+        "next_after": WorkspaceId(page[-1][0]).hex() if len(rows) > limit else None,
+    }
+
+
+def space_status(reader: CopyOutRecoveryReader, space: WorkspaceId) -> Fields:
+    metadata = reader._metadata
+    with metadata._reader(), metadata._connection() as db:
+        state = metadata._state(db, space)
+        cursor = None if state.cursor is None else metadata._capture(db, state.cursor)
+        attachment = metadata._claim_evidence(db, space)
+        owner = db.execute(
+            """SELECT a.operation,p.key FROM restore_active_owner a
+               JOIN restore_operation o ON o.id=a.operation
+               JOIN restore_plan_intent p ON p.id=o.intent WHERE a.space=?""",
+            (space.raw,),
+        ).fetchone()
+        active = (
+            None if owner is None else _lookup_operation(metadata, db, space, owner[1])
+        )
+        if owner is not None and (active is None or active.identity.raw != owner[0]):
+            raise StoreError(
+                "InvalidStore", "active restore identity differs from its intent"
+            )
+        managed = (
+            _managed(metadata, db, space)
+            if isinstance(reader, ManagedCaptureReader)
+            else None
+        )
+    placement = native.Placement.NO_CLAIM
+    path = None
+    if attachment is not None:
+        claim = attachment.claim
+        path = os.fsdecode(
+            b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+        )
+        placement = (
+            native.Placement.NO_SEAL
+            if attachment.seal is None
+            else native.inspect(
+                claim, attachment.seal, metadata._protected_directories()
+            )
+        )
+    return {
+        "space": space.hex(),
+        "cursor": None
+        if cursor is None
+        else {"save": cursor.identity.sequence, "state": cursor.snapshot.hex()},
+        "version": state.version,
+        "attachment": {
+            "path": path,
+            "phase": None if attachment is None else attachment.phase,
+            "placement": placement,
+        },
+        "working_state": "unknown",
+        "managed": None if managed is None else status_fields(managed),
+        "restore": None
+        if active is None
+        else {
+            "operation": active.identity.hex(),
+            "key_hex": active.plan.key.hex(),
+            "phase": active.progress.phase,
+            "serial": active.progress.serial,
+            "action": active.progress.action,
+            "reason": active.progress.reason,
+            "target_save": active.plan.intent.target.sequence,
+        },
+    }
+
+
+def _entry(entry: Entry | None) -> Fields | None:
+    if entry is None:
+        return None
+    return {
+        "kind": entry.kind,
+        "mode": None if entry.mode is None else entry.mode.name.lower(),
+        "content": None if entry.content is None else entry.content.hex(),
+    }
+
+
+def compare_saves(
+    reader: CopyOutRecoveryReader,
+    before: CaptureId,
+    after: CaptureId,
+    limit: int,
+    after_path: tuple[bytes, ...],
+) -> Fields:
+    if not 1 <= limit <= 1000:
+        raise ValueError("diff page requires a limit of 1..1000")
+    metadata = reader._metadata
+    with metadata._reader():
+        with metadata._connection() as db:
+            left = metadata._capture(db, before)
+            right = metadata._capture(db, after)
+        old = metadata._tree(left.snapshot, max_file_bytes=0)
+        new = (
+            old
+            if left.snapshot == right.snapshot
+            else metadata._tree(right.snapshot, max_file_bytes=0)
+        )
+
+    changes: list[Fields] = []
+    more = False
+    for path in sorted(old.keys() | new.keys()):
+        if path <= after_path:
+            continue
+        previous, current = _entry(old.get(path)), _entry(new.get(path))
+        if previous == current:
+            continue
+        if len(changes) == limit:
+            more = True
+            break
+        changes.append(
+            {
+                "path": os.fsdecode(b"/".join(path)),
+                "path_hex": b"/".join(path).hex(),
+                "change": "added"
+                if previous is None
+                else "removed"
+                if current is None
+                else "modified",
+                "before": previous,
+                "after": current,
+            }
+        )
+    return {
+        "from": {
+            "space": before.workspace.hex(),
+            "save": before.sequence,
+            "state": left.snapshot.hex(),
+        },
+        "to": {
+            "space": after.workspace.hex(),
+            "save": after.sequence,
+            "state": right.snapshot.hex(),
+        },
+        "changes": changes,
+        "next_after_path_hex": changes[-1]["path_hex"] if more else None,
+    }
+
+
+def diff_cursor(raw: str) -> tuple[bytes, ...]:
+    try:
+        path = tuple(bytes.fromhex(raw).split(b"/"))
+    except ValueError as error:
+        raise ContentError(Code.INVALID_CONTENT, "invalid diff cursor hex") from error
+    if any(part in (b"", b".", b"..") or b"\0" in part for part in path):
+        raise ContentError(Code.INVALID_CONTENT, "invalid diff cursor path")
+    return path
