@@ -181,3 +181,39 @@ def test_one_blocked_space_does_not_starve_two_independent_spaces(registered):
             assert reader.read_snapshot(saved.identity, max_file_bytes=1)[
                 (b"independent",)
             ].data == bytes([number])
+
+
+def test_periodic_full_scan_recovers_changes_when_native_hints_are_unavailable(
+    registered,
+):
+    path, work, runtime = registered
+    nested = work / "nested"
+    nested.mkdir()
+    member = nested / "file"
+    member.write_bytes(b"startup")
+    wrapper = """
+import errno
+import sys
+from yeokcham import managed_service
+from yeokcham.cli import main
+def unavailable():
+    raise OSError(errno.ENOSPC, "fixture watch capacity")
+managed_service.DirectoryHints = unavailable
+raise SystemExit(main(sys.argv[1:]))
+"""
+    args = command(
+        path, "service-run", "--runtime-dir", str(runtime), "--interval", "1"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", wrapper, *args[4:]],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as service:
+        try:
+            wait_for(lambda: contents(path) == b"startup")
+            member.write_bytes(b"periodic edit without hints")
+            wait_for(lambda: contents(path) == b"periodic edit without hints")
+        finally:
+            service.terminate()
+            out, error = service.communicate(timeout=15)
+        assert service.returncode == 0, (out, error)
