@@ -653,6 +653,8 @@ def _write(
                 "seal": receipt.seal.hex(),
             }
         case "save":
+            if isinstance(store, ManagedCaptureStore):
+                return _saved(store.save_attached(space, key))
             return _save(store, reader, space, key)
         case "restore-plan":
             return _restore_plan(store, reader, space, key, CaptureId(space, args.save))

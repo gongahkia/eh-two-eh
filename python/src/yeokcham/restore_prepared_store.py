@@ -504,6 +504,7 @@ class RestorePreparedStore(RestoreRetentionStore):
                     )
                 found = _lookup_stage(metadata, db, op)
                 if found is None:
+                    metadata._require_in_place_binding(db, space)
                     metadata._require_unowned(db, space)
                     state, inputs = _stage_inputs(metadata, db, op, capture_key)
                     _require_pending(op, state, expected_serial)
@@ -595,6 +596,7 @@ class RestorePreparedStore(RestoreRetentionStore):
                     )
                 prepared = _lookup_prepared(db, op, staged)
                 if prepared is None:
+                    metadata._require_in_place_binding(db, space)
                     metadata._require_unowned(db, space)
                     _require_pending(op, state, expected_serial)
             if prepared is not None:

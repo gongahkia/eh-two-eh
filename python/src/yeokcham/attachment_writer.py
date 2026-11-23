@@ -53,6 +53,11 @@ class _WritableMetadata(_AttachmentMetadata):
     _allow_initialize = True
     _install_schema = staticmethod(attachment_schema.install)
 
+    def _require_in_place_binding(
+        self, db: sqlite3.Connection, space: WorkspaceId
+    ) -> None:
+        """Check profile-specific change of the live attachment authority."""
+
     def __init__(
         self, path: Path, repository: RepositoryId, timeout: float, read_only: bool
     ) -> None:

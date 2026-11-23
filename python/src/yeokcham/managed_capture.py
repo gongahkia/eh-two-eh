@@ -3,7 +3,8 @@
 import os
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -21,8 +22,8 @@ from .detached_store import SaveRequest, SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError, io_error
-from .observation import ObservationEvidence, ObservationRefused
-from .private_store import Capture, _workspace_id
+from .observation import ObservationEvidence, ObservationRefused, ObservedDirectory
+from .private_store import Capture, CaptureResult, _key, _workspace_id
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,67 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
         self, db: sqlite3.Connection, space: WorkspaceId
     ) -> AttachmentEvidence | None:
         return self._metadata._claim_evidence(db, space)
+
+    @contextmanager
+    def _observe_capture(
+        self, attachment: AttachmentEvidence | None
+    ) -> Iterator[ObservedDirectory]:
+        if (
+            attachment is None
+            or attachment.phase is not RecordedPhase.ACTIVATION
+            or attachment.seal is None
+        ):
+            raise StoreError("RecoveryRequired", "Save needs an active attachment")
+        with observe_attached(
+            attachment.claim,
+            attachment.seal,
+            protected=self._metadata._protected_directories(),
+            use_ignore_rules=True,
+        ) as observed:
+            if isinstance(observed, ObservationRefused):
+                raise ObservationBlocked(observed)
+            yield observed
+
+    def save_attached(self, space: WorkspaceId, key: bytes) -> CaptureResult:
+        """Observe and commit an explicit Save under the current capture binding."""
+        _key(key)
+        metadata = self._metadata
+        with metadata._writer(space):
+            with metadata._connection(read_only=False) as db:
+                expected = metadata._state(db, space)
+                prior = metadata._request(db, space, key)
+                if prior is not None and prior.result is not None:
+                    expected = SpaceState(
+                        space, prior.expected_version, prior.parent, None
+                    )
+                    attachment = None
+                else:
+                    metadata._require_unowned(db, space)
+                    if prior is not None and not prior.eligible:
+                        raise StoreError("Stale", "original Save preimage changed")
+                    attachment = self._capture_attachment(db, space)
+            if prior is not None and (
+                prior.result is not None
+                or metadata._availability(prior).closure == "verified"
+            ):
+                return metadata._append_capture_locked(
+                    space, prior.snapshot, lambda _: None, expected=expected, key=key
+                )
+            try:
+                with self._observe_capture(attachment) as observed:
+                    return metadata._append_capture_locked(
+                        space,
+                        observed.snapshot,
+                        observed.resolve,
+                        expected=expected,
+                        key=key,
+                        reuse_existing=True,
+                    )
+            except ObservationBlocked as error:
+                refusal = error.refusal
+                raise StoreError(
+                    "RecoveryRequired", f"{refusal.code}: {refusal.detail}"
+                ) from error
 
     def register_managed(self, space: WorkspaceId) -> ManagedStatus:
         metadata = self._metadata
@@ -236,22 +298,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
     ) -> CaptureId:
         metadata = self._metadata
         space = expected.workspace
-        if (
-            attachment is None
-            or attachment.phase is not RecordedPhase.ACTIVATION
-            or attachment.seal is None
-        ):
-            raise StoreError(
-                "RecoveryRequired", "managed capture needs an active attachment"
-            )
-        with observe_attached(
-            attachment.claim,
-            attachment.seal,
-            protected=metadata._protected_directories(),
-            use_ignore_rules=True,
-        ) as observed:
-            if isinstance(observed, ObservationRefused):
-                raise ObservationBlocked(observed)
+        with self._observe_capture(attachment) as observed:
             if on_observed is not None:
                 on_observed(observed.evidence)
             if pending is not None and (pending.expected_version, pending.parent) == (

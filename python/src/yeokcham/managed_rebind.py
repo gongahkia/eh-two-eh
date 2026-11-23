@@ -59,6 +59,20 @@ class _WriterMetadata(_ManagedWriterMetadata):
     _expected_schema = staticmethod(schema.expected_schema)
     _install_schema = staticmethod(schema.install)
 
+    def _require_in_place_binding(
+        self, db: sqlite3.Connection, space: WorkspaceId
+    ) -> None:
+        if (
+            db.execute(
+                "SELECT 1 FROM rebind_activation WHERE space=? LIMIT 1", (space.raw,)
+            ).fetchone()
+            is not None
+        ):
+            raise StoreError(
+                "RecoveryRequired",
+                "confirmed rebind restricts restore to copy-out",
+            )
+
 
 def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
     # Use a derived native view only for observation. The original controls
@@ -275,7 +289,7 @@ class ManagedRebindStore(ManagedCaptureStore):
                     metadata._require_unowned(db, space)
             assert evidence.seal is not None
             if existing is not None:
-                metadata._seal_database()
+                self._seal_replay()
                 return evidence.seal.identity
             scope, volume = self._placement(evidence)
             if scope != evidence.seal.root.scope:
@@ -321,7 +335,7 @@ class ManagedRebindStore(ManagedCaptureStore):
                 if prior is None:
                     metadata._require_unowned(db, space)
             if prior is not None:
-                metadata._seal_database()
+                self._seal_replay()
                 return prior
             scope, actual = self._placement(evidence)
             assert evidence.seal is not None
@@ -370,7 +384,7 @@ class ManagedRebindStore(ManagedCaptureStore):
                 if not replay:
                     metadata._require_unowned(db, space)
             if replay:
-                metadata._seal_database()
+                self._seal_replay()
                 return plan
             if plan.generation != (
                 1 if current is None else current.generation + 1

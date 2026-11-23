@@ -2,14 +2,17 @@
 
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from test_restore_executor_qualification import REPO, SPACE, attached, stage
 from test_restore_symlink_qualification import save_sample
+from yeokcham import _attachment_linux as native
 from yeokcham.managed_rebind import (
     ManagedRebindReader,
     ManagedRebindStore,
@@ -33,6 +36,27 @@ def _command(path, *args):
     ]
 
 
+def _namespace(bwrap, phase, *arguments):
+    return [
+        bwrap,
+        "--dev-bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/run",
+        "--new-session",
+        "--",
+        sys.executable,
+        __file__,
+        phase,
+        *(str(value) for value in arguments),
+    ]
+
+
 def _remounted(path, work, runtime):
     def run(*args, rc=0):
         result = subprocess.run(
@@ -47,6 +71,9 @@ def _remounted(path, work, runtime):
     assert once(1)["status"] == "Blocked"
     assert run("rebind-status", SPACE.hex())["placement"] == "RecoveryRequired"
     (work / "tracked").write_bytes(b"later")
+    assert (
+        run("save", SPACE.hex(), "--key", "manual", rc=1)["code"] == "RecoveryRequired"
+    )
     key_args = (SPACE.hex(), "--key", "mounted")
     plan = run("rebind-plan", *key_args)
     assert plan["generation"] == 1
@@ -94,8 +121,20 @@ def _remounted(path, work, runtime):
         "placement": "MatchingDestination",
     }
     assert run("rebind-confirm", *confirm) == done
+    (work / "tracked").write_bytes(b"explicit Save")
+    (work / ".yeokchamignore").write_bytes(b"*.tmp\n")
+    (work / "scratch.tmp").write_bytes(b"private scratch")
+    saved = run("save", SPACE.hex(), "--key", "manual")
+    assert saved["status"] == "Saved"
+    (work / "tracked").write_bytes(b"uncommitted")
+    assert run("save", SPACE.hex(), "--key", "manual") == saved
+    assert (work / "tracked").read_bytes() == b"uncommitted"
     with ManagedRebindReader.open(path, REPO) as reader:
-        old, new = reader.history(SPACE)
+        old, new, explicit = reader.history(SPACE)
+        assert explicit.identity.sequence == saved["save"]
+        latest = reader.read_snapshot(explicit.identity, max_file_bytes=100)
+        assert latest[(b"tracked",)].data == b"explicit Save"
+        assert (b"scratch.tmp",) not in latest
         for saved, expected in ((old, b"first"), (new, b"later")):
             tree = reader.read_snapshot(saved.identity, max_file_bytes=100)
             assert tree[(b"tracked",)].data == expected
@@ -119,26 +158,7 @@ def test_rebind_across_mount_namespace(tmp_path):
         store.register_managed(SPACE)
         assert store.reconcile_managed(SPACE).last_capture.identity.sequence == 0
     result = subprocess.run(
-        [
-            bwrap,
-            "--dev-bind",
-            "/",
-            "/",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--tmpfs",
-            "/run",
-            "--new-session",
-            "--",
-            sys.executable,
-            __file__,
-            "remounted",
-            str(path),
-            str(work),
-            str(runtime),
-        ],
+        _namespace(bwrap, "remounted", path, work, runtime),
         capture_output=True,
         timeout=160,
         check=False,
@@ -165,9 +185,140 @@ def test_pending_restore_blocks_a_rebind_plan(tmp_path):
         assert (work / "file").read_bytes() == b"current"
 
 
+def test_changed_boot_identity_requires_new_confirmation_for_explicit_save(
+    tmp_path, monkeypatch
+):
+    with attached(tmp_path, store_type=ManagedRebindStore) as (store, _, work, _):
+        store.enroll_rebind(SPACE)
+        member = work / "file"
+        member.write_bytes(b"before boot change")
+        first = store.save_attached(SPACE, b"original")
+        member.write_bytes(b"after boot change")
+
+        def interrupt(event):
+            if event == "pending-committed":
+                raise OSError("interrupted after Save request commit")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(store._metadata, "fault", interrupt)
+            with pytest.raises(StoreError, match="UncertainCommit"):
+                store.save_attached(SPACE, b"later")
+        boot = native.boot_id()
+        other = bytes([boot[0] ^ 1]) + boot[1:]
+        monkeypatch.setattr(native, "boot_id", lambda: other)
+
+        with pytest.raises(StoreError, match="attachment boot changed"):
+            store.save_attached(SPACE, b"later")
+        assert store.save_attached(SPACE, b"original") == first
+        planned = store.plan_rebind(SPACE, b"new boot")
+        assert store.confirm_rebind(SPACE, b"new boot", planned.identity) == planned
+        member.write_bytes(b"different unsaved bytes")
+        with pytest.raises(StoreError, match="same key has different frozen arguments"):
+            store.save_attached(SPACE, b"later")
+        member.write_bytes(b"after boot change")
+        latest = store.save_attached(SPACE, b"later")
+        assert latest.capture.sequence == first.capture.sequence + 1
+        assert latest.snapshot != first.snapshot
+
+
+def _await(child):
+    assert child.stdout is not None
+    assert select.select([child.stdout], [], [], 40)[0], "namespace fixture timed out"
+    line = child.stdout.readline()
+    assert line, "namespace fixture exited before reply"
+    return line.strip()
+
+
+def test_restore_takes_ownership_after_preview_then_competing_confirms(tmp_path):
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        pytest.skip("mount namespace fixture requires bubblewrap")
+    with attached(tmp_path, store_type=ManagedRebindStore) as (
+        store,
+        path,
+        work,
+        receipt,
+    ):
+        store.enroll_rebind(SPACE)
+        (work / "file").write_bytes(b"target")
+        target = save_sample(store, work, tmp_path / "target", b"target")
+        (work / "file").write_bytes(b"current")
+        save_sample(store, work, tmp_path / "current", b"current")
+        with subprocess.Popen(
+            _namespace(bwrap, "race", path),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as child:
+            assert child.stdin is not None
+            try:
+                assert _await(child) == b"planned"
+                restore = stage(store, path, work, receipt, target)
+                prepared = restore.prepare()
+                child.stdin.write(b"prepared\n")
+                child.stdin.flush()
+                assert _await(child) == b"refused"
+                cancelled = store.cancel_restore(
+                    SPACE,
+                    key=restore.key,
+                    expected_serial=prepared.operation.progress.serial,
+                )
+                assert cancelled.receipt is not None
+                child.stdin.write(b"cancelled\n")
+                child.stdin.flush()
+                assert _await(child) == b"one activation"
+                assert child.wait(timeout=20) == 0
+                with pytest.raises(StoreError, match="restricts restore to copy-out"):
+                    store.record_plan(
+                        expected=store.workspace(SPACE),
+                        attachment=receipt,
+                        target=target.capture,
+                        target_state=target.snapshot,
+                        key=b"obsolete-namespace",
+                    )
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=20)
+        assert (work / "file").read_bytes() == b"current"
+
+
+def _race(path):
+    with ManagedRebindStore.open(path, REPO) as store:
+        plans = [(key, store.plan_rebind(SPACE, key)) for key in (b"a", b"b")]
+    print("planned", flush=True)
+    assert sys.stdin.readline().strip() == "prepared"
+    key, plan = plans[0]
+    with ManagedRebindStore.open(path, REPO) as store:
+        with pytest.raises(StoreError, match="Prepared restore"):
+            store.confirm_rebind(SPACE, key, plan.identity)
+        with pytest.raises(StoreError, match="Prepared restore"):
+            store.save_attached(SPACE, b"must not observe a Prepared tree")
+    print("refused", flush=True)
+    assert sys.stdin.readline().strip() == "cancelled"
+
+    def confirm(entry):
+        key, plan = entry
+        with ManagedRebindStore.open(path, REPO, timeout=5) as store:
+            try:
+                return store.confirm_rebind(SPACE, key, plan.identity)
+            except StoreError as error:
+                assert error.code == "Stale"
+                return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        (chosen,) = [
+            result for result in pool.map(confirm, plans) if result is not None
+        ]
+    with ManagedRebindReader.open(path, REPO) as reader:
+        assert reader.inspect_rebind(SPACE).active == chosen
+    print("one activation", flush=True)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "remounted":
         _remounted(*map(Path, sys.argv[2:]))
+    elif sys.argv[1] == "race":
+        _race(Path(sys.argv[2]))
     else:
         _, _, path_arg, plan_id, boundary = sys.argv
         with ManagedRebindStore.open(Path(path_arg), REPO) as interrupted:

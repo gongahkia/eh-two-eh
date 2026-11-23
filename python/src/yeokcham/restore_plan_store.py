@@ -240,6 +240,7 @@ class RestorePlanStore(AttachmentWriter):
             with metadata._connection(read_only=False) as db:
                 retained = _lookup(metadata, db, space, key)
                 if retained is None:
+                    metadata._require_in_place_binding(db, space)
                     intent, evidence = _current_intent(
                         metadata, db, expected, attachment, target, target_state
                     )
