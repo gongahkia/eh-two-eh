@@ -121,12 +121,18 @@ class PrivateCopyOutStage:
                 return result
 
     @contextmanager
-    def _bound(
-        self, seal: CopyOutStageBinding
-    ) -> Iterator[tuple[int, int, int, int, int]]:
+    def _staging(self, seal: CopyOutStageBinding) -> Iterator[tuple[int, int]]:
+        with self._parents() as (staging, parent):
+            if (self._key(staging), self._key(parent)) != (seal.staging, seal.parent):
+                raise StoreError("RecoveryRequired", "copy-out staging parents changed")
+            yield staging, parent
+
+    @contextmanager
+    def _image(
+        self, parent: int, leaf: bytes, seal: CopyOutStageBinding
+    ) -> Iterator[tuple[int, int, int]]:
         with (
-            self._parents() as (staging, parent),
-            obs._fd(linux.open_at(parent, self.leaf, linux.DIRECTORY)) as root,
+            obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as root,
             obs._fd(linux.open_at(root, native._META, linux.DIRECTORY)) as metadata,
             obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker,
         ):
@@ -136,13 +142,11 @@ class PrivateCopyOutStage:
             metadata_stamp = obs._stamp(os.fstat(metadata))
             if (
                 (
-                    self._key(staging),
-                    self._key(parent),
                     self._key(root),
                     self._key(metadata),
                     self._key(marker),
                 )
-                != (seal.staging, seal.parent, seal.root, seal.metadata, seal.marker)
+                != (seal.root, seal.metadata, seal.marker)
                 or info.st_uid != os.geteuid()
                 or stat.S_IMODE(info.st_mode) != 0o400
                 or info.st_nlink != 1
@@ -170,6 +174,16 @@ class PrivateCopyOutStage:
                 raise StoreError(
                     "RecoveryRequired", "unexpected private copy-out entry .git"
                 )
+            yield root, metadata, marker
+
+    @contextmanager
+    def _bound(
+        self, seal: CopyOutStageBinding
+    ) -> Iterator[tuple[int, int, int, int, int]]:
+        with (
+            self._staging(seal) as (staging, parent),
+            self._image(parent, self.leaf, seal) as (root, metadata, marker),
+        ):
             yield staging, parent, root, metadata, marker
 
     def _survey(self, seal: CopyOutStageBinding) -> StageSurvey:
