@@ -224,6 +224,47 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sen
             == signed.identity.hex()
         )
         assert all(b"private bytes" not in raw for _, raw in offer.packet.objects)
+        option_key = "independent-option"
+        detached = tmp_path / "option.sig"
+        option = cli(
+            sender_path,
+            "workflow-reserve",
+            SPACE.hex(),
+            "--key",
+            option_key,
+            "--save",
+            saved.capture.sequence,
+            "--topic",
+            TopicId(b"o" * 16).hex(),
+            "--basis",
+            basis.record.hex(),
+            "--basis-state",
+            basis.state.hex(),
+            "--epoch",
+            epoch.hex(),
+            "--author",
+            author.public_key.hex(),
+            "--choose",
+            "shared",
+        )
+        detached.write_bytes(bytes(64))
+        publish_args = (
+            "workflow-publish",
+            SPACE.hex(),
+            "--key",
+            option_key,
+            "--author",
+            author.public_key.hex(),
+            "--signature",
+            detached,
+        )
+        assert cli(sender_path, *publish_args, rc=1)["code"] == "IntegrityFailure"
+        detached.write_bytes(
+            author.sign_exact(bytes.fromhex(option["signing_bytes_hex"]))
+        )
+        option_result = cli(sender_path, *publish_args)
+        assert option_result["record"] != signed.identity.hex()
+        assert option_result["state"] == signed.intent.state.hex()
         artifact = tmp_path / "transfer"
         exported = cli(sender_path, "workflow-offer", signed.identity.hex(), artifact)
         assert (
