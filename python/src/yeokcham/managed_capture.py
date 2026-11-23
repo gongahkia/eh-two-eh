@@ -106,6 +106,11 @@ class ManagedCaptureReader(CopyOutRecoveryReader):
     def managed_spaces(self) -> tuple[WorkspaceId, ...]:
         return _registered(self._metadata)
 
+    def inspect_capture_attachment(
+        self, space: WorkspaceId
+    ) -> AttachmentEvidence | None:
+        return self.inspect_claim(space)
+
     def inspect_managed(self, space: WorkspaceId) -> ManagedStatus | None:
         _workspace_id(space)
         metadata = self._metadata

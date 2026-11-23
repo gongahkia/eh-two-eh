@@ -25,6 +25,44 @@ def test_bounded_rules_preserve_raw_path_and_source_line():
         assert winner(rules, (b"nested", path), False, budget).line == number
 
 
+def test_ignore_explain_reports_the_exact_winner_and_stops_at_excluded_ancestor(
+    tmp_path,
+):
+    with attached(tmp_path, store_type=ManagedCaptureStore) as (store, path, work, _):
+        rules = work / ".yeokchamignore"
+        rules.write_bytes(b"*.tmp\n/private/\n/new/\n")
+        (work / "nested").mkdir()
+        (work / "private").mkdir()
+        (work / "private" / ".yeokchamignore").write_bytes(b"[malformed")
+        (work / "nested" / ".yeokchamignore").write_bytes(b"# comment\n!keep.tmp\n")
+        before = store.workspace(SPACE)
+
+        def explain(name, *flags):
+            result = subprocess.check_output(
+                command(path, "ignore-explain", SPACE.hex(), name, *flags),
+                timeout=40,
+            )
+            return json.loads(result)
+
+        assert explain("nested/keep.tmp") == {
+            "ignored": False,
+            "matched_path_hex": b"nested/keep.tmp".hex(),
+            "rule_path": "nested/.yeokchamignore",
+            "rule_line": 2,
+        }
+        assert explain("private/inaccessible") == {
+            "ignored": True,
+            "matched_path_hex": b"private".hex(),
+            "rule_path": ".yeokchamignore",
+            "rule_line": 2,
+        }
+        assert explain(".git/config")["rule_line"] is None
+        assert explain(".git/config")["ignored"]
+        assert not explain("new")["ignored"]
+        assert explain("new", "--directory-if-missing")["rule_line"] == 3
+        assert store.workspace(SPACE) == before
+
+
 def test_managed_save_prunes_excluded_parents_and_keeps_old_history(tmp_path):
     with attached(tmp_path, store_type=ManagedCaptureStore) as (
         store,

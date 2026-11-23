@@ -27,6 +27,7 @@ from .copy_out_recovery_store import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .ignore_inspection import explain_ignore, ignore_path
 from .local_inspection import (
     compare_saves,
     diff_cursor,
@@ -165,6 +166,9 @@ def _parser() -> argparse.ArgumentParser:
     command("managed-status", "inspect the last managed check and completed Save")
     command("managed-pause", "pause scheduled capture in this Space")
     command("managed-resume", "resume scheduled capture in this Space")
+    explanation = command("ignore-explain", "show the managed rule that decides a path")
+    explanation.add_argument("path", type=lambda name: ignore_path(os.fsencode(name)))
+    explanation.add_argument("--directory-if-missing", action="store_true")
     command("rebind-enroll", "enroll the original managed Space binding")
     command("rebind-status", "inspect the active managed rebind and its placement")
     command("rebind-plan", "preview a successor managed attachment binding", key=True)
@@ -779,6 +783,33 @@ def _rebind_command(args: argparse.Namespace) -> JsonLine:
     }
 
 
+def _ignore_explain(args: argparse.Namespace) -> JsonLine:
+    _, reader_type = managed_store_types(args.profile)
+    with reader_type.open(args.store, args.repository) as reader:
+        attachment = reader.inspect_capture_attachment(args.space)
+        explanation = explain_ignore(
+            attachment,
+            args.path,
+            reader._metadata._protected_directories(),
+            directory_if_missing=args.directory_if_missing,
+        )
+        # Refuse a concurrently superseded capture binding.
+        if reader.inspect_capture_attachment(args.space) != attachment:
+            raise StoreError(
+                "Stale", "managed attachment changed during ignore inspection"
+            )
+    return {
+        "ignored": explanation.ignored,
+        "matched_path_hex": None
+        if explanation.matched_path is None
+        else b"/".join(explanation.matched_path).hex(),
+        "rule_path": None
+        if explanation.source is None
+        else os.fsdecode(b"/".join(explanation.source)),
+        "rule_line": explanation.line,
+    }
+
+
 def _service(args: argparse.Namespace) -> int:
     configured = os.environ.get("XDG_RUNTIME_DIR")
     runtime = args.runtime_dir
@@ -823,6 +854,8 @@ def main(argv: list[str] | None = None) -> int:
         managed = args.profile != "local"
         if args.command.startswith("rebind-"):
             result = _rebind_command(args)
+        elif args.command == "ignore-explain":
+            result = _ignore_explain(args)
         elif args.command == "service-run" or args.command.startswith("managed-"):
             if not managed:
                 raise ValueError("managed command requires a managed profile")
