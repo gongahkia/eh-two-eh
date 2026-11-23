@@ -7,6 +7,7 @@ import sys
 from contextlib import closing
 
 import pytest
+import test_copy_out_applying_store as applying
 import test_copy_out_completed_store as completion
 import test_copy_out_prepared_store as prepared
 import test_copy_out_stage_store as stages
@@ -21,6 +22,7 @@ from yeokcham.errors import ContentError
 from yeokcham.object_files import StoreError
 
 REPO, SPACE, KEY = stages.REPO, stages.SPACE, stages.KEY
+probe = stages.probe
 
 
 @pytest.fixture
@@ -129,7 +131,11 @@ from yeokcham.identities import RepositoryId, WorkspaceId
 with CopyOutCleanupStore.open(Path(sys.argv[1]), RepositoryId(b'r'*32), timeout=5) as store:
     def stop(event):
         if event == sys.argv[3]:
-            os.kill(os.getpid(), signal.SIGKILL)
+            if sys.argv[4] == "journal":
+                os.environ["M1B1_FAULT_FILE"] = str(Path(sys.argv[1]) / "metadata.sqlite3-journal")
+                os.environ["M1B1_FAULT_MODE"] = "kill-sync"
+            else:
+                os.kill(os.getpid(), signal.SIGKILL)
     store._metadata.fault = stop
     store.clean_copy_out(WorkspaceId(b'w'*16), key=b'original copy-out',
                          plan=CopyOutPlanId.from_hex(sys.argv[2]))
@@ -137,19 +143,20 @@ with CopyOutCleanupStore.open(Path(sys.argv[1]), RepositoryId(b'r'*32), timeout=
 
 
 @pytest.mark.parametrize(
-    "boundary,moved,recorded_cleanup",
+    "boundary,moved,recorded_cleanup,journal",
     (
-        ("before-move", False, False),
-        ("moved", True, False),
-        ("retention-synced", True, False),
-        ("output-synced", True, False),
-        ("verified", True, False),
-        ("before-commit", True, False),
-        ("committed", True, True),
+        ("before-move", False, False, False),
+        ("moved", True, False, False),
+        ("retention-synced", True, False, False),
+        ("output-synced", True, False, False),
+        ("verified", True, False, False),
+        ("before-commit", True, False, False),
+        ("before-commit", True, False, True),
+        ("committed", True, True, False),
     ),
 )
 def test_cleanup_interruption_recovers_exact_owned_pair(
-    source, boundary, moved, recorded_cleanup
+    source, tmp_path, probe, boundary, moved, recorded_cleanup, journal
 ):
     store, path, _, dest, _, recorded, staged, _, _ = source
     completion.commit(store, recorded)
@@ -166,12 +173,20 @@ def test_cleanup_interruption_recovers_exact_owned_pair(
             str(path),
             recorded.identity.hex(),
             "copy-out-cleanup-" + boundary,
+            "journal" if journal else "event",
         ],
         check=False,
         capture_output=True,
         timeout=30,
+        env=applying.fault_environment(tmp_path, probe, "kill-sync")
+        if journal
+        else None,
     )
     assert child.returncode == -signal.SIGKILL, child.stderr
+    if journal:
+        assert b"SIGKILL at SQLite sync" in child.stderr
+        with pytest.raises(StoreError, match="RecoveryRequired"):
+            CopyOutCleanupReader.open(path, REPO)
     assert locator.parent.exists() is (not moved)
     assert retained(path, staged).exists() is moved
     with CopyOutCleanupStore.open(path, REPO), closing(saves.connect(path)) as db:
