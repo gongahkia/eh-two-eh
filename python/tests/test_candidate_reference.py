@@ -7,6 +7,11 @@ from ed25519_fixture import authority_epoch, external_signer
 from test_local_cli import REPO, SPACE, cmd, setup
 from test_public_projection import state
 from yeokcham import content
+from yeokcham.acceptance_reference import (
+    SignedAcceptance,
+    sign_acceptance,
+    verify_acceptance,
+)
 from yeokcham.authority_bundle import (
     verify_authority_bundle,
     verify_authority_extension,
@@ -39,7 +44,9 @@ def test_exact_selected_save_to_external_signature_and_verified_receipt(tmp_path
     topic = TopicId(b"t" * 16)
     root = external_signer(tmp_path / "authority.pem")
     author = external_signer(tmp_path / "author.pem")
-    genesis = authority_epoch(root, REPO, 0, None, [[author.public_key, 1]])
+    accepter = external_signer(tmp_path / "accepter.pem")
+    grants = sorted([[author.public_key, 1], [accepter.public_key, 2]])
+    genesis = authority_epoch(root, REPO, 0, None, grants)
     authority = verify_authority_bundle(
         repository=REPO, trusted_root=root.public_key, records=(genesis,)
     )
@@ -124,7 +131,8 @@ def test_exact_selected_save_to_external_signature_and_verified_receipt(tmp_path
     )
     with pytest.raises(ContentError, match="predecessor changed"):
         receive(successor_record)
-    assert receive(successor_record, predecessor=verified).intent == successor_intent
+    other = receive(successor_record, predecessor=verified)
+    assert other.intent == successor_intent
     with pytest.raises(ContentError, match="predecessor changed"):
         receive(
             successor_record,
@@ -139,3 +147,49 @@ def test_exact_selected_save_to_external_signature_and_verified_receipt(tmp_path
         receive(checkpoint=revocation.checkpoint)
     with pytest.raises(ContentError, match="head changed"):
         receive(checkpoint=revocation.checkpoint, epochs=(genesis, successor))
+
+    def accept(signer):
+        return sign_acceptance(
+            current=basis,
+            selected=verified,
+            authority=authority,
+            expected_epoch=epoch,
+            signer=signer,
+        )
+
+    with pytest.raises(ContentError, match="no exact authority grant"):
+        accept(author)
+    accepted = accept(accepter)
+    assert accepted.intent.selected == verified.identity
+    assert accepted.intent.selected != other.identity
+    assert accepted.intent.result == verified.packet.state == other.packet.state
+
+    def check_acceptance(record=accepted, **overrides):
+        return verify_acceptance(
+            record,
+            **(
+                {
+                    "current": basis,
+                    "selected": verified,
+                    "checkpoint": authority.checkpoint,
+                    "epochs": (genesis,),
+                }
+                | overrides
+            ),
+        )
+
+    assert check_acceptance() == accepted.intent
+    assert check_acceptance() == accepted.intent
+    with pytest.raises(ContentError, match="exact selected candidate"):
+        check_acceptance(selected=other)
+    with pytest.raises(ContentError, match="exact accepted State"):
+        check_acceptance(current=replace(basis, record=RecordId(bytes(32))))
+    wrong = replace(accepted.intent, result=basis.state)
+    with pytest.raises(ContentError, match="exact selected candidate"):
+        check_acceptance(
+            SignedAcceptance(wrong, accepter.sign_exact(wrong.signing_bytes()))
+        )
+    with pytest.raises(ContentError, match="head changed"):
+        check_acceptance(checkpoint=revocation.checkpoint, epochs=(genesis, successor))
+    assert (work / "selected").read_bytes() == b"later unsaved bytes"
+    assert (work / "private-name").read_bytes() == b"private payload"
