@@ -51,6 +51,8 @@ Write = Literal[
     "attachment-seal",
     "restore-plan",
     "copy-out-plan",
+    "copy-out-stage-attempt",
+    "copy-out-stage",
     "restore-operation",
     "restore-retention",
     "restore-stage",
