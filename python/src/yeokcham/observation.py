@@ -437,6 +437,9 @@ class _Scan:
                     raise _Refusal(
                         "UnsupportedNative", path, "unrepresentable directory listing"
                     )
+                names.add(name)
+                if not path and name == self.root_metadata:
+                    continue
                 self.entries += 1
                 self.path_bytes += prefix_bytes + len(name)
                 if (
@@ -445,7 +448,6 @@ class _Scan:
                     or self.path_bytes > self.limits.path_bytes
                 ):
                     raise _Refusal(Code.RESOURCE_LIMIT, path, "source path budget")
-                names.add(name)
         if not path and self.root_metadata is not None:
             if self.root_metadata not in names:
                 raise _Refusal(

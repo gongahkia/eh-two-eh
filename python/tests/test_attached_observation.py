@@ -58,6 +58,15 @@ def test_additional_metadata_is_refused(attachment):
         assert result.code == "Scope"
 
 
+def test_verified_marker_does_not_consume_the_user_tree_budget(attachment):
+    work, evidence = attachment
+    (work / "f").write_bytes(b"data")
+    limits = observation.ObservationLimits(entries=1, path_bytes=1)
+    with observe_attached(evidence.claim, evidence.seal, limits=limits) as result:
+        assert isinstance(result, observation.ObservedDirectory)
+        assert [entry.path for entry in result.evidence.entries] == [(b"f",)]
+
+
 def test_marker_replacement_during_observation_refuses_before_returning_bytes(
     attachment, monkeypatch
 ):

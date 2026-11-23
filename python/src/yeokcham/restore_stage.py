@@ -2,7 +2,7 @@
 
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
@@ -186,6 +186,56 @@ def surveyed(
     return result
 
 
+def _check_stage_permissions(evidence: obs.ObservationEvidence) -> None:
+    for entry in evidence.entries:
+        mode = entry.stamp.mode
+        if stat.S_ISLNK(mode):
+            continue
+        expected_mode = 0o700 if stat.S_ISDIR(mode) or mode & 0o111 else 0o600
+        if stat.S_IMODE(mode) != expected_mode:
+            raise ContentError(
+                Code.INTEGRITY, f"staged permissions changed at {entry.path!r}"
+            )
+
+
+def _sync_stage_tree(
+    fd: int, evidence: obs.ObservationEvidence, key: Callable[[int], NativeKey]
+) -> None:
+    children: dict[obs.RawPath, list[obs.ObservedEntry]] = {}
+    for entry in evidence.entries:
+        children.setdefault(entry.path[:-1], []).append(entry)
+
+    def check(fd: int, entry: obs.ObservedEntry) -> None:
+        obs._same(obs._stamp(os.fstat(fd)), entry.stamp, entry.path)
+        if key(fd) != entry.key:
+            raise StoreError(
+                "RecoveryRequired", "staged entry identity changed during sync"
+            )
+
+    def sync_directory(fd: int, path: obs.RawPath) -> None:
+        for entry in children.get(path, ()):
+            mode = entry.stamp.mode
+            flags = (
+                linux.DIRECTORY
+                if stat.S_ISDIR(mode)
+                else linux.REGULAR
+                if stat.S_ISREG(mode)
+                else linux.PIN
+            )
+            with obs._fd(linux.open_at(fd, entry.path[-1], flags)) as child:
+                check(child, entry)
+                if stat.S_ISDIR(mode):
+                    sync_directory(child, entry.path)
+                elif stat.S_ISREG(mode):
+                    os.fsync(child)
+                check(child, entry)
+        os.fsync(fd)
+
+    obs._same(obs._stamp(os.fstat(fd)), evidence.root, ())
+    sync_directory(fd, ())
+    obs._same(obs._stamp(os.fstat(fd)), evidence.root, ())
+
+
 class PrivateStage:
     """Access or publish only the exact private stage belonging to one operation."""
 
@@ -297,15 +347,7 @@ class PrivateStage:
 
     def survey(self, leaf: bytes, expected: NativeKey) -> StageSurvey:
         with self.observe(leaf, expected) as verified:
-            for entry in verified.evidence.entries:
-                mode = entry.stamp.mode
-                if stat.S_ISLNK(mode):
-                    continue
-                expected_mode = 0o700 if stat.S_ISDIR(mode) or mode & 0o111 else 0o600
-                if stat.S_IMODE(mode) != expected_mode:
-                    raise ContentError(
-                        Code.INTEGRITY, f"staged permissions changed at {entry.path!r}"
-                    )
+            _check_stage_permissions(verified.evidence)
             return StageSurvey(verified.snapshot, verified.evidence)
 
     def locate(self, nonce: bytes, *, generation: int = 0) -> bytes:
@@ -321,44 +363,12 @@ class PrivateStage:
         return candidate if pending else numbered
 
     def sync(self, leaf: bytes, expected: NativeKey, surveyed: StageSurvey) -> None:
-        children: dict[obs.RawPath, list[obs.ObservedEntry]] = {}
-        for entry in surveyed.evidence.entries:
-            children.setdefault(entry.path[:-1], []).append(entry)
-
-        def check(fd: int, entry: obs.ObservedEntry) -> None:
-            obs._same(obs._stamp(os.fstat(fd)), entry.stamp, entry.path)
-            if self._key(fd) != entry.key:
-                raise StoreError(
-                    "RecoveryRequired", "staged entry identity changed during sync"
-                )
-
-        def sync_directory(fd: int, path: obs.RawPath) -> None:
-            for entry in children.get(path, ()):
-                mode = entry.stamp.mode
-                flags = (
-                    linux.DIRECTORY
-                    if stat.S_ISDIR(mode)
-                    else linux.REGULAR
-                    if stat.S_ISREG(mode)
-                    else linux.PIN
-                )
-                with obs._fd(linux.open_at(fd, entry.path[-1], flags)) as child:
-                    check(child, entry)
-                    if stat.S_ISDIR(mode):
-                        sync_directory(child, entry.path)
-                    elif stat.S_ISREG(mode):
-                        os.fsync(child)
-                    check(child, entry)
-            os.fsync(fd)
-
         try:
             with (
                 self._owner() as parent,
                 self._generation(parent, leaf, expected) as fd,
             ):
-                obs._same(obs._stamp(os.fstat(fd)), surveyed.evidence.root, ())
-                sync_directory(fd, ())
-                obs._same(obs._stamp(os.fstat(fd)), surveyed.evidence.root, ())
+                _sync_stage_tree(fd, surveyed.evidence, self._key)
                 os.fsync(parent)
         except obs._Refusal as error:
             raise StoreError(
