@@ -10,9 +10,31 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
-M3.1 adds **managed capture on the qualified Linux/Btrfs profile**. A supervisor with two workers reconciles attached Spaces using the same Save and restore lease as the local API. The CLI exposes registration, pause preferences and last checked Save. systemd readiness reflects startup checks. The final 20-edit exact-content run measured 1.673 s p95 on the 10 MiB fixture. The existing observation caps exclude the medium fixture. Same-boot process restart is qualified. Rebind policy, the idle budget and broader native admission remain open. [Service usage and qualification](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md)
+The local CLI now exposes Space discovery and status, paged diffs between exact
+Saves, local history closure verification and both explicitly confirmed
+in-place Recovery choices. A three-Space fixture killed one participant after
+an acknowledged Save and later disk writes. The other Spaces completed their
+Saves, and exact CLI copy-out recovered the acknowledged State separately from
+the later bytes. [Agent commands](M2_3B33_COPY_OUT_RECOVERY_AND_LOCAL_CLI.md#agent-handoff-and-restore-recovery)
 
-An independent M4 slice derives the public State from a verified public basis and explicitly chosen private content. Its tests prove unselected private blobs need not be read. Protected signing, authority carriage, signed record schemas, and durable candidate admission remain open. [Scoped projection](../../../python/src/yeokcham/public_projection.py)
+Managed capture passed real queue overflow and a simulated wake without
+watcher hints. Its two-repository idle fixture measured 0.789% of one core
+against the 0.5% target. The 10,000-file corpus refused while preserving the
+old cursor. The owner chose explicit rebind for newly enrolled stable Btrfs
+identities. Native witness evidence passed across a mount namespace change.
+Durable enrollment, confirmation, successor activation and actual reboot
+remain open. [Follow-up qualification](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md#follow-up-qualification)
+
+The owner chose an external Ed25519 signer and a V2-specific authority bundle.
+The exact-Save publication preview and cross-provider detached signature check
+are qualified. Authority encoding and admission, signed publication and M5
+exchange are still gated. The backup fixture verified point-in-time SQLite
+root discovery during a subsequent Save. Durable archive pins, encryption,
+fresh-device recovery, review and reclamation remain open. [D4 gates](../D4_BLOCKER_RESOLUTION.md#10-protocolschema-closure-and-exact-consumer-gates)
+
+M3.1 adds **managed capture on the qualified Linux/Btrfs profile**. A supervisor with two workers reconciles attached Spaces using the same Save and restore lease as the local API. The CLI exposes registration, pause preferences and last checked Save. systemd readiness reflects startup checks. The 20-edit exact-content run measured 1.673 s p95 on the 10 MiB fixture. Same-boot process restart is qualified. [Service usage and qualification](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md)
+
+An independent M4 slice derives the public State from a verified public basis and explicitly chosen private content. Its tests prove that the selected result can be derived without reading unselected private blobs. [Scoped projection](../../../python/src/yeokcham/public_projection.py)
 
 M2.3B.33 adds **verified locator cleanup, explicitly confirmed copy-out Recovery and the local V2 CLI**. The fresh Recovery profile preserves original pauses and results, verifies explicitly selected relocated output and records Done under the original operation. Cleanup moves only the verified locator into a private retained slot and reports deferral for unexpected contents or placement. `yeokcham-v2` exposes setup, Save, history, restore, copy-out and copy-out Recovery. [Qualification and CLI commands](M2_3B33_COPY_OUT_RECOVERY_AND_LOCAL_CLI.md)
 
@@ -93,6 +115,6 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. The Linux/Btrfs local copy-out path now has Done, verified locator cleanup and explicit Recovery. The historical OCaml V1 issue is isolated from that scoped Python path and remains open for V1 parity. Keep historical profiles and stores separate. Broader native qualification and shared acceptance retain their own gates. Finish the M3 performance and attachment rebind gates and obtain the remaining platform evidence. Continue the signed M4 protocol after its custody and authority choices are settled. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
+4. The Linux/Btrfs local copy-out path now has Done, verified locator cleanup and explicit Recovery. The historical OCaml V1 issue is isolated from that scoped Python path and remains open for V1 parity. Keep historical profiles and stores separate. Continue M3 with durable new-Space rebind enrollment, TC07 ignore semantics and resource qualification. Continue M4 with the V2 authority and canonical record gates for the selected external signing path. M5 acceptance precedes the matched M6 comparison. See the backup and review gates for M7. M8 packaging and migration are deferred at the owner's request. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.

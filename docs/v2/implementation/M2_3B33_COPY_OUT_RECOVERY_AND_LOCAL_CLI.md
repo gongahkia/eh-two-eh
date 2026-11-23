@@ -46,6 +46,55 @@ Restore plans return the exact confirmation and affected paths. `restore` drives
 
 `copy-out-status` reports the recorded phase. For a durable pause, run `copy-out-recovery-plan` with the same Space, key and Plan, optionally giving `--destination` for a relocated output. Then pass the returned `confirm` identity to `copy-out-recover --confirm` with the same original inputs. `copy-out-cleanup` independently retries deferred cleanup after Done. The CLI emits JSON, including a reason when cleanup defers.
 
+### Agent handoff and restore Recovery
+
+Use the same explicit store and repository for every command. Add
+`--profile managed` to the prefix when the store was initialized with that
+profile. Each writer uses its own Space. A Save receipt gives the exact Save
+number and State identity to hand to another agent along with the Space ID.
+
+```sh
+yc() { yeokcham-v2 --store "$store" --repository "$repo" "$@"; }
+yc space-list --limit 100
+yc status "$space"
+yc history "$space"
+yc diff "$space" --from-save "$base" --to-save "$handoff"
+yc copy-out-plan "$space" --save "$handoff" --key "$export_key" \
+  --destination "$unused_path"
+yc copy-out "$space" --key "$export_key" --plan "$plan_from_preview"
+```
+
+Use `--to-space` to compare Saves in separate Spaces. Continue a Space-list
+page with `--after` and a diff page with the returned
+`next_after_path_hex` as `--after-path-hex`. Each diff entry has a raw
+`path_hex` alongside its display path. `status` reports the durable cursor
+and current attachment placement. It leaves `working_state` as `unknown`.
+
+When `status` reports a paused restore, use its original `key_hex` and
+`serial`. If the original intent can be retried with the exact verified
+inputs, run `restore-resume "$space" --key-hex "$key_hex" --serial "$serial"`.
+To preserve current files or restore the recorded safety State, request a
+new Recovery preview, inspect it, and confirm its exact identity.
+
+```sh
+yc restore-recovery-plan "$space" --key-hex "$key_hex" --serial "$serial" \
+  --mode keep-current
+yc restore-recover "$space" --key-hex "$key_hex" --serial "$serial" \
+  --confirm "$confirmation_from_preview"
+```
+
+Use `--mode restore-safety` for the other Recovery choice. On a lost
+response, retry with the same key, serial and confirmation. Commands emit
+one JSON record on success. Operational refusals report `error` and `code`
+on stderr. A recorded restore pause reports its JSON phase and returns
+nonzero. Argument syntax errors use the command's usage output.
+
+`history-verify "$space"` verifies the contents of a bounded page of retained
+Saves. Continue at `next_after` and compare `version` across pages if the
+audit needs a consistent Space history. The command reports local object
+availability. Archive coverage and physical Recovery staging require
+their own verification.
+
 ## Linux/Btrfs qualification and historical isolation
 
 All 1,280 collected Python cases passed with exact testcase coverage and zero failures, errors or skips in the final receipts. This includes 1,242 predecessors and 38 new cases across cleanup, Recovery, the historical asset fixture and the CLI. The installed wheel passed 13 cases. Its console script also completed init, attach, Save and history on a disposable store. The sdist and installed wheel matched all 103 Python source files. All 30 predecessor schema files matched the starting checkout. Ruff lint and format, strict mypy, frozen operation vectors, the ownership control probe, documentation links and whitespace checks passed.

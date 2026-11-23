@@ -41,3 +41,82 @@ The initial systemd fixture admitted 1,000 files totalling exactly 10 MiB. After
 A separate instrumented warm Save spent 21.36 of 22.98 seconds in retained object publication. The profile shows 4,009 fsync calls across the pass, accounting for 15.00 seconds in the instrumented run. It is a diagnostic sample. Direct reuse now checks exact canonical bytes and syncs each file and its directory. The four initial samples after that change measured 1.88 s median and 2.01 s nearest-rank p95. After predecessor and wheel tests finished, a 20-edit run on the same corpus measured 1.573 s median and 1.673 s nearest-rank p95, meeting the small-source p95 target in this run. The slowest edit took 3.956 s. Initial readiness took 9.843 s and cgroup peak memory was 97,746,944 bytes. These measurements cover this host and fixture. The ten-minute idle and medium-source budgets remain open.
 
 The existing qualified limits are 8,192 entries and 64 MiB of source bytes. They exclude the roadmap's 10,000-file, 100 MiB fixture. The current attachment binding also refuses after boot or mount identity changes. The observation profile also refuses non-inert ignore rules. Larger observation, rebind policy, actual reboot and macOS/Windows qualification remain open. The first M4 signing and authority decision also remains open. M5–M7 retain their prerequisite evidence gates, including controlled native exchange, counterbalanced evaluation, and archive and review contracts.
+
+## Follow-up qualification
+
+The local CLI now exposes Space discovery, status, paged exact-Save diffs,
+original-intent restore retry and explicitly confirmed Recovery. A disposable
+three-Space trial used scripted participants. B acknowledged a Save, wrote later
+bytes, then died by SIGKILL. A and C completed their own Saves. A reader replayed
+B's original key, saved B's later disk bytes separately, and used the CLI to
+copy out the older Save. The fixture checked bytes, symlink target, executable
+mode, unsaved scratch preservation and all three cursors. The matched Git and
+jj evaluation remains after verified sharing and acceptance.
+
+[Agent commands and exact handoff](M2_3B33_COPY_OUT_RECOVERY_AND_LOCAL_CLI.md#agent-handoff-and-restore-recovery) · [Disposable trial](../../../python/tests/test_cli_agent_handoff.py)
+
+On the qualified Linux/Btrfs host the watcher test saturated the actual inotify
+queue while the fixture supervisor was stopped. A later write was found by
+reconciliation and recorded as a second durable Save. A separate simulated wake
+advanced the supervisor's boot clock while native hints were unavailable and its
+next periodic scan was an hour away. Wake reconciliation found the missed bytes.
+The headless namespace repeated the watcher, wake, handoff, scoped projection,
+signer and Btrfs identity checks on the same host kernel and runtime. Actual
+suspend, reboot and power loss remain unqualified.
+
+A 600.021-second systemd user-service run over two repositories and three
+1 KiB Spaces used 4.735 CPU-seconds, or **0.789% of one core against the
+0.5% target**. The cgroup peak was 99,696,640 bytes. All three checked times
+advanced with the Save and request counts still at three each. An instrumented
+eight-pass run found repeated SQLite profile admission among the main CPU
+costs. Managed reconciliation now takes the attachment and restore-owner
+evidence from one short metadata read under the Space lease. A follow-up
+profile confirmed one fewer metadata connection per pass. The ten-minute
+budget still needs a passing post-change run on the same fixture.
+
+A 10,000-file, 100 MiB test blocked at the path bound and retained the
+previous Save. Qualify larger observations through capture and restoration
+together. Meaningful ignore rules require scanner and in-place obstruction
+tests under TC07 before admission.
+
+The owner chose explicit rebind for newly enrolled Spaces. A descriptor-bound
+Btrfs identity now reads the filesystem and subvolume UUIDs and checks the
+file handle's object and subvolume against the open object. The stable identity
+retains the handle's generation.
+The disposable mount-namespace run observed a different mount ID, the same
+stable witness for the original marker, and a different witness for a
+replacement containing identical bytes. An existing attachment under the old
+binding still refused a new Save. The next tranche needs durable enrollment and
+a confirmed successor bound to the old seal and new native placement. Check
+both ancestor chains, the root, metadata and marker, and the vacancy of the
+original staging slot. Refuse an active restore under its Space lease.
+Qualify commit interruption and replay before making the successor available
+to native readers and writers.
+
+The owner chose an external Ed25519 signer with V2-specific authority. The
+scoped projection now binds an exact retained Save while separately identifying
+selected public objects. Fixtures derive a continuation and an independent
+option from the same public basis while the live files differ. A disposable
+OpenSSL process signed exact bytes and libsodium independently verified them.
+The provider refused altered input, domain or repository bytes, wrong signature
+width and an unavailable signer. The signer receives exact bytes through a
+provider callback. Freeze and qualify the typed V2 authority bundle, current
+admission and fork handling, signed record encoding, and durable request/result
+replay before enabling signed publication. M5 still requires exact capability
+negotiation and verified staging and acceptance. [D4 protocol gates](../D4_BLOCKER_RESOLUTION.md#10-protocolschema-closure-and-exact-consumer-gates)
+
+`history-verify` audits local retained State closure and detects missing and
+corrupt historical objects while a newer cursor remains readable. A disposable
+SQLite backup boundary test derives the earlier Save roots from a completed
+backup destination while a subsequent Save commits in the source. Production
+backup still needs durable pins from that destination, encrypted archive
+coverage and fresh-device recovery. Review policy and reclamation remain
+gated. [D4 backup rules](../D4_BLOCKER_RESOLUTION.md#11-sqlite-object-gc-and-backup-obligations)
+
+Grouped source and focused runs cover all 1,315 collected Python test IDs.
+The final 29-case headless rerun passed. Ruff lint and format, strict mypy
+and documentation checks passed.
+The receipts and disposable probes are under `/home/gongahkia/yc35`.
+The native tests use the pinned CPython 3.14.8 and SQLite 3.54.0 binaries.
+A separate distro remains unqualified. Docker socket access was denied
+on this host.
