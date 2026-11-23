@@ -67,6 +67,10 @@ Write = Literal[
     "copy-out-recovery-intent",
     "copy-out-recovery-confirmation",
     "copy-out-recovered",
+    "managed-registration",
+    "managed-preference",
+    "managed-attempt",
+    "managed-observation",
     "restore-operation",
     "restore-retention",
     "restore-stage",
@@ -697,67 +701,78 @@ class DetachedStore:
             or expected.workspace != space
         ):
             raise TypeError("exact SnapshotId and same-Space preimage required")
+        with self._writer(space):
+            return self._append_capture_locked(
+                space, snapshot, resolver, expected=expected, key=key
+            )
+
+    def _append_capture_locked(
+        self,
+        space: WorkspaceId,
+        snapshot: SnapshotId,
+        resolver: Resolver,
+        *,
+        expected: SpaceState,
+        key: bytes,
+    ) -> CaptureResult:
         parent = None if expected.cursor is None else expected.cursor.sequence
         digest = _arguments(space, expected.version, parent, snapshot)
-        with self._writer(space):
-            with self._transaction("pending") as connection:
-                request = self._request(connection, space, key)
-                if request is not None and request.digest != digest:
-                    raise StoreError(
-                        "RequestMismatch", "same key has different frozen arguments"
-                    )
-                if request is None or request.result is None:
-                    self._require_unowned(connection, space)
-                    if self._state(connection, space) != expected:
-                        raise StoreError("Stale", "Space preimage changed")
-                if request is None:
-                    connection.execute(
-                        "INSERT INTO save_request VALUES(?,?,?,?,?,?,'pending',NULL,NULL,NULL)",
-                        (
-                            space.raw,
-                            key,
-                            digest,
-                            expected.version,
-                            parent,
-                            snapshot.raw,
-                        ),
-                    )
-                    connection.execute(
-                        "INSERT INTO root VALUES(?,?,?)", (space.raw, key, snapshot.raw)
-                    )
-            if request is not None:
-                self._seal()
-                if request.result is not None:
-                    self._verify(snapshot)
-                    return request.result
-            self._publish(snapshot, resolver)
-            self._event("objects-durable")
-            with self._transaction("completion") as connection:
-                request = self._request(connection, space, key)
-                if (
-                    request is None
-                    or request.state != "pending"
-                    or request.digest != digest
-                ):
-                    raise StoreError("InvalidStore", "pending ownership changed")
+        with self._transaction("pending") as connection:
+            request = self._request(connection, space, key)
+            if request is not None and request.digest != digest:
+                raise StoreError(
+                    "RequestMismatch", "same key has different frozen arguments"
+                )
+            if request is None or request.result is None:
+                self._require_unowned(connection, space)
                 if self._state(connection, space) != expected:
                     raise StoreError("Stale", "Space preimage changed")
-                changed = (
-                    expected.cursor is None
-                    or self._capture(connection, expected.cursor).snapshot != snapshot
-                )
-                sequence = expected.next_sequence if changed else parent
-                version = expected.version + int(changed)
-                if sequence is None or version > MAX_SEQUENCE:
-                    raise StoreError("Exhausted", "Save allocation exhausted")
+            if request is None:
                 connection.execute(
-                    """UPDATE save_request SET state='completed',changed=?,result_seq=?,result_version=?
-                       WHERE space=? AND key=?""",
-                    (int(changed), sequence, version, space.raw, key),
+                    "INSERT INTO save_request VALUES(?,?,?,?,?,?,'pending',NULL,NULL,NULL)",
+                    (
+                        space.raw,
+                        key,
+                        digest,
+                        expected.version,
+                        parent,
+                        snapshot.raw,
+                    ),
                 )
-                return CaptureResult(
-                    CaptureId(space, sequence), snapshot, version, changed
+                connection.execute(
+                    "INSERT INTO root VALUES(?,?,?)", (space.raw, key, snapshot.raw)
                 )
+        if request is not None:
+            self._seal()
+            if request.result is not None:
+                self._verify(snapshot)
+                return request.result
+        self._publish(snapshot, resolver)
+        self._event("objects-durable")
+        with self._transaction("completion") as connection:
+            request = self._request(connection, space, key)
+            if (
+                request is None
+                or request.state != "pending"
+                or request.digest != digest
+            ):
+                raise StoreError("InvalidStore", "pending ownership changed")
+            if self._state(connection, space) != expected:
+                raise StoreError("Stale", "Space preimage changed")
+            changed = (
+                expected.cursor is None
+                or self._capture(connection, expected.cursor).snapshot != snapshot
+            )
+            sequence = expected.next_sequence if changed else parent
+            version = expected.version + int(changed)
+            if sequence is None or version > MAX_SEQUENCE:
+                raise StoreError("Exhausted", "Save allocation exhausted")
+            connection.execute(
+                """UPDATE save_request SET state='completed',changed=?,result_seq=?,result_version=?
+                   WHERE space=? AND key=?""",
+                (int(changed), sequence, version, space.raw, key),
+            )
+            return CaptureResult(CaptureId(space, sequence), snapshot, version, changed)
 
     def history(
         self, space: WorkspaceId, *, after: int = -1, limit: int = 1000

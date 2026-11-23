@@ -1,0 +1,192 @@
+"""Qualify managed capture through the real Space and native observation boundary."""
+
+import errno
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
+import test_restore_executor_qualification as executor
+import test_restore_symlink_qualification as symlinks
+from yeokcham import managed_capture
+from yeokcham.errors import ContentError
+from yeokcham.identities import WorkspaceId
+from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from yeokcham.object_files import StoreError
+
+REPO, SPACE = executor.REPO, executor.SPACE
+
+
+@pytest.fixture
+def space(tmp_path):
+    with executor.attached(tmp_path, store_type=ManagedCaptureStore) as data:
+        yield data
+
+
+def test_automatic_observation_reuses_ordinary_history_and_preserves_pause(space):
+    store, path, work, _ = space
+    with pytest.raises(ContentError, match="not registered"):
+        store.reconcile_managed(SPACE)
+    registered = store.register_managed(SPACE)
+    assert registered.checked_ns is None and registered.last_capture is None
+
+    (work / "f").write_bytes(b"first edit")
+    first = store.reconcile_managed(SPACE)
+    assert first.checked_ns is not None and first.failure is None and first.last_capture
+    rows = executor.rows(path, "SELECT * FROM save_request")
+    again = store.reconcile_managed(SPACE)
+    assert again.last_capture == first.last_capture
+    assert executor.rows(path, "SELECT * FROM save_request") == rows
+
+    paused = store.pause_managed(SPACE, True)
+    (work / "f").write_bytes(b"later edit")
+    with ManagedCaptureStore.open(path, REPO) as writer:
+        assert writer.reconcile_managed(SPACE) == paused
+        assert writer.register_managed(SPACE) == paused
+        writer.pause_managed(SPACE, False)
+        later = writer.reconcile_managed(SPACE)
+    assert (
+        later.last_capture and later.last_capture.parent == first.last_capture.identity
+    )
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        assert reader.managed_spaces() == (SPACE,)
+        assert reader.inspect_managed(SPACE) == later
+        assert (
+            reader.read_snapshot(later.last_capture.identity, max_file_bytes=100)[
+                (b"f",)
+            ].data
+            == b"later edit"
+        )
+
+
+def test_blocked_observation_keeps_last_completed_save_and_recovers(space):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    (work / "f").write_bytes(b"last verified work")
+    first = store.reconcile_managed(SPACE)
+    os.mkfifo(work / "unsupported")
+    (work / "f").write_bytes(b"unsaved later work")
+    blocked = store.reconcile_managed(SPACE)
+    assert blocked.failure is not None
+    assert blocked.last_capture == first.last_capture
+    assert executor.rows(path, "SELECT count(*) FROM save") == [(1,)]
+    (work / "unsupported").unlink()
+    recovered = store.reconcile_managed(SPACE)
+    assert recovered.failure is None
+    assert recovered.last_capture != first.last_capture
+
+
+def test_prepared_restore_blocks_observation_and_other_space_can_save(
+    space, tmp_path, monkeypatch
+):
+    store, path, work, attachment = space
+    (work / "f").write_bytes(b"target")
+    target = symlinks.save_sample(store, work, tmp_path / "target", b"target")
+    (work / "f").write_bytes(b"source")
+    symlinks.save_sample(store, work, tmp_path / "source", b"source")
+    store.register_managed(SPACE)
+    checked = store.reconcile_managed(SPACE)
+    restoration = executor.stage(store, path, work, attachment, target, b"restore")
+    restoration.prepare()
+
+    other = WorkspaceId(b"b" * 16)
+    from yeokcham.attachment_control import AttachmentToken
+
+    store.register_workspace(other)
+    store.attach(
+        other,
+        parent=work.parent,
+        staging=tmp_path / "provision",
+        leaf=b"independent",
+        key=b"other",
+        token=AttachmentToken(b"s" * 16),
+    )
+    store.register_managed(other)
+    actual = managed_capture.observe_attached
+
+    def guarded(claim, *args, **kwargs):
+        assert claim.workspace == other
+        return actual(claim, *args, **kwargs)
+
+    monkeypatch.setattr(managed_capture, "observe_attached", guarded)
+    blocked = store.reconcile_managed(SPACE)
+    assert blocked.failure is not None and blocked.failure[0] == "Busy"
+    assert blocked.last_capture == checked.last_capture
+    (work.parent / "independent" / "f").write_bytes(b"independent edit")
+    assert store.reconcile_managed(other).last_capture is not None
+
+
+_WORKER = """
+import os
+import signal
+import sys
+from pathlib import Path
+from yeokcham.identities import RepositoryId,WorkspaceId
+from yeokcham.managed_capture import ManagedCaptureStore
+with ManagedCaptureStore.open(Path(sys.argv[1]),RepositoryId(b'r'*32),timeout=5) as store:
+    def stop(event):
+        if event==sys.argv[2]:
+            os.kill(os.getpid(),signal.SIGKILL)
+    store._metadata.fault=stop
+    store.reconcile_managed(WorkspaceId(b'w'*16))
+"""
+
+
+@pytest.mark.parametrize(
+    "cut",
+    (
+        "managed-attempt-committed",
+        "pending-committed",
+        "objects-durable",
+        "completion-committed",
+    ),
+)
+def test_managed_capture_crash_retries_exact_request(space, cut):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    (work / "f").write_bytes(b"sample")
+    worker = subprocess.run(
+        [sys.executable, "-B", "-c", _WORKER, str(path), cut],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert worker.returncode == -signal.SIGKILL, worker.stderr
+    with ManagedCaptureStore.open(path, REPO) as writer:
+        outcome = writer.reconcile_managed(SPACE)
+        assert outcome.last_capture is not None and outcome.pending_key is None
+    assert executor.rows(path, "SELECT count(*) FROM save") == [(1,)]
+    assert executor.rows(path, "SELECT count(*) FROM save_request") == [(1,)]
+
+
+def test_out_of_space_never_acknowledges_partial_capture(space, monkeypatch):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    (work / "f").write_bytes(b"old")
+    before = store.reconcile_managed(SPACE)
+    (work / "f").write_bytes(b"new")
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "fixture store is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._metadata._files, "put", full)
+        stalled = store.reconcile_managed(SPACE)
+    assert stalled.failure is not None and stalled.failure[0] == "StorageFull"
+    assert (
+        stalled.last_capture == before.last_capture and stalled.pending_key is not None
+    )
+    assert executor.rows(
+        path, "SELECT state FROM save_request ORDER BY expected_version"
+    ) == [("completed",), ("pending",)]
+    recovered = store.reconcile_managed(SPACE)
+    assert recovered.last_capture != before.last_capture and recovered.failure is None
+
+
+def test_fresh_profile_refuses_old_reader(space):
+    from yeokcham.copy_out_recovery_store import CopyOutRecoveryReader
+
+    _, path, _, _ = space
+    with pytest.raises(StoreError, match="InvalidStore"):
+        CopyOutRecoveryReader.open(path, REPO)

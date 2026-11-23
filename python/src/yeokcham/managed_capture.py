@@ -1,0 +1,325 @@
+"""Reconcile an attached Space through its ordinary Save authority."""
+
+import os
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Self
+
+from . import managed_capture_schema as schema
+from .attached_observation import observe_attached
+from .attachment_reader import RecordedPhase, _AttachmentMetadata
+from .copy_out_recovery_store import (
+    CopyOutRecoveryReader,
+    CopyOutRecoveryStore,
+    _RecoveryReaderMetadata,
+    _RecoveryWriterMetadata,
+)
+from .detached_store import SaveRequest, SpaceState
+from .errors import Code, ContentError
+from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .object_files import StoreError, io_error
+from .observation import ObservationRefused
+from .private_store import Capture, _workspace_id
+
+
+@dataclass(frozen=True)
+class ManagedStatus:
+    space: WorkspaceId
+    paused: bool
+    last_capture: Capture | None
+    checked_ns: int | None
+    failure: tuple[str, str] | None
+    pending_key: bytes | None
+
+
+class _ManagedReaderMetadata(_RecoveryReaderMetadata):
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+
+
+class _ManagedWriterMetadata(_RecoveryWriterMetadata):
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+    _install_schema = staticmethod(schema.install)
+
+
+def _managed(
+    metadata: _AttachmentMetadata,
+    db: sqlite3.Connection,
+    space: WorkspaceId,
+) -> ManagedStatus | None:
+    row = db.execute(
+        "SELECT paused,last_seq,checked_ns,failure,detail,attempt FROM managed_capture WHERE space=?",
+        (space.raw,),
+    ).fetchone()
+    if row is None:
+        return None
+    paused, sequence, checked, failure, detail, attempt = row
+    return ManagedStatus(
+        space,
+        bool(paused),
+        None if sequence is None else metadata._capture(db, CaptureId(space, sequence)),
+        checked,
+        None if failure is None else (failure, detail),
+        attempt,
+    )
+
+
+class ManagedCaptureReader(CopyOutRecoveryReader):
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(
+            _ManagedReaderMetadata.open(
+                path, repository, timeout=timeout, read_only=True
+            )
+        )
+
+    def managed_spaces(self) -> tuple[WorkspaceId, ...]:
+        metadata = self._metadata
+        with metadata._reader(), metadata._connection() as db:
+            return tuple(
+                WorkspaceId(row[0])
+                for row in db.execute(
+                    "SELECT space FROM managed_capture ORDER BY space"
+                )
+            )
+
+    def inspect_managed(self, space: WorkspaceId) -> ManagedStatus | None:
+        _workspace_id(space)
+        metadata = self._metadata
+        with metadata._reader(), metadata._connection() as db:
+            return _managed(metadata, db, space)
+
+
+class ManagedCaptureStore(CopyOutRecoveryStore):
+    @classmethod
+    def initialize(
+        cls, path: Path, repository: RepositoryId, *, timeout: float = 1
+    ) -> Self:
+        return cls(_ManagedWriterMetadata.initialize(path, repository, timeout=timeout))
+
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(_ManagedWriterMetadata.open(path, repository, timeout=timeout))
+
+    def register_managed(self, space: WorkspaceId) -> ManagedStatus:
+        metadata = self._metadata
+        with (
+            metadata._writer(space),
+            metadata._transaction("managed-registration") as db,
+        ):
+            attachment = metadata._claim_evidence(db, space)
+            if attachment is None or attachment.phase is not RecordedPhase.ACTIVATION:
+                raise StoreError(
+                    "RecoveryRequired", "managed capture needs an active attachment"
+                )
+            db.execute(
+                "INSERT OR IGNORE INTO managed_capture(space) VALUES(?)", (space.raw,)
+            )
+            status = _managed(metadata, db, space)
+            assert status is not None
+            return status
+
+    def pause_managed(self, space: WorkspaceId, paused: bool) -> ManagedStatus:
+        if type(paused) is not bool:
+            raise TypeError("managed pause preference requires bool")
+        metadata = self._metadata
+        with metadata._writer(space), metadata._transaction("managed-preference") as db:
+            if (
+                db.execute(
+                    "UPDATE managed_capture SET paused=? WHERE space=?",
+                    (int(paused), space.raw),
+                ).rowcount
+                != 1
+            ):
+                raise ContentError(
+                    Code.UNAVAILABLE, "Space is not registered for managed capture"
+                )
+            status = _managed(metadata, db, space)
+            assert status is not None
+            return status
+
+    def _record_observation(
+        self,
+        space: WorkspaceId,
+        *,
+        capture: CaptureId | None = None,
+        failure: tuple[str, str] | None = None,
+    ) -> ManagedStatus:
+        metadata = self._metadata
+        with metadata._transaction("managed-observation") as db:
+            if capture is None:
+                assert failure is not None
+                code, detail = failure
+                db.execute(
+                    "UPDATE managed_capture SET checked_ns=?,failure=?,detail=? WHERE space=?",
+                    (
+                        time.time_ns(),
+                        code,
+                        detail.encode(errors="backslashreplace").decode()[:2048],
+                        space.raw,
+                    ),
+                )
+            else:
+                db.execute(
+                    """UPDATE managed_capture SET last_seq=?,checked_ns=?,failure=NULL,
+                           detail=NULL,attempt=NULL WHERE space=?""",
+                    (capture.sequence, time.time_ns(), space.raw),
+                )
+            status = _managed(metadata, db, space)
+            assert status is not None
+            return status
+
+    def _resume_managed(
+        self,
+        expected: SpaceState,
+        key: bytes | None,
+        pending: SaveRequest | None,
+    ) -> CaptureId | None:
+        metadata = self._metadata
+        if key is None or pending is None:
+            return None
+        if pending.result is not None:
+            replay = SpaceState(
+                expected.workspace, pending.expected_version, pending.parent, None
+            )
+            return metadata._append_capture_locked(
+                expected.workspace,
+                pending.snapshot,
+                lambda _: None,
+                expected=replay,
+                key=key,
+            ).capture
+        if (pending.expected_version, pending.parent) != (
+            expected.version,
+            expected.cursor,
+        ):
+            return None
+        try:
+            metadata._verify(pending.snapshot)
+        except ContentError as error:
+            if error.code is not Code.UNAVAILABLE:
+                raise
+            return None
+        return metadata._append_capture_locked(
+            expected.workspace,
+            pending.snapshot,
+            lambda _: None,
+            expected=expected,
+            key=key,
+        ).capture
+
+    def _new_capture(
+        self,
+        expected: SpaceState,
+        current: SnapshotId | None,
+        key: bytes | None,
+        pending: SaveRequest | None,
+    ) -> CaptureId:
+        metadata = self._metadata
+        space = expected.workspace
+        with metadata._connection() as db:
+            attachment = metadata._claim_evidence(db, space)
+        if (
+            attachment is None
+            or attachment.phase is not RecordedPhase.ACTIVATION
+            or attachment.seal is None
+        ):
+            raise StoreError(
+                "RecoveryRequired", "managed capture needs an active attachment"
+            )
+        with observe_attached(
+            attachment.claim,
+            attachment.seal,
+            protected=metadata._protected_directories(),
+        ) as observed:
+            if isinstance(observed, ObservationRefused):
+                raise ObservationBlocked(observed)
+            if pending is not None and (pending.expected_version, pending.parent) == (
+                expected.version,
+                expected.cursor,
+            ):
+                if pending.snapshot != observed.snapshot:
+                    raise StoreError(
+                        "RecoveryRequired",
+                        "incomplete managed Save differs from current work",
+                    )
+            else:
+                if expected.cursor is not None and current == observed.snapshot:
+                    metadata._verify(current)
+                    return expected.cursor
+                key = os.urandom(32)
+                with metadata._transaction("managed-attempt") as db:
+                    db.execute(
+                        "UPDATE managed_capture SET attempt=? WHERE space=?",
+                        (key, space.raw),
+                    )
+            assert key is not None
+            return metadata._append_capture_locked(
+                space,
+                observed.snapshot,
+                observed.resolve,
+                expected=expected,
+                key=key,
+            ).capture
+
+    def reconcile_managed(self, space: WorkspaceId) -> ManagedStatus:
+        """Record one complete observation or retain the prior checked capture."""
+        metadata = self._metadata
+        with metadata._writer(space):
+            with metadata._connection(read_only=False) as db:
+                status = _managed(metadata, db, space)
+                if status is None:
+                    raise ContentError(
+                        Code.UNAVAILABLE, "Space is not registered for managed capture"
+                    )
+                if status.paused:
+                    return status
+                expected = metadata._state(db, space)
+                current = (
+                    None
+                    if expected.cursor is None
+                    else metadata._capture(db, expected.cursor).snapshot
+                )
+                key = status.pending_key
+                pending = None if key is None else metadata._request(db, space, key)
+            try:
+                with metadata._connection() as db:
+                    metadata._require_unowned(db, space)
+                resumed = self._resume_managed(expected, key, pending)
+                if resumed is not None:
+                    self._record_observation(space, capture=resumed)
+                    with metadata._connection() as db:
+                        expected = metadata._state(db, space)
+                        current = (
+                            None
+                            if expected.cursor is None
+                            else metadata._capture(db, expected.cursor).snapshot
+                        )
+                    key, pending = None, None
+                capture = self._new_capture(expected, current, key, pending)
+            except ObservationBlocked as error:
+                return self._record_observation(
+                    space, failure=(str(error.refusal.code), error.refusal.detail)
+                )
+            except OSError as error:
+                problem = io_error(error)
+                return self._record_observation(
+                    space, failure=(problem.code, str(problem))
+                )
+            except (ContentError, StoreError) as error:
+                if isinstance(error, StoreError) and error.code == "UncertainCommit":
+                    raise
+                return self._record_observation(
+                    space, failure=(str(error.code), str(error))
+                )
+            return self._record_observation(space, capture=capture)
+
+
+class ObservationBlocked(Exception):
+    def __init__(self, refusal: ObservationRefused):
+        self.refusal = refusal
