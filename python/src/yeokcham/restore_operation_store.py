@@ -121,8 +121,11 @@ def _inputs(
     db: sqlite3.Connection,
     operation: RestoreOperation,
 ) -> tuple[SpaceState, AttachmentEvidence]:
-    space = operation.plan.intent.workspace
-    evidence = metadata._claim_evidence(db, space)
+    intent = operation.plan.intent
+    space = intent.workspace
+    evidence = metadata._restore_attachment(
+        db, space, intent.identity.raw, intent.rebind
+    )
     if evidence is None or evidence.seal is None:
         raise StoreError("InvalidStore", "restore operation attachment is missing")
     return metadata._state(db, space), evidence

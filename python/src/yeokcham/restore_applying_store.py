@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Self
 
 from . import content, restore_applying_schema
-from .attachment_control import _array
 from .attachment_reader import _AttachmentMetadata
 from .detached_store import SpaceState
 from .errors import Code, ContentError
@@ -55,8 +54,8 @@ from .restore_staged_plan import (
     _LIMITS,
     _MAX_CONTROL,
     StageInputs,
-    _decode_control,
     _observation_prefix,
+    decode_observation,
 )
 
 
@@ -282,7 +281,9 @@ def _load_pair(
         raise StoreError("InvalidStore", "post-pair observation exceeds control bound")
     try:
         state = SnapshotId(row.state)
-        values = _array(_decode_control(observation), 12)
+        values = decode_observation(
+            observation, compact=context.inputs.compact_observation
+        )
         if values[:6] != _observation_prefix(context.inputs, state) or values[9:11] != [
             0,
             _LIMITS,

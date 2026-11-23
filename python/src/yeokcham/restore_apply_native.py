@@ -30,10 +30,10 @@ from .restore_stage import StageState, load_state, surveyed
 from .restore_staged_plan import (
     StagedRestore,
     StageInputs,
-    _decode_control,
-    _encode,
     _keys,
     _observation,
+    decode_observation,
+    encode_observation,
 )
 
 _RENAME_EXCHANGE = 2
@@ -114,7 +114,7 @@ def _private_modes(sample: _Sample | None) -> bool:
 
 
 def _original_keys(observation: bytes) -> dict[obs.RawPath, NativeKey]:
-    old = _array(_decode_control(observation), 12)
+    old = decode_observation(observation)
     originals = {}
     for raw in _array(old[11]):
         path, image, _, _, _ = _array(raw, 5)
@@ -415,7 +415,9 @@ class NativeApplication:
                     Code.INTEGRITY, "restore post-pair verification failed"
                 )
             observed = post.observation
-            proof = _encode(_observation(self.inputs, post.state, observed, post.keys))
+            proof = encode_observation(
+                self.inputs, _observation(self.inputs, post.state, observed, post.keys)
+            )
             self.metadata._publish(observed.snapshot, observed.resolve)
             return post_pair(
                 self.inputs.operation.identity,

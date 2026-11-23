@@ -30,6 +30,7 @@ from .restore_staged_plan import (
     _observation,
     _observation_entries,
     _timestamp,
+    encode_observation,
 )
 
 
@@ -255,6 +256,9 @@ def survey_recovery(
         yield RecoverySurvey(
             live,
             stage,
-            _encode(_observation(context.inputs, live_state, live, live_keys)),
+            encode_observation(
+                context.inputs,
+                _observation(context.inputs, live_state, live, live_keys),
+            ),
             stage_evidence,
         )

@@ -46,6 +46,8 @@ class AttachmentEvidence:
 
 
 class _AttachmentMetadata(DetachedStore):
+    _compact_restore_observation = False
+
     """Reuse detached logical reads over a bounded, fd-bound SQLite image."""
 
     profile = attachment_schema.PROFILE
@@ -159,6 +161,17 @@ class _AttachmentMetadata(DetachedStore):
         _workspace_id(space)
         with self._reader(), self._connection() as db:
             return self._claim_evidence(db, space)
+
+    def _restore_attachment(
+        self,
+        db: sqlite3.Connection,
+        space: WorkspaceId,
+        intent: bytes,
+        rebind: bytes | None,
+    ) -> AttachmentEvidence | None:
+        if rebind is not None:
+            raise StoreError("InvalidStore", "profile lacks restore rebind authority")
+        return self._claim_evidence(db, space)
 
     def _claim_evidence(
         self,

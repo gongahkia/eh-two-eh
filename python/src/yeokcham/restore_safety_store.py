@@ -56,7 +56,7 @@ from .restore_recovery_store import (
 )
 from .restore_safety_native import safety_stage_digest, survey_safety_stage
 from .restore_stage import PrivateStage, action_paths, load_state, stage_objects
-from .restore_staged_plan import _actions, _decode_control, _keys
+from .restore_staged_plan import _actions, _decode_control, _keys, decode_observation
 
 
 @dataclass(frozen=True)
@@ -187,7 +187,9 @@ def _verify_safety(
         metadata, context, draft, number, pairs, (*earlier, plan.staged_digest)
     )
     live_keys: dict[RawPath, NativeKey] = {(): context.inputs.binding.keys[-1]}
-    for raw in _array(_array(_decode_control(observation), 12)[11]):
+    for raw in _array(
+        decode_observation(observation, compact=context.inputs.compact_observation)[11]
+    ):
         path, image, _, _, _ = _array(raw, 5)
         live_keys[decode_path(path)] = decode_image(image).key
     again = survey_safety_stage(

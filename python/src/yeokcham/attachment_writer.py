@@ -54,9 +54,25 @@ class _WritableMetadata(_AttachmentMetadata):
     _install_schema = staticmethod(attachment_schema.install)
 
     def _require_in_place_binding(
-        self, db: sqlite3.Connection, space: WorkspaceId
+        self, db: sqlite3.Connection, space: WorkspaceId, rebind: bytes | None
     ) -> None:
         """Check profile-specific change of the live attachment authority."""
+
+    def _restore_intent_attachment(
+        self, db: sqlite3.Connection, space: WorkspaceId
+    ) -> tuple[AttachmentEvidence | None, bytes | None]:
+        self._require_in_place_binding(db, space, None)
+        return self._claim_evidence(db, space), None
+
+    def _record_restore_binding(
+        self,
+        db: sqlite3.Connection,
+        space: WorkspaceId,
+        intent: bytes,
+        rebind: bytes | None,
+    ) -> None:
+        if rebind is not None:
+            raise StoreError("InvalidStore", "profile lacks restore rebind authority")
 
     def __init__(
         self, path: Path, repository: RepositoryId, timeout: float, read_only: bool

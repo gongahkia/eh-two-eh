@@ -8,7 +8,7 @@ from typing import Self
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
-from . import codec
+from . import codec, rebound_restore_schema
 from . import managed_rebind_schema as schema
 from . import observation as obs
 from .attachment_control import AttachmentSealId, NativeKey
@@ -60,7 +60,7 @@ class _WriterMetadata(_ManagedWriterMetadata):
     _install_schema = staticmethod(schema.install)
 
     def _require_in_place_binding(
-        self, db: sqlite3.Connection, space: WorkspaceId
+        self, db: sqlite3.Connection, space: WorkspaceId, rebind: bytes | None
     ) -> None:
         if (
             db.execute(
@@ -267,6 +267,13 @@ class ManagedRebindReader(ManagedCaptureReader):
             ),
         )
 
+    def inspect_capture_attachment(
+        self, space: WorkspaceId
+    ) -> AttachmentEvidence | None:
+        metadata = self._metadata
+        with metadata._reader(), metadata._connection() as db:
+            return _capture_binding(db, metadata._claim_evidence(db, space))
+
 
 class ManagedRebindStore(ManagedCaptureStore):
     @classmethod
@@ -400,15 +407,142 @@ class ManagedRebindStore(ManagedCaptureStore):
     def _capture_attachment(
         self, db: sqlite3.Connection, space: WorkspaceId
     ) -> AttachmentEvidence | None:
-        evidence = super()._capture_attachment(db, space)
-        if evidence is None or evidence.seal is None:
-            return evidence
+        return _capture_binding(db, super()._capture_attachment(db, space))
+
+
+def _capture_binding(
+    db: sqlite3.Connection,
+    evidence: AttachmentEvidence | None,
+) -> AttachmentEvidence | None:
+    if evidence is None or evidence.seal is None:
+        return evidence
+    volume = _volume(db, evidence)
+    active = None if volume is None else _latest(db, evidence, volume)
+    return evidence if active is None else _project(evidence, active.scope)
+
+
+def _restore_binding(
+    metadata: _AttachmentMetadata,
+    db: sqlite3.Connection,
+    space: WorkspaceId,
+    intent: bytes,
+    rebind: bytes | None,
+) -> AttachmentEvidence | None:
+    row = db.execute(
+        "SELECT rebind FROM restore_rebind WHERE intent=?", (intent,)
+    ).fetchone()
+    if row != (None if rebind is None else (rebind,)):
+        raise StoreError("InvalidStore", "restore intent rebind projection changed")
+    if rebind is None:
+        return metadata._claim_evidence(db, space)
+    evidence = _active(metadata, db, space)
+    volume = _volume(db, evidence)
+    key = db.execute(
+        """SELECT p.key FROM rebind_activation a JOIN rebind_plan p ON p.id=a.plan
+           WHERE a.space=? AND a.plan=?""",
+        (space.raw, rebind),
+    ).fetchone()
+    if volume is None or key is None:
+        raise StoreError("InvalidStore", "stored restore rebind is unavailable")
+    plan = _lookup(db, evidence, key[0], volume)
+    if plan is None or plan.identity.raw != rebind:
+        raise StoreError("InvalidStore", "stored restore rebind identity changed")
+    return _project(evidence, plan.scope)
+
+
+class _ReboundReaderMetadata(_ReaderMetadata):
+    _compact_restore_observation = True
+    profile = rebound_restore_schema.PROFILE
+    _marker_prefix = rebound_restore_schema.MARKER
+    _expected_schema = staticmethod(rebound_restore_schema.expected_schema)
+
+    def _restore_attachment(
+        self,
+        db: sqlite3.Connection,
+        space: WorkspaceId,
+        intent: bytes,
+        rebind: bytes | None,
+    ) -> AttachmentEvidence | None:
+        return _restore_binding(self, db, space, intent, rebind)
+
+
+class _ReboundWriterMetadata(_WriterMetadata):
+    _compact_restore_observation = True
+    profile = rebound_restore_schema.PROFILE
+    _marker_prefix = rebound_restore_schema.MARKER
+    _expected_schema = staticmethod(rebound_restore_schema.expected_schema)
+    _install_schema = staticmethod(rebound_restore_schema.install)
+
+    def _restore_attachment(
+        self,
+        db: sqlite3.Connection,
+        space: WorkspaceId,
+        intent: bytes,
+        rebind: bytes | None,
+    ) -> AttachmentEvidence | None:
+        return _restore_binding(self, db, space, intent, rebind)
+
+    def _restore_intent_attachment(
+        self, db: sqlite3.Connection, space: WorkspaceId
+    ) -> tuple[AttachmentEvidence | None, bytes | None]:
+        evidence = self._claim_evidence(db, space)
+        if evidence is None:
+            return None, None
         volume = _volume(db, evidence)
-        if volume is None:
-            return evidence
-        active = _latest(db, evidence, volume)
+        active = None if volume is None else _latest(db, evidence, volume)
         if active is None:
-            return evidence
-        # Observation revalidates every native key and the original marker.
-        # Another boot or unique mount ID requires a fresh confirmation.
-        return _project(evidence, active.scope)
+            return evidence, None
+        return _project(evidence, active.scope), active.identity.raw
+
+    def _record_restore_binding(
+        self,
+        db: sqlite3.Connection,
+        space: WorkspaceId,
+        intent: bytes,
+        rebind: bytes | None,
+    ) -> None:
+        if rebind is not None:
+            db.execute("INSERT INTO restore_rebind VALUES(?,?)", (intent, rebind))
+
+    def _require_in_place_binding(
+        self, db: sqlite3.Connection, space: WorkspaceId, rebind: bytes | None
+    ) -> None:
+        _, current = self._restore_intent_attachment(db, space)
+        if current != rebind:
+            raise StoreError(
+                "Stale", "restore plan uses an obsolete attachment generation"
+            )
+
+
+class ReboundRestoreReader(ManagedRebindReader):
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(
+            _ReboundReaderMetadata.open(
+                path, repository, timeout=timeout, read_only=True
+            )
+        )
+
+
+class ReboundRestoreStore(ManagedRebindStore):
+    @classmethod
+    def initialize(
+        cls, path: Path, repository: RepositoryId, *, timeout: float = 1
+    ) -> Self:
+        return cls(_ReboundWriterMetadata.initialize(path, repository, timeout=timeout))
+
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(_ReboundWriterMetadata.open(path, repository, timeout=timeout))
+
+
+def managed_store_types(
+    profile: str,
+) -> tuple[type[ManagedCaptureStore], type[ManagedCaptureReader]]:
+    if profile == "managed":
+        return ManagedCaptureStore, ManagedCaptureReader
+    if profile == "managed-rebind":
+        return ManagedRebindStore, ManagedRebindReader
+    if profile == "managed-rebind-restore":
+        return ReboundRestoreStore, ReboundRestoreReader
+    raise ValueError("a managed profile is required")

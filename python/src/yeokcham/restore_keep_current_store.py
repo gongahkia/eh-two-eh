@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Self
 
 from . import restore_keep_current_schema
-from .attachment_control import _array
 from .attachment_reader import _AttachmentMetadata
 from .errors import ContentError
 from .identities import ContentId, RepositoryId, WorkspaceId
@@ -47,7 +46,11 @@ from .restore_recovery_store import (
     _RecoveryWriterMetadata,
     _requalify,
 )
-from .restore_staged_plan import _decode_control, _digest, _observation_prefix
+from .restore_staged_plan import (
+    _digest,
+    _observation_prefix,
+    decode_observation,
+)
 
 _SUCCESS = OperationAction.RECOVERY_MATERIALIZE
 _PAUSE = OperationAction.RECOVERY_MATERIALIZE_PAUSE
@@ -168,8 +171,10 @@ def _load(
     try:
         observation = _read_evidence(metadata, ContentId(row.observation))
         original = _read_evidence(metadata, draft.observation)
-        old = _array(_decode_control(original), 12)
-        new = _array(_decode_control(observation), 12)
+        old = decode_observation(original, compact=context.inputs.compact_observation)
+        new = decode_observation(
+            observation, compact=context.inputs.compact_observation
+        )
         proof = _proof(confirmed, row.serial - 1, observation)
         if (
             _digest(b"observation", b"v2", original) != draft.intent.observation

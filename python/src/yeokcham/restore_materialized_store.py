@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Self
 
 from . import content, restore_materialized_schema
-from .attachment_control import _array
 from .attachment_reader import _AttachmentMetadata
 from .errors import ContentError
 from .identities import ContentId, RepositoryId, SnapshotId, WorkspaceId
@@ -45,8 +44,8 @@ from .restore_prepared_store import _check_reserved, _expected_serial
 from .restore_staged_plan import (
     _LIMITS,
     _MAX_CONTROL,
-    _decode_control,
     _observation_prefix,
+    decode_observation,
 )
 
 
@@ -196,7 +195,9 @@ def _load_materialized(
         )
         if observation is None:
             raise ValueError("observation exceeds the control bound")
-        fields = _array(_decode_control(observation), 12)
+        fields = decode_observation(
+            observation, compact=context.inputs.compact_observation
+        )
         if fields[:6] != _observation_prefix(context.inputs, state) or fields[9:11] != [
             0,
             _LIMITS,

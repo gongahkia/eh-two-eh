@@ -42,6 +42,7 @@ class StageInputs:
     operation: RestoreOperation
     attachment: AttachmentEvidence
     checkpoint: RetentionCheckpoint
+    compact_observation: bool = False
 
     @property
     def binding(self) -> AttachmentBinding:
@@ -86,6 +87,62 @@ def _decode_control(raw: bytes) -> codec.Value:
                 "unsupported restore control scalar",
             )
     return value
+
+
+def encode_observation(inputs: StageInputs, observation: list[codec.Value]) -> bytes:
+    if not inputs.compact_observation:
+        return _encode(observation)
+    # The approved root in the header supplies boot, mount and device for
+    # every entry. Keep per-entry kind and handle without repeating scope.
+    root = inputs.binding.keys[-1].value()
+    rows: list[codec.Value] = []
+    for value in _array(observation[11]):
+        path, image, size, modified, changed = _array(value, 5)
+        key, mode, reference = _array(image, 3)
+        native = _array(key, 8)
+        require(
+            native[:5] == root[:5] and native[6] == root[6],
+            Code.INTEGRITY,
+            "compact observation native scope differs",
+        )
+        rows.append(
+            [path, [[native[5], native[7]], mode, reference], size, modified, changed]
+        )
+    return _encode([2, 2, *observation[2:11], rows])
+
+
+def decode_observation(raw: bytes, *, compact: bool | None = None) -> list[codec.Value]:
+    value = _array(_decode_control(raw), 12)
+    require(
+        value[0] == 2
+        and value[1] in (1, 2)
+        and (compact is None or (value[1] == 2) == compact),
+        Code.INVALID_CONTENT,
+        "restore observation format",
+    )
+    if value[1] == 1:
+        return value
+    binding = AttachmentBinding.parse(value[4])
+    root = binding.keys[-1].value()
+    encoded = _array(value[11])
+    require(
+        len(encoded) <= DEFAULT_LIMITS.entries,
+        Code.RESOURCE_LIMIT,
+        "restore observation entry count",
+    )
+    rows: list[codec.Value] = []
+    for entry in encoded:
+        path, image, size, modified, changed = _array(entry, 5)
+        key, mode, reference = _array(image, 3)
+        kind, handle = _array(key, 2)
+        require(
+            type(kind) is int and kind in (0, 1, 2),
+            Code.INVALID_CONTENT,
+            "compact observation native kind",
+        )
+        native: list[codec.Value] = [*root[:5], kind, root[6], _bytes(handle, 20, 20)]
+        rows.append([path, [native, mode, reference], size, modified, changed])
+    return [2, 1, *value[2:11], rows]
 
 
 def _digest(kind: bytes, version: bytes, raw: bytes) -> bytes:
@@ -146,9 +203,10 @@ def check_observation_budget(
         [*_observation_prefix(inputs), None, None, 0, 0, _LIMITS, []]
     )
     # Each row's only variable item count is the number of raw path components.
-    row = _control_items(
-        [[], [inputs.binding.keys[-1].value(), 0, b""], None, None, None]
+    key: list[codec.Value] = (
+        [0, b""] if inputs.compact_observation else inputs.binding.keys[-1].value()
     )
+    row = _control_items([[], [key, 0, b""], None, None, None])
     roots = {action.path for action in actions}
 
     def count(state: StageState) -> tuple[int, dict[RawPath, int]]:
@@ -315,13 +373,15 @@ def build_plan(
     stage_keys = _keys(staged.evidence, generation)
     proof = _observation(inputs, working, live, live_keys)
     if historical is not None:
-        previous = _array(_decode_control(historical.observation), 12)
+        previous = decode_observation(
+            historical.observation, compact=inputs.compact_observation
+        )
         if proof[:6] != previous[:6] or proof[9:] != previous[9:]:
             raise ContentError(
                 Code.INTEGRITY, "live preimage identity or attributes changed"
             )
         proof[6:9] = previous[6:9]
-    observation = _encode(proof)
+    observation = encode_observation(inputs, proof)
     actions = _actions(inputs, paths, live_keys, stage_keys, generation)
     plan = _encode(
         [
@@ -359,7 +419,7 @@ def decode_plan(
     scoped = inputs.binding.keys[-1].scope
     stage = NativeKey.parse(_decode_control(generation), kind=2)
     require(stage.scope == scoped, Code.INVALID_CONTENT, "restore stage scope")
-    observed = _array(_decode_control(observation), 12)
+    observed = decode_observation(observation, compact=inputs.compact_observation)
     require(
         observed[:6] == _observation_prefix(inputs) and observed[9:11] == [0, _LIMITS],
         Code.INVALID_CONTENT,

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Self
 
 from . import content, restore_recovery_schema
-from .attachment_control import _array
 from .attachment_reader import _AttachmentMetadata
 from .errors import Code, ContentError
 from .identities import ContentId, RepositoryId, SnapshotId, WorkspaceId
@@ -46,7 +45,7 @@ from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _expected_serial
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntent, RecoveryMode
 from .restore_recovery_native import stage_digest, survey_recovery
-from .restore_staged_plan import _decode_control, _digest
+from .restore_staged_plan import _digest, decode_observation
 
 _ORIGINS = (
     OperationAction.CANCEL_PAUSE,
@@ -328,10 +327,12 @@ def _requalify(
     live_wire, retained_wire = _verify_recovery_pins(
         metadata, context, draft, number, pairs, earlier
     )
-    stored = _array(_decode_control(live_wire), 12)
+    stored = decode_observation(live_wire, compact=context.inputs.compact_observation)
     keys = verify_numbered_stages(metadata, context, draft.retained_stages, sync=sync)
     with survey_recovery(metadata, context, sync=sync, numbered_keys=keys) as fresh:
-        observed = _array(_decode_control(fresh.observation), 12)
+        observed = decode_observation(
+            fresh.observation, compact=context.inputs.compact_observation
+        )
         if (
             fresh.stage.snapshot != draft.stage_state
             or fresh.stage_evidence != retained_wire

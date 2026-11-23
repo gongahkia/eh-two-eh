@@ -15,8 +15,8 @@ from threading import Event
 
 from .errors import ContentError
 from .identities import RepositoryId, WorkspaceId
-from .managed_capture import ManagedCaptureReader, ManagedCaptureStore, ManagedStatus
-from .managed_rebind import ManagedRebindReader, ManagedRebindStore
+from .managed_capture import ManagedStatus
+from .managed_rebind import managed_store_types
 from .managed_watch import DirectoryHints, WatchTree
 from .object_files import StoreError, private_stat
 from .observation import ObservationEvidence, _fd
@@ -26,7 +26,7 @@ from .observation import ObservationEvidence, _fd
 class ManagedRepository:
     path: Path
     identity: RepositoryId
-    rebind: bool = False
+    profile: str = "managed"
 
 
 @dataclass(frozen=True)
@@ -96,9 +96,7 @@ def _work(job: _Job) -> _Result | _WorkerRefused:
         )
 
     try:
-        writer_type = (
-            ManagedRebindStore if job.repository.rebind else ManagedCaptureStore
-        )
+        writer_type, _ = managed_store_types(job.repository.profile)
         with writer_type.open(job.repository.path, job.repository.identity) as writer:
             status = writer.reconcile_managed(job.space, on_observed=evidence)
     except (StoreError, ContentError, OSError) as error:
@@ -107,8 +105,7 @@ def _work(job: _Job) -> _Result | _WorkerRefused:
 
 
 def _spaces(repository: ManagedRepository) -> tuple[WorkspaceId, ...]:
-    reader_type = ManagedRebindReader if repository.rebind else ManagedCaptureReader
-    writer_type = ManagedRebindStore if repository.rebind else ManagedCaptureStore
+    writer_type, reader_type = managed_store_types(repository.profile)
     try:
         with reader_type.open(repository.path, repository.identity) as reader:
             return reader.managed_spaces()

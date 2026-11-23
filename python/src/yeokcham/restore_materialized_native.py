@@ -23,7 +23,7 @@ from .restore_apply_native import (
     _Sample,
 )
 from .restore_stage import StageState, load_state, surveyed
-from .restore_staged_plan import _encode, _keys, _observation
+from .restore_staged_plan import _keys, _observation, encode_observation
 
 
 class MaterializationProblem(StoreError):
@@ -228,6 +228,7 @@ class NativeMaterialization(NativeApplication):
                         "target", "whole target changed during retained survey"
                     )
                 self._recheck_retained(retained)
-                return _encode(
-                    _observation(self.inputs, fresh.state, fresh.observed, fresh.keys)
+                return encode_observation(
+                    self.inputs,
+                    _observation(self.inputs, fresh.state, fresh.observed, fresh.keys),
                 )

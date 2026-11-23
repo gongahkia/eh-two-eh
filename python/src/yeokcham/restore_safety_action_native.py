@@ -28,6 +28,7 @@ from .restore_staged_plan import (
     _encode,
     _keys,
     _timestamp,
+    decode_observation,
 )
 
 
@@ -41,7 +42,7 @@ class _Entry:
 
 def _live_inventory(wire: bytes) -> dict[obs.RawPath, _Entry]:
     result = {}
-    for raw in _array(_array(_decode_control(wire), 12)[11]):
+    for raw in _array(decode_observation(wire)[11]):
         path, image, _, modified, changed = _array(raw, 5)
         result[decode_path(path)] = _Entry(
             decode_image(image), _stamp(modified), _stamp(changed)

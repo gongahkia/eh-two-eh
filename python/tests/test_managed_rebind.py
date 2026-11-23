@@ -13,12 +13,16 @@ import pytest
 from test_restore_executor_qualification import REPO, SPACE, attached, stage
 from test_restore_symlink_qualification import save_sample
 from yeokcham import _attachment_linux as native
+from yeokcham import codec
 from yeokcham.managed_rebind import (
     ManagedRebindReader,
     ManagedRebindStore,
     RebindPlanId,
+    ReboundRestoreReader,
+    ReboundRestoreStore,
 )
 from yeokcham.object_files import StoreError
+from yeokcham.restore_staged_plan import decode_observation
 
 
 def _command(path, *args):
@@ -34,6 +38,12 @@ def _command(path, *args):
         REPO.hex(),
         *args,
     ]
+
+
+def _rebound_command(path, *args):
+    cmd = _command(path, *args)
+    cmd[4] = "managed-rebind-restore"
+    return cmd
 
 
 def _namespace(bwrap, phase, *arguments):
@@ -282,6 +292,83 @@ def test_restore_takes_ownership_after_preview_then_competing_confirms(tmp_path)
         assert (work / "file").read_bytes() == b"current"
 
 
+def test_restore_uses_the_confirmed_successor_and_fences_the_old_plan(tmp_path):
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        pytest.skip("mount namespace fixture requires bubblewrap")
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        receipt,
+    ):
+        store.enroll_rebind(SPACE)
+        file = work / "file"
+        file.write_bytes(b"target")
+        target = save_sample(store, work, tmp_path / "target", b"target")
+        file.write_bytes(b"current")
+        source = save_sample(store, work, tmp_path / "current", b"current")
+        previous = stage(store, path, work, receipt, target, b"obsolete")
+        assert previous.operation.plan.intent.rebind is None
+    result = subprocess.run(
+        _namespace(
+            bwrap,
+            "restore-bound",
+            path,
+            work,
+            target.capture.sequence,
+            source.capture.sequence,
+            previous.staged.identity.hex(),
+        ),
+        capture_output=True,
+        timeout=180,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert file.read_bytes() == b"target"
+
+
+def _restore_bound(path, work, target, source, previous):
+    def run(*arguments, rc=0):
+        result = subprocess.run(
+            _rebound_command(path, *arguments),
+            capture_output=True,
+            timeout=55,
+            check=False,
+        )
+        assert result.returncode == rc, (result.stdout, result.stderr)
+        return json.loads(result.stdout or result.stderr)
+
+    space = SPACE.hex()
+    candidate = run("rebind-plan", space, "--key", "mount")
+    run("rebind-confirm", space, "--key", "mount", "--confirm", candidate["confirm"])
+    assert run("restore-status", space, "--key", "obsolete")["serial"] == 0
+    stale = run("restore", space, "--key", "obsolete", "--confirm", previous, rc=1)
+    assert stale["code"] == "Stale", stale
+    assert (work / "file").read_bytes() == b"current"
+    plan = run("restore-plan", space, "--key", "new", "--save", target)
+    with ReboundRestoreReader.open(path, REPO) as reader:
+        old = reader.inspect_plan(SPACE, b"obsolete")
+        current = reader.inspect_plan(SPACE, b"new")
+        assert old.intent.source == current.intent.source
+        assert old.intent.source.sequence == int(source)
+        assert old.intent.target == current.intent.target
+        assert old.identity != current.identity
+        assert current.intent.rebind.hex() == candidate["confirm"]
+        staged = reader.inspect_staged(SPACE, b"new")
+        wire = codec.decode(staged.observation)
+        assert wire[:2] == [2, 2]
+        assert wire[11][0][0] == [b"file"]
+        assert len(wire[11][0][1][0]) == 2
+        decoded = decode_observation(staged.observation, compact=True)
+        assert len(decoded[11][0][1][0]) == 8
+    done = run("restore", space, "--key", "new", "--confirm", plan["confirm"])
+    assert done["status"] == "Done"
+    assert run("restore", space, "--key", "new", "--confirm", plan["confirm"]) == done
+    assert run("history", space)["cursor"] == int(target)
+    assert (work / "file").read_bytes() == b"target"
+
+
 def _race(path):
     with ManagedRebindStore.open(path, REPO) as store:
         plans = [(key, store.plan_rebind(SPACE, key)) for key in (b"a", b"b")]
@@ -319,6 +406,8 @@ if __name__ == "__main__":
         _remounted(*map(Path, sys.argv[2:]))
     elif sys.argv[1] == "race":
         _race(Path(sys.argv[2]))
+    elif sys.argv[1] == "restore-bound":
+        _restore_bound(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
     else:
         _, _, path_arg, plan_id, boundary = sys.argv
         with ManagedRebindStore.open(Path(path_arg), REPO) as interrupted:

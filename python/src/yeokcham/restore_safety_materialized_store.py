@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Self
 
 from . import restore_safety_materialized_schema
-from .attachment_control import _array
 from .attachment_reader import _AttachmentMetadata
 from .errors import ContentError
 from .identities import ContentId, RepositoryId, SnapshotId, WorkspaceId
@@ -66,7 +65,11 @@ from .restore_safety_moves_store import (
 from .restore_safety_native import safety_stage_digest
 from .restore_safety_ready_store import SafetyReady, _read_ready
 from .restore_safety_ready_store import _row as _ready_row
-from .restore_staged_plan import _LIMITS, _decode_control, _observation_prefix
+from .restore_staged_plan import (
+    _LIMITS,
+    _observation_prefix,
+    decode_observation,
+)
 
 _SUCCESS = OperationAction.RECOVERY_SAFETY_MATERIALIZE
 _PAUSE = OperationAction.RECOVERY_SAFETY_MATERIALIZE_PAUSE
@@ -237,7 +240,7 @@ def _load(
     intent = coverage.ready.plan.intent
     retained, _ = retained_snapshot(coverage.actions)
     observation = _read_evidence(metadata, ContentId(record.observation))
-    wire = _array(_decode_control(observation), 12)
+    wire = decode_observation(observation, compact=context.inputs.compact_observation)
     proof = coverage.proof(record.serial - 1, retained, observation)
     if (
         (record.generation, record.intent, record.state, record.retained)

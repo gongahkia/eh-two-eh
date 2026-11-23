@@ -84,7 +84,9 @@ def _lookup(
             or _projection(intent) != row
         ):
             raise StoreError("InvalidStore", "restore intent projection changed")
-        attachment = metadata._claim_evidence(db, space)
+        attachment = metadata._restore_attachment(
+            db, space, intent.identity.raw, intent.rebind
+        )
         if (
             attachment is None
             or attachment.phase is not RecordedPhase.ACTIVATION
@@ -104,7 +106,7 @@ def _lookup(
 
 
 def _current_intent(
-    metadata: _AttachmentMetadata,
+    metadata: _WritableMetadata,
     db: sqlite3.Connection,
     expected: SpaceState,
     attachment: AttachmentReceipt,
@@ -116,7 +118,7 @@ def _current_intent(
         raise StoreError("Stale", "restore intent Space preimage changed")
     if expected.cursor is None:
         raise ContentError(Code.UNAVAILABLE, "restore intent requires a current Save")
-    evidence = metadata._claim_evidence(db, space)
+    evidence, rebind = metadata._restore_intent_attachment(db, space)
     if (
         evidence is None
         or evidence.phase is not RecordedPhase.ACTIVATION
@@ -148,6 +150,7 @@ def _current_intent(
         next_sequence=expected.next_sequence,
         target=target,
         target_state=target_state,
+        rebind=rebind,
     ), evidence
 
 
@@ -240,7 +243,6 @@ class RestorePlanStore(AttachmentWriter):
             with metadata._connection(read_only=False) as db:
                 retained = _lookup(metadata, db, space, key)
                 if retained is None:
-                    metadata._require_in_place_binding(db, space)
                     intent, evidence = _current_intent(
                         metadata, db, expected, attachment, target, target_state
                     )
@@ -285,6 +287,9 @@ class RestorePlanStore(AttachmentWriter):
                 db.execute(
                     "INSERT INTO restore_plan_intent VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (projection[0], space.raw, key, *projection[1:]),
+                )
+                metadata._record_restore_binding(
+                    db, space, intent.identity.raw, intent.rebind
                 )
             with metadata._connection() as db:
                 result = _lookup(metadata, db, space, key)

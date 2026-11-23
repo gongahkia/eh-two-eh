@@ -244,7 +244,9 @@ class RestoreRetentionStore(RestoreOperationStore):
                     )
                 retained = _lookup_checkpoint(db, operation, capture_key)
                 if retained is None:
-                    metadata._require_in_place_binding(db, space)
+                    metadata._require_in_place_binding(
+                        db, space, operation.plan.intent.rebind
+                    )
                     if operation.progress.phase in (
                         OperationPhase.COMPLETED,
                         OperationPhase.CANCELLED,
