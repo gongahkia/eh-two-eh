@@ -62,6 +62,56 @@ def cleanup_preserving_error(cleanup: Callable[[], None]) -> Iterator[None]:
         cleanup()
 
 
+_RuntimeStamp = tuple[int, int, int, int, int, int, int, int]
+_runtime_hashes: dict[Path, tuple[_RuntimeStamp, str]] = {}
+
+
+def _runtime_stamp(info: os.stat_result) -> _RuntimeStamp:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+    )
+
+
+def _runtime_hash(path: Path) -> str:
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb"
+    ) as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise StoreError(
+                "UnsupportedRuntime", "SQLite runtime binary must be regular"
+            )
+        stamp = _runtime_stamp(info)
+        # Only cache trusted system files ordinary users cannot edit. Every
+        # open rechecks the descriptor and its pathname before using the hash.
+        cacheable = os.geteuid() != 0 and info.st_uid == 0 and not info.st_mode & 0o022
+        previous = _runtime_hashes.get(path) if cacheable else None
+        digest = (
+            previous[1]
+            if previous is not None and previous[0] == stamp
+            else hashlib.file_digest(file, "sha256").hexdigest()
+        )
+        if (
+            _runtime_stamp(os.fstat(file.fileno())) != stamp
+            or _runtime_stamp(path.stat()) != stamp
+        ):
+            raise StoreError(
+                "UnsupportedRuntime", "SQLite runtime binding changed while checking"
+            )
+        if cacheable:
+            if len(_runtime_hashes) >= 8 and path not in _runtime_hashes:
+                _runtime_hashes.clear()
+            _runtime_hashes[path] = stamp, digest
+        return digest
+
+
 def check_runtime(path: Path) -> None:
     if (
         sys.version_info[:3] != (3, 14, 8)
@@ -92,10 +142,10 @@ def check_runtime(path: Path) -> None:
         != "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcalt1"
         or hashlib.sha256(options.encode()).hexdigest()
         != "b21634e22f921a220f8494a0e551605763d8f3d33e582075f574a42d718a152a"
-        or hashlib.sha256(Path(_sqlite3.__file__).read_bytes()).hexdigest()
+        or _runtime_hash(Path(_sqlite3.__file__))
         != "ed9dc2218de28a5725a171a18b2ae31c9065486bd54361b6cdf598d36682760a"
         or library is None
-        or hashlib.sha256(library.read_bytes()).hexdigest()
+        or _runtime_hash(library)
         != "758544266d5060aff683efcc94ee9abf2625c6ff9d02b70bb6d1296e0ee9128f"
     ):
         raise StoreError(

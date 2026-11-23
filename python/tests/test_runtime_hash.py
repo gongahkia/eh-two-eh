@@ -1,0 +1,55 @@
+"""Check runtime digest reuse against a newly opened binary descriptor."""
+
+import _sqlite3
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+from yeokcham import object_files
+
+
+def test_runtime_hash_reuses_trusted_inode_and_checks_replacement(
+    tmp_path, monkeypatch
+):
+    first = Path(_sqlite3.__file__)
+    second = Path("/usr/bin/true")
+    if os.geteuid() == 0 or any(
+        not path.is_file() or path.stat().st_uid != 0 or path.stat().st_mode & 0o022
+        for path in (first, second)
+    ):
+        pytest.skip("requires trusted system binaries and a non-root test process")
+    alias = tmp_path / "binary"
+    alias.symlink_to(first)
+    calls = []
+    actual = hashlib.file_digest
+
+    def observed(file, digest):
+        calls.append(os.fstat(file.fileno()).st_ino)
+        return actual(file, digest)
+
+    monkeypatch.setattr(hashlib, "file_digest", observed)
+    assert (
+        object_files._runtime_hash(alias)
+        == hashlib.sha256(first.read_bytes()).hexdigest()
+    )
+    assert (
+        object_files._runtime_hash(alias)
+        == hashlib.sha256(first.read_bytes()).hexdigest()
+    )
+    assert len(calls) == 1
+    alias.unlink()
+    alias.symlink_to(second)
+    assert (
+        object_files._runtime_hash(alias)
+        == hashlib.sha256(second.read_bytes()).hexdigest()
+    )
+    assert len(calls) == 2 and calls[0] != calls[1]
+
+
+def test_runtime_hash_rereads_user_owned_contents(tmp_path):
+    path = tmp_path / "mutable.so"
+    path.write_bytes(b"first")
+    assert object_files._runtime_hash(path) == hashlib.sha256(b"first").hexdigest()
+    path.write_bytes(b"later")
+    assert object_files._runtime_hash(path) == hashlib.sha256(b"later").hexdigest()
