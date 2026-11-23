@@ -5,6 +5,7 @@ import os
 import socket
 import stat
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
@@ -15,10 +16,10 @@ from threading import Event
 
 from .errors import ContentError
 from .identities import RepositoryId, WorkspaceId
-from .managed_capture import ManagedStatus
+from .managed_capture import ManagedCaptureStore, ManagedStatus
 from .managed_rebind import managed_store_types
 from .managed_watch import DirectoryHints, WatchTree
-from .object_files import StoreError, private_stat
+from .object_files import StoreError, check_runtime, private_stat
 from .observation import ObservationEvidence, _fd
 
 
@@ -78,6 +79,26 @@ class _WorkerRefused:
     failure: str
 
 
+_worker_stores: OrderedDict[ManagedRepository, ManagedCaptureStore] = OrderedDict()
+
+
+def _worker_store(repository: ManagedRepository) -> ManagedCaptureStore:
+    writer = _worker_stores.get(repository)
+    if writer is not None:
+        writer._metadata._files.check_binding()
+        writer._metadata._marker()
+        check_runtime(repository.path)
+        _worker_stores.move_to_end(repository)
+        return writer
+    writer_type, _ = managed_store_types(repository.profile)
+    writer = writer_type.open(repository.path, repository.identity)
+    _worker_stores[repository] = writer
+    if len(_worker_stores) > 4:
+        _, evicted = _worker_stores.popitem(last=False)
+        evicted.close()
+    return writer
+
+
 def _work(job: _Job) -> _Result | _WorkerRefused:
     watched: WatchTree | None = None
 
@@ -96,10 +117,12 @@ def _work(job: _Job) -> _Result | _WorkerRefused:
         )
 
     try:
-        writer_type, _ = managed_store_types(job.repository.profile)
-        with writer_type.open(job.repository.path, job.repository.identity) as writer:
-            status = writer.reconcile_managed(job.space, on_observed=evidence)
+        writer = _worker_store(job.repository)
+        status = writer.reconcile_managed(job.space, on_observed=evidence)
     except (StoreError, ContentError, OSError) as error:
+        evicted = _worker_stores.pop(job.repository, None)
+        if evicted is not None:
+            evicted.close()
         return _WorkerRefused(str(error))
     return _Result(status, watched)
 

@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from typing import Literal
 
@@ -133,6 +134,33 @@ def _mount_filesystem(target: Path, mountinfo: str) -> str | None:
     return max(matches)[1] if matches else None
 
 
+@cache
+def _check_sqlite_build(version: str, extension: str, library: str) -> None:
+    # Source ID, compile options and STRICT support belong to the verified
+    # binaries loaded in this process. Per-database settings are checked at open.
+    if (
+        version != "3.54.0"
+        or extension
+        != "ed9dc2218de28a5725a171a18b2ae31c9065486bd54361b6cdf598d36682760a"
+        or library != "758544266d5060aff683efcc94ee9abf2625c6ff9d02b70bb6d1296e0ee9128f"
+    ):
+        raise StoreError("UnsupportedRuntime", "SQLite binary profile mismatch")
+    c = sqlite3.connect(":memory:", autocommit=True)
+    try:
+        source = c.execute("select sqlite_source_id()").fetchone()[0]
+        options = "\n".join(sorted(r[0] for r in c.execute("pragma compile_options")))
+        c.execute("create table probe(n integer) strict")
+    finally:
+        c.close()
+    if (
+        source
+        != "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcalt1"
+        or hashlib.sha256(options.encode()).hexdigest()
+        != "b21634e22f921a220f8494a0e551605763d8f3d33e582075f574a42d718a152a"
+    ):
+        raise StoreError("UnsupportedRuntime", "SQLite source/options profile mismatch")
+
+
 def check_runtime(path: Path) -> None:
     if (
         sys.version_info[:3] != (3, 14, 8)
@@ -142,13 +170,6 @@ def check_runtime(path: Path) -> None:
         raise StoreError(
             "UnsupportedRuntime", "only qualified Linux CPython3.14.8/x86_64 profile"
         )
-    c = sqlite3.connect(":memory:", autocommit=True)
-    try:
-        source = c.execute("select sqlite_source_id()").fetchone()[0]
-        options = "\n".join(sorted(r[0] for r in c.execute("pragma compile_options")))
-        c.execute("create table probe(n integer) strict")
-    finally:
-        c.close()
     library = next(
         (
             Path(line.split()[-1])
@@ -157,21 +178,13 @@ def check_runtime(path: Path) -> None:
         ),
         None,
     )
-    if (
-        sqlite3.sqlite_version != "3.54.0"
-        or source
-        != "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcalt1"
-        or hashlib.sha256(options.encode()).hexdigest()
-        != "b21634e22f921a220f8494a0e551605763d8f3d33e582075f574a42d718a152a"
-        or _runtime_hash(Path(_sqlite3.__file__))
-        != "ed9dc2218de28a5725a171a18b2ae31c9065486bd54361b6cdf598d36682760a"
-        or library is None
-        or _runtime_hash(library)
-        != "758544266d5060aff683efcc94ee9abf2625c6ff9d02b70bb6d1296e0ee9128f"
-    ):
-        raise StoreError(
-            "UnsupportedRuntime", "SQLite binary/source/options profile mismatch"
-        )
+    if library is None:
+        raise StoreError("UnsupportedRuntime", "SQLite library mapping missing")
+    _check_sqlite_build(
+        sqlite3.sqlite_version,
+        _runtime_hash(Path(_sqlite3.__file__)),
+        _runtime_hash(library),
+    )
     target = path if path.exists() else path.parent
     if _mount_filesystem(target, Path("/proc/self/mountinfo").read_text()) != "btrfs":
         raise StoreError(
