@@ -356,13 +356,27 @@ class Verifier:
         ):
             raise ValueError("source byte budget must be nonnegative")
         seen: set[StoredObjectId] = set()
+        return self._tree(
+            self._snapshot_root(identity, seen), max_file_bytes, seen, max_source_bytes
+        )
+
+    def snapshot_structure(
+        self, identity: SnapshotId
+    ) -> dict[tuple[bytes, ...], Entry]:
+        """Verify tree metadata and return leaf references without reading leaf contents."""
+        seen: set[StoredObjectId] = set()
+        return self._tree(
+            self._snapshot_root(identity, seen), 0, seen, metadata_only=True
+        )
+
+    def _snapshot_root(self, identity: SnapshotId, seen: set[StoredObjectId]) -> TreeId:
+        if type(identity) is not SnapshotId:
+            raise TypeError("snapshot requires SnapshotId")
         kind, value = self._get(StoredObjectId(identity.raw), seen)
         require(kind == 3, C.INVALID_CONTENT, "not a snapshot")
         schema, root = array(value, 2)
         version(schema)
-        return self._tree(
-            TreeId(reference(root)), max_file_bytes, seen, max_source_bytes
-        )
+        return TreeId(reference(root))
 
     def _tree(
         self,
@@ -370,6 +384,8 @@ class Verifier:
         bound: int,
         seen: set[StoredObjectId],
         remaining: int | None = None,
+        *,
+        metadata_only: bool = False,
     ) -> dict[tuple[bytes, ...], Entry]:
         result = {}
         entries = 0
@@ -437,13 +453,16 @@ class Verifier:
                         "file mode",
                     )
                     content_id = ContentId(target)
-                    verified = self._content(content_id, bound, False, seen, remaining)
-                    if remaining is not None:
-                        remaining -= verified.length
+                    data = None
+                    if not metadata_only:
+                        verified = self._content(
+                            content_id, bound, False, seen, remaining
+                        )
+                        data = verified.data
+                        if remaining is not None:
+                            remaining -= verified.length
                     assert type(mode) is int
-                    result[new_path] = Entry(
-                        "file", Mode(mode), verified.data, content_id
-                    )
+                    result[new_path] = Entry("file", Mode(mode), data, content_id)
 
         walk(identity, (), frozenset())
         return result
