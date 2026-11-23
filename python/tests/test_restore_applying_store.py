@@ -189,6 +189,35 @@ def test_modified_retained_inode_cannot_be_acknowledged(operation, monkeypatch):
         store.resume_applying(SPACE, key=KEY, expected_serial=5)
 
 
+@pytest.mark.parametrize("location", ["ancestor", "moving-directory"])
+def test_late_ignore_rule_pauses_before_moving_directory(
+    operation, monkeypatch, location
+):
+    store, path, work, original, _, _, confirm = operation
+    begin(store, confirm)
+    live = work / "convert"
+    slot = prepared.generation(path, original) / "0"
+    live_inode, stage_inode = live.stat().st_ino, slot.stat().st_ino
+    if location == "ancestor":
+        rules, data = work / ".yeokchamignore", b"convert/\n"
+    else:
+        rules, data = live / ".yeokchamignore", b"original-link\n"
+
+    def activate(event):
+        if event == "restore-action-before-rename":
+            rules.write_bytes(data)
+
+    monkeypatch.setattr(store._metadata, "_event", activate)
+    blocked = step(store, 2)
+    assert blocked.operation.progress.phase is OperationPhase.PAUSED
+    assert blocked.pair is None
+    assert live.stat().st_ino == live_inode
+    assert os.readlink(live / "original-link") == "../f"
+    assert slot.stat().st_ino == stage_inode
+    assert slot.read_bytes() == b"directory becomes file"
+    assert rules.read_bytes() == data
+
+
 def test_late_exchange_substitution_keeps_the_original_and_foreign_entry(
     operation, monkeypatch
 ):

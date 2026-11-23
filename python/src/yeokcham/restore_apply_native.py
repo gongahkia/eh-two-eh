@@ -51,6 +51,28 @@ def _fsync(fd: int) -> None:
         raise ApplySyncError(error) from error
 
 
+def _check_inert_rules(directory: int) -> None:
+    name = obs._IGNORE
+    try:
+        pin = linux.open_at(directory, name, linux.PIN)
+    except FileNotFoundError:
+        return
+    with obs._fd(pin):
+        stamp = obs._stamp(os.fstat(pin))
+        if not stat.S_ISREG(stamp.mode) or stamp.links != 1 or stamp.size > 65536:
+            raise StoreError("RecoveryRequired", "restore ignore file is unsupported")
+        with obs._fd(linux.open_at(directory, name, linux.REGULAR)) as fd:
+            obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
+            data = b"".join(obs._feeds(fd, stamp.size, (name,)))
+            obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
+        with obs._fd(linux.open_at(directory, name, linux.PIN)) as member:
+            obs._same(obs._stamp(os.fstat(member)), stamp, (name,))
+        if not obs._inert_ignore(data):
+            raise StoreError(
+                "RecoveryRequired", "active ignore rule before restore move"
+            )
+
+
 @dataclass(frozen=True)
 class _Sample:
     image: NativeImage
@@ -140,7 +162,7 @@ class NativeApplication:
     @contextmanager
     def _descriptors(
         self, action: RestoreAction, keys: dict[obs.RawPath, NativeKey]
-    ) -> Iterator[tuple[int, int, int]]:
+    ) -> Iterator[tuple[int, int, int, tuple[int, ...]]]:
         with (
             ExitStack() as stack,
             self.binding() as chain,
@@ -150,6 +172,7 @@ class NativeApplication:
             ) as generation,
         ):
             parent = chain[-1]
+            ancestors = [parent]
             if self.private._key(parent) != keys[()]:
                 raise StoreError("RecoveryRequired", "live restore root changed")
             for index, name in enumerate(action.path[:-1], 1):
@@ -162,6 +185,7 @@ class NativeApplication:
                     raise StoreError(
                         "RecoveryRequired", "live restore ancestry changed"
                     )
+                ancestors.append(parent)
             if self.private._key(parent) != action.parent:
                 raise StoreError("RecoveryRequired", "live action parent changed")
             if (
@@ -171,7 +195,7 @@ class NativeApplication:
                 != self.numbered
             ):
                 raise StoreError("RecoveryRequired", "ambiguous restore generation")
-            yield chain[0], parent, generation
+            yield chain[0], parent, generation, tuple(ancestors)
 
     def _sample_slot(self, system: int, parent: int, leaf: bytes) -> _Sample | None:
         # the private ordinal is a single leaf, including a verified absence
@@ -233,7 +257,7 @@ class NativeApplication:
                     _at_path(observed.evidence.entries, action.path),
                 )
             )
-            with self._descriptors(action, keys) as (system, parent, stage):
+            with self._descriptors(action, keys) as (system, parent, stage, _):
                 self._check_tree(parent, action.path[-1], live)
                 slot = self._sample_slot(system, stage, action.slot)
                 self._check_tree(stage, action.slot, slot)
@@ -334,6 +358,32 @@ class NativeApplication:
             linux._LIBC.renameat2(source, source_name, dest, dest_name, flags)
         )
 
+    def _check_late_ignore_scope(
+        self,
+        action: RestoreAction,
+        live: int,
+        stage: int,
+        ancestors: tuple[int, ...],
+        pre: _Survey,
+    ) -> None:
+        for directory in ancestors:
+            _check_inert_rules(directory)
+        # A new member or changed rule inside a moved directory invalidates
+        # its sampled inventory. Check both images again at the rename edge.
+        for parent, name, sample in (
+            (live, action.path[-1], pre.live),
+            (stage, action.slot, pre.slot),
+        ):
+            if action.path[-1] == obs._IGNORE:
+                self._check_tree(parent, name, sample)
+                continue
+            try:
+                mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(mode):
+                self._check_tree(parent, name, sample)
+
     def advance(self, action: RestoreAction, proof_serial: int) -> AppliedPair:
         event = self.metadata._event
         with _native_errors(), self._survey(action) as pre:
@@ -342,15 +392,16 @@ class NativeApplication:
                 raise StoreError(
                     "RecoveryRequired", "restore names lack an exact pre- or post-pair"
                 )
-            with self._descriptors(action, pre.keys) as (_, live, stage):
+            with self._descriptors(action, pre.keys) as (_, live, stage, _):
                 self._check_tree(live, action.path[-1], pre.live, sync=True)
                 self._check_tree(stage, action.slot, pre.slot, sync=True)
             # reopen both parents after syncing the sampled images
-            with self._descriptors(action, pre.keys) as (_, live, stage):
+            with self._descriptors(action, pre.keys) as (_, live, stage, ancestors):
                 self._check_tree(live, action.path[-1], pre.live)
                 self._check_tree(stage, action.slot, pre.slot)
                 if classification is PairClass.PRE:
                     event("restore-action-before-rename")
+                    self._check_late_ignore_scope(action, live, stage, ancestors, pre)
                     self._rename(action, live, stage)
                     event("restore-action-renamed")
                 _fsync(live)
