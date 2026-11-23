@@ -26,6 +26,7 @@ StorageCode = Literal[
     "Busy",
     "Stale",
     "RequestMismatch",
+    "DestinationExists",
     "Exhausted",
     "UncertainCommit",
     "RecoveryRequired",
