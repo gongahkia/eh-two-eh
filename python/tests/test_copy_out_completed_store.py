@@ -32,8 +32,8 @@ probe = stages.probe
 
 
 @contextmanager
-def ready(root, kind="small"):
-    with materialized.published(root, kind, store_type=CopyOutCompletedStore) as data:
+def ready(root, kind="small", *, store_type=CopyOutCompletedStore):
+    with materialized.published(root, kind, store_type=store_type) as data:
         store, path, live, dest, target, recorded, staged, publication = data
         proof = materialized.materialize(store, recorded)
         yield store, path, live, dest, target, recorded, staged, publication, proof

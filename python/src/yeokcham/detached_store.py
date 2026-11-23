@@ -63,6 +63,7 @@ Write = Literal[
     "copy-out-result-pause",
     "copy-out-completed",
     "copy-out-completion-pause",
+    "copy-out-cleanup",
     "restore-operation",
     "restore-retention",
     "restore-stage",
