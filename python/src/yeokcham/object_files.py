@@ -380,7 +380,7 @@ class ObjectFiles:
         flags = (
             (os.O_RDONLY if read_only else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK
         )
-        if not read_only and name.startswith("workspace-"):
+        if not read_only and name.startswith(("workspace-", "workflow-sign-")):
             flags |= os.O_CREAT
         fd = os.open(name, flags, 0o600, dir_fd=self.locks)
         with cleanup_preserving_error(lambda: os.close(fd)):

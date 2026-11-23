@@ -14,7 +14,7 @@ from .authority_bundle import (
     verify_authority_extension,
 )
 from .composition import Path, valid_path
-from .errors import Code, require
+from .errors import Code, ContentError, require
 from .identities import Identity, RecordId, RepositoryId, SnapshotId
 from .public_projection import Resolver, changed_scope
 from .publication_preview import SavedPublicationPreview
@@ -102,11 +102,85 @@ class CandidateIntent:
         )
         return _DOMAIN + body
 
+    @classmethod
+    def parse(cls, raw: bytes) -> "CandidateIntent":
+        require(
+            raw.startswith(_DOMAIN),
+            Code.UNSUPPORTED,
+            "reference candidate signing domain",
+        )
+        fields = codec.decode(raw[len(_DOMAIN) :], max_bytes=_MAX_BODY, max_depth=5)
+        version, repo, topic, previous, basis, state, scope, epoch, author = (
+            content.array(fields, 9)
+        )
+        require(
+            type(version) is int and version == 2,
+            Code.UNSUPPORTED,
+            "reference candidate version",
+        )
+        kind, parent, basis_state = content.array(basis, 3)
+        if type(kind) is not int or kind not in (0, 1) or type(scope) is not list:
+            raise ContentError(
+                Code.INVALID_CONTENT, "unsupported reference basis or scope"
+            )
+        repository = RepositoryId(content.reference(repo))
+        if type(topic) is not bytes or len(topic) != 16:
+            raise ContentError(Code.INVALID_CONTENT, "reference Topic identity")
+        paths = []
+        for path in scope:
+            if type(path) is not list or not all(type(part) is bytes for part in path):
+                raise ContentError(
+                    Code.INVALID_CONTENT, "reference path component type"
+                )
+            paths.append(tuple(part for part in path if isinstance(part, bytes)))
+        result = cls(
+            repository,
+            TopicId(topic),
+            None if previous is None else RecordId(content.reference(previous)),
+            VerifiedBasis(
+                repository,
+                BasisKind(kind),
+                RecordId(content.reference(parent)),
+                SnapshotId(content.reference(basis_state)),
+            ),
+            SnapshotId(content.reference(state)),
+            tuple(paths),
+            EpochId(content.reference(epoch)),
+            content.reference(author),
+        )
+        require(
+            result.signing_bytes() == raw,
+            Code.NONCANONICAL,
+            "reference candidate intent bytes",
+        )
+        return result
+
 
 @dataclass(frozen=True)
 class SignedCandidate:
     intent: CandidateIntent
     signature: bytes
+
+    def encode(self) -> bytes:
+        require(
+            type(self.signature) is bytes and len(self.signature) == 64,
+            Code.INVALID_CONTENT,
+            "candidate signature width",
+        )
+        return codec.encode([self.intent.signing_bytes(), self.signature])
+
+    @classmethod
+    def decode(cls, raw: bytes) -> "SignedCandidate":
+        body, signature = content.array(
+            codec.decode(raw, max_bytes=_MAX_BODY + 256, max_items=3, max_depth=2), 2
+        )
+        if (
+            type(body) is not bytes
+            or type(signature) is not bytes
+            or len(signature) != 64
+        ):
+            raise ContentError(Code.INVALID_ENCODING, "candidate envelope fields")
+        return cls(CandidateIntent.parse(body), signature)
 
     @property
     def identity(self) -> RecordId:
@@ -122,6 +196,35 @@ class VerifiedCandidate:
     packet: SnapshotPacket
 
 
+def candidate_intent(
+    preview: SavedPublicationPreview,
+    *,
+    topic: TopicId,
+    previous: RecordId | None,
+    basis: VerifiedBasis,
+    authority: AuthorityBundle,
+    expected_epoch: EpochId,
+    author: bytes,
+) -> CandidateIntent:
+    require(
+        preview.repository == authority.repository == basis.repository
+        and preview.projection.basis == basis.state,
+        Code.INTEGRITY,
+        "candidate basis differs from the approved Save projection",
+    )
+    authority.admission_key(expected_epoch, author, Permission.PUBLISH)
+    return CandidateIntent(
+        preview.repository,
+        topic,
+        previous,
+        basis,
+        preview.projection.result,
+        preview.projection.scope,
+        expected_epoch,
+        author,
+    )
+
+
 def sign_candidate(
     preview: SavedPublicationPreview,
     *,
@@ -132,22 +235,14 @@ def sign_candidate(
     expected_epoch: EpochId,
     signer: ExternalEd25519Signer,
 ) -> SignedCandidate:
-    require(
-        preview.repository == authority.repository == basis.repository
-        and preview.projection.basis == basis.state,
-        Code.INTEGRITY,
-        "candidate basis differs from the approved Save projection",
-    )
-    authority.admission_key(expected_epoch, signer.public_key, Permission.PUBLISH)
-    intent = CandidateIntent(
-        preview.repository,
-        topic,
-        previous,
-        basis,
-        preview.projection.result,
-        preview.projection.scope,
-        expected_epoch,
-        signer.public_key,
+    intent = candidate_intent(
+        preview,
+        topic=topic,
+        previous=previous,
+        basis=basis,
+        authority=authority,
+        expected_epoch=expected_epoch,
+        author=signer.public_key,
     )
     return SignedCandidate(intent, signer.sign_exact(intent.signing_bytes()))
 

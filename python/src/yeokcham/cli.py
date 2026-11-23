@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from threading import Event
 
+from . import reference_workflow_cli
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -61,7 +62,13 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="yeokcham-v2")
     parser.add_argument(
         "--profile",
-        choices=("local", "managed", "managed-rebind", "managed-rebind-restore"),
+        choices=(
+            "local",
+            "managed",
+            "managed-rebind",
+            "managed-rebind-restore",
+            "reference-workflow",
+        ),
         default="local",
     )
     parser.add_argument("--store", required=True, type=Path)
@@ -191,6 +198,7 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         metavar=("STORE", "REPOSITORY"),
     )
+    reference_workflow_cli.configure(commands)
     return parser
 
 
@@ -852,7 +860,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         managed = args.profile != "local"
-        if args.command.startswith("rebind-"):
+        if args.command.startswith("workflow-"):
+            result = reference_workflow_cli.run(args)
+        elif args.command.startswith("rebind-"):
             result = _rebind_command(args)
         elif args.command == "ignore-explain":
             result = _ignore_explain(args)

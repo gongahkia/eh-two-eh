@@ -549,4 +549,11 @@ def managed_store_types(
         return ManagedRebindStore, ManagedRebindReader
     if profile == "managed-rebind-restore":
         return ReboundRestoreStore, ReboundRestoreReader
+    if profile == "reference-workflow":
+        from .reference_workflow_store import (
+            ReferenceWorkflowReader,
+            ReferenceWorkflowStore,
+        )
+
+        return ReferenceWorkflowStore, ReferenceWorkflowReader
     raise ValueError("a managed profile is required")
