@@ -29,6 +29,10 @@ def test_runtime_hash_reuses_trusted_inode_and_checks_replacement(
         return actual(file, digest)
 
     monkeypatch.setattr(hashlib, "file_digest", observed)
+    monkeypatch.setattr(object_files, "_runtime_hashes", {})
+    assert object_files._runtime_hash(first) == object_files._runtime_hash(first)
+    system_calls = 1 if first.parent in object_files._SYSTEM_RUNTIME_DIRS else 2
+    assert len(calls) == system_calls
     assert (
         object_files._runtime_hash(alias)
         == hashlib.sha256(first.read_bytes()).hexdigest()
@@ -37,14 +41,14 @@ def test_runtime_hash_reuses_trusted_inode_and_checks_replacement(
         object_files._runtime_hash(alias)
         == hashlib.sha256(first.read_bytes()).hexdigest()
     )
-    assert len(calls) == 1
+    assert len(calls) == system_calls + 2
     alias.unlink()
     alias.symlink_to(second)
     assert (
         object_files._runtime_hash(alias)
         == hashlib.sha256(second.read_bytes()).hexdigest()
     )
-    assert len(calls) == 2 and calls[0] != calls[1]
+    assert len(calls) == system_calls + 3 and calls[-2] != calls[-1]
 
 
 def test_runtime_hash_rereads_user_owned_contents(tmp_path):

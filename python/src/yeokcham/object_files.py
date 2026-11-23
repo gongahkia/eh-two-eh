@@ -64,6 +64,9 @@ def cleanup_preserving_error(cleanup: Callable[[], None]) -> Iterator[None]:
 
 _RuntimeStamp = tuple[int, int, int, int, int, int, int, int]
 _runtime_hashes: dict[Path, tuple[_RuntimeStamp, str]] = {}
+_SYSTEM_RUNTIME_DIRS = frozenset(
+    {Path("/usr/lib"), Path("/usr/lib/python3.14/lib-dynload")}
+)
 
 
 def _runtime_stamp(info: os.stat_result) -> _RuntimeStamp:
@@ -91,7 +94,12 @@ def _runtime_hash(path: Path) -> str:
         stamp = _runtime_stamp(info)
         # Only cache trusted system files ordinary users cannot edit. Every
         # open rechecks the descriptor and its pathname before using the hash.
-        cacheable = os.geteuid() != 0 and info.st_uid == 0 and not info.st_mode & 0o022
+        cacheable = (
+            path.parent in _SYSTEM_RUNTIME_DIRS
+            and os.geteuid() != 0
+            and info.st_uid == 0
+            and not info.st_mode & 0o022
+        )
         previous = _runtime_hashes.get(path) if cacheable else None
         digest = (
             previous[1]
