@@ -70,7 +70,7 @@ def observe_attached(
     protected: frozenset[obs.NativeIdentity] = frozenset(),
     include_native_keys: bool = False,
     use_ignore_rules: bool = False,
-    fixed_root_rules: bytes | None = None,
+    fixed_rules: obs.FixedRules | None = None,
 ) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
     """Observe an exact admitted binding while excluding its authenticated marker."""
     root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
@@ -93,6 +93,6 @@ def observe_attached(
         protected,
         root_metadata=native._META,
         native_key=key if include_native_keys else None,
-        use_ignore_rules=use_ignore_rules or fixed_root_rules is not None,
-        fixed_root_rules=fixed_root_rules,
+        use_ignore_rules=use_ignore_rules or fixed_rules is not None,
+        fixed_rules=fixed_rules,
     )

@@ -15,7 +15,7 @@ from .identities import RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .observation import ObservationRefused, RawPath
 from .private_store import _key, _workspace_id
-from .restore_ignore import active_root_rules
+from .restore_ignore import retained_rules
 from .restore_operation_progress import MAX_SERIAL, OperationPhase, RestoreOperationId
 from .restore_operation_store import (
     RestoreOperation,
@@ -276,7 +276,7 @@ class RestoreRetentionStore(RestoreOperationStore):
                 evidence.claim,
                 evidence.seal,
                 protected=metadata._protected_directories(),
-                fixed_root_rules=active_root_rules(target, metadata._files.read)
+                fixed_rules=retained_rules(target, metadata._files.read)
                 if metadata._fixed_restore_ignore
                 else None,
             ) as observed:

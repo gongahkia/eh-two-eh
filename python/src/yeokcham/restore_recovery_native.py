@@ -191,7 +191,7 @@ def survey_recovery(
             attachment.seal,
             include_native_keys=True,
             protected=metadata._protected_directories(),
-            fixed_root_rules=context.inputs.ignore_rules,
+            fixed_rules=context.inputs.ignore_rules,
         ) as live_result,
         ExitStack() as fresh_live_lifetime,
     ):
@@ -236,7 +236,7 @@ def survey_recovery(
                             attachment.seal,
                             include_native_keys=True,
                             protected=metadata._protected_directories(),
-                            fixed_root_rules=context.inputs.ignore_rules,
+                            fixed_rules=context.inputs.ignore_rules,
                         )
                     )
                 )

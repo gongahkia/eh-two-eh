@@ -95,7 +95,7 @@ class NativeMaterialization(NativeApplication):
                 seal,
                 protected=self.protected,
                 include_native_keys=True,
-                fixed_root_rules=self.inputs.ignore_rules,
+                fixed_rules=self.inputs.ignore_rules,
             ) as result,
         ):
             observed = surveyed(result)

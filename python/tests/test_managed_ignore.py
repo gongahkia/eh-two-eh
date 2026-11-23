@@ -273,11 +273,13 @@ def test_fixed_active_scope_refuses_directory_moves_and_late_rule_changes(tmp_pa
         ignored.write_bytes(b"never moved")
         nested_rules = extra / ".yeokchamignore"
         nested_rules.write_bytes(b"*.nested\n")
-        with pytest.raises(StoreError, match="active nested restore rules"):
+        with pytest.raises(StoreError, match="retained restore rules changed"):
             stage(store, path, work, attachment, target, b"unsafe")
         assert nested_rules.read_bytes() == b"*.nested\n"
         nested_rules.unlink()
-        with pytest.raises(ContentError, match="existing file exchanges"):
+        with pytest.raises(
+            ContentError, match="restrict in-place restore to leaf actions"
+        ):
             stage(store, path, work, attachment, target, b"unsafe")
         assert ignored.read_bytes() == b"never moved"
         ignored.unlink()
@@ -297,6 +299,43 @@ def test_fixed_active_scope_refuses_directory_moves_and_late_rule_changes(tmp_pa
         assert paused.operation.progress.phase is OperationPhase.PAUSED
         assert live.read_bytes() == b"current"
         assert rules.read_bytes() == body + b"tracked\n"
+
+
+def test_retained_nested_rules_allow_visible_additions_and_removals(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        folder = work / "nested"
+        folder.mkdir()
+        rule = folder / ".yeokchamignore"
+        rule.write_bytes(b"*.tmp\n")
+        protected = folder / "private.tmp"
+        protected.write_bytes(b"outside the restore")
+        inode = protected.stat().st_ino
+        installed, removed = folder / "installed", folder / "removed"
+        installed.write_bytes(b"chosen")
+        target = store.save_attached(SPACE, b"target")
+        installed.unlink()
+        removed.write_bytes(b"retain this")
+        store.save_attached(SPACE, b"current")
+        restore = stage(store, path, work, attachment, target)
+        assert len(restore.staged.actions) == 2
+        restore.prepare()
+        serial = restore.apply_all()
+        restore.materialize(serial)
+        restore.commit(serial + 1)
+        done = restore.complete(serial + 2)
+        assert done.operation.progress.phase is OperationPhase.COMPLETED
+        assert installed.read_bytes() == b"chosen"
+        assert not removed.exists()
+        assert (protected.stat().st_ino, protected.read_bytes()) == (
+            inode,
+            b"outside the restore",
+        )
+        assert rule.read_bytes() == b"*.tmp\n"
 
 
 @pytest.mark.parametrize("mode", ("keep-current", "restore-safety"))
@@ -353,7 +392,7 @@ def test_explicit_recovery_from_partial_restore_with_fixed_rules(tmp_path, mode)
 
         original = (SPACE.hex(), "--key", "restore", "--serial", "4")
         rejected = run("restore-recovery-plan", *original, "--mode", mode, rc=1)
-        assert "restore root rules changed" in rejected["error"]
+        assert "retained restore rules changed" in rejected["error"]
         rules.write_bytes(body)
         plan = run("restore-recovery-plan", *original, "--mode", mode)
         request = ("restore-recover", *original, "--confirm", plan["confirm"])

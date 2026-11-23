@@ -8,7 +8,13 @@ from .attachment_control import AttachmentBinding, NativeKey, _array, _bytes, _d
 from .attachment_reader import AttachmentEvidence
 from .errors import Code, ContentError, require
 from .identities import Identity, SnapshotId
-from .observation import DEFAULT_LIMITS, ObservationEvidence, ObservedDirectory, RawPath
+from .observation import (
+    DEFAULT_LIMITS,
+    FixedRules,
+    ObservationEvidence,
+    ObservedDirectory,
+    RawPath,
+)
 from .restore_operation_progress import MAX_SERIAL
 from .restore_operation_store import RestoreOperation
 from .restore_retention_store import RetentionCheckpoint
@@ -43,7 +49,7 @@ class StageInputs:
     attachment: AttachmentEvidence
     checkpoint: RetentionCheckpoint
     compact_observation: bool = False
-    ignore_rules: bytes | None = None
+    ignore_rules: FixedRules | None = None
 
     @property
     def binding(self) -> AttachmentBinding:

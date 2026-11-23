@@ -20,6 +20,7 @@ from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
 from .ignore_rules import IgnoreBudget, IgnoreRule, IgnoreSyntax, parse_rules, winner
 
 RawPath = tuple[bytes, ...]
+FixedRules = dict[RawPath, bytes]
 NativeIdentity = tuple[int, int]
 Resolver = Callable[[StoredObjectId], bytes | None]
 _Bind = Callable[[], AbstractContextManager[tuple[int, ...]]]
@@ -394,7 +395,7 @@ class _Scan:
         native_key: Callable[[int], NativeKey] | None = None,
         use_ignore_rules: bool = False,
         copy_ignore_bytes: bool = False,
-        fixed_root_rules: bytes | None = None,
+        fixed_rules: FixedRules | None = None,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -404,7 +405,7 @@ class _Scan:
         self.native_key = native_key
         self.use_ignore_rules = use_ignore_rules
         self.copy_ignore_bytes = copy_ignore_bytes
-        self.fixed_root_rules = fixed_root_rules
+        self.fixed_rules = fixed_rules
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -415,6 +416,13 @@ class _Scan:
     def snapshot(self, root: int) -> SnapshotId:
         tree = self.directory(root, (), False)
         assert tree is not None
+        if (
+            self.fixed_rules is not None
+            and {path[:-1] for path in self.rule_digests} != self.fixed_rules.keys()
+        ):
+            raise _Refusal(
+                "IgnoreUnsupported", (), "retained restore rule inventory changed"
+            )
         raw = content.encode_snapshot(tree)
         identity = codec.object_id(raw)
         self.detached.put(identity, raw)
@@ -485,11 +493,8 @@ class _Scan:
                 _same(self._checked_stamp(fd, path), start, path)
             with _fd(native.open_at(parent, _IGNORE, native.PIN)) as member:
                 _same(self._checked_stamp(member, path), start, path)
-        if self.fixed_root_rules is not None:
-            if not base and data != self.fixed_root_rules:
-                raise _Refusal("IgnoreUnsupported", path, "restore root rules changed")
-            if base and not _inert_ignore(data):
-                raise _Refusal("IgnoreUnsupported", path, "active nested restore rules")
+        if self.fixed_rules is not None and data != self.fixed_rules.get(base):
+            raise _Refusal("IgnoreUnsupported", path, "retained restore rules changed")
         digest = hashlib.sha256(data).digest()
         if recheck and self.rule_digests[path] != digest:
             raise _Refusal("Unstable", path, "ignore rules changed")
@@ -527,9 +532,15 @@ class _Scan:
         if recheck and names != self.memberships[path]:
             raise _Refusal("Unstable", path, "directory membership changed")
         self.memberships[path] = names
-        if self.fixed_root_rules is not None and not path and _IGNORE not in names:
+        if (
+            self.fixed_rules is not None
+            and path in self.fixed_rules
+            and _IGNORE not in names
+        ):
             raise _Refusal(
-                "IgnoreUnsupported", (_IGNORE,), "restore root rules disappeared"
+                "IgnoreUnsupported",
+                (*path, _IGNORE),
+                "retained restore rules disappeared",
             )
         rules = inherited
         if self.use_ignore_rules and _IGNORE in names:
@@ -540,16 +551,15 @@ class _Scan:
                 continue
             child = self._entry(fd, name, path + (name,), recheck, rules)
             if (
-                self.fixed_root_rules is not None
-                and not path
+                self.fixed_rules is not None
                 and name == _IGNORE
                 and not recheck
                 and child is None
             ):
                 raise _Refusal(
                     "IgnoreUnsupported",
-                    (_IGNORE,),
-                    "restore root rules exclude themselves",
+                    (*path, _IGNORE),
+                    "retained restore rules exclude themselves",
                 )
             if child is not None:
                 rows.append(child)
@@ -709,7 +719,7 @@ def _observe_bound(
     native_key: Callable[[int], NativeKey] | None = None,
     use_ignore_rules: bool = False,
     copy_ignore_bytes: bool = False,
-    fixed_root_rules: bytes | None = None,
+    fixed_rules: FixedRules | None = None,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -729,7 +739,7 @@ def _observe_bound(
                             native_key,
                             use_ignore_rules,
                             copy_ignore_bytes,
-                            fixed_root_rules,
+                            fixed_rules,
                         )
                         try:
                             with _operation(()):

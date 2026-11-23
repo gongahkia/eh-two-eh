@@ -51,14 +51,16 @@ def _fsync(fd: int) -> None:
         raise ApplySyncError(error) from error
 
 
-def _check_restore_rules(directory: int, expected: bytes | None) -> None:
+def _check_restore_rules(
+    directory: int, expected: bytes | None, *, fixed: bool = False
+) -> None:
     name = obs._IGNORE
     try:
         pin = linux.open_at(directory, name, linux.PIN)
     except FileNotFoundError:
         if expected is not None:
             raise StoreError(
-                "RecoveryRequired", "restore root ignore file disappeared"
+                "RecoveryRequired", "retained restore rules disappeared"
             ) from None
         return
     with obs._fd(pin):
@@ -71,9 +73,9 @@ def _check_restore_rules(directory: int, expected: bytes | None) -> None:
             obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
         with obs._fd(linux.open_at(directory, name, linux.PIN)) as member:
             obs._same(obs._stamp(os.fstat(member)), stamp, (name,))
-        if expected is not None and data != expected:
-            raise StoreError("RecoveryRequired", "restore root ignore rules changed")
-        if expected is None and not obs._inert_ignore(data):
+        if fixed and data != expected:
+            raise StoreError("RecoveryRequired", "retained restore rules changed")
+        if not fixed and not obs._inert_ignore(data):
             raise StoreError(
                 "RecoveryRequired", "active ignore rule before restore move"
             )
@@ -253,7 +255,7 @@ class NativeApplication:
             seal,
             protected=self.protected,
             include_native_keys=True,
-            fixed_root_rules=self.inputs.ignore_rules,
+            fixed_rules=self.inputs.ignore_rules,
         ) as result:
             observed = surveyed(result)
             state = load_state(observed.snapshot, observed.resolve)
@@ -376,9 +378,12 @@ class NativeApplication:
         ancestors: tuple[int, ...],
         pre: _Survey,
     ) -> None:
+        rules = self.inputs.ignore_rules
         for depth, directory in enumerate(ancestors):
             _check_restore_rules(
-                directory, self.inputs.ignore_rules if depth == 0 else None
+                directory,
+                None if rules is None else rules.get(action.path[:depth]),
+                fixed=rules is not None,
             )
         # A new member or changed rule inside a moved directory invalidates
         # its sampled inventory. Check both images again at the rename edge.
