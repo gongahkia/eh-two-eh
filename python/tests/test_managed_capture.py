@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 
 import pytest
 import test_restore_executor_qualification as executor
@@ -75,6 +76,30 @@ def test_blocked_observation_keeps_last_completed_save_and_recovers(space):
     recovered = store.reconcile_managed(SPACE)
     assert recovered.failure is None
     assert recovered.last_capture != first.last_capture
+
+
+def test_input_read_retries_through_the_admitted_writer_for_a_hot_journal(
+    space, monkeypatch
+):
+    store, _, work, _ = space
+    store.register_managed(SPACE)
+    (work / "file").write_bytes(b"fixture")
+    actual = store._metadata._connection
+    modes = []
+
+    @contextmanager
+    def journal(*, read_only=True):
+        modes.append(read_only)
+        if len(modes) == 1:
+            assert read_only
+            raise StoreError("RecoveryRequired", "hot attachment journal")
+        with actual(read_only=read_only) as db:
+            yield db
+
+    monkeypatch.setattr(store._metadata, "_connection", journal)
+    status = store.reconcile_managed(SPACE)
+    assert modes[:2] == [True, False]
+    assert status.failure is None and status.last_capture is not None
 
 
 def test_prepared_restore_blocks_observation_and_other_space_can_save(

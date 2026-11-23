@@ -4,7 +4,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -12,6 +12,7 @@ from typing import Self
 from . import managed_capture_schema as schema
 from .attached_observation import observe_attached
 from .attachment_reader import AttachmentEvidence, RecordedPhase, _AttachmentMetadata
+from .attachment_writer import _WritableMetadata
 from .copy_out_recovery_store import (
     CopyOutRecoveryReader,
     CopyOutRecoveryStore,
@@ -77,6 +78,20 @@ def _registered(metadata: _AttachmentMetadata) -> tuple[WorkspaceId, ...]:
             WorkspaceId(row[0])
             for row in db.execute("SELECT space FROM managed_capture ORDER BY space")
         )
+
+
+@contextmanager
+def _capture_inputs(metadata: _WritableMetadata) -> Iterator[sqlite3.Connection]:
+    # Input inspection needs the verified image. Open a writer only if a
+    # journal appeared after admission and needs the admitted recovery path.
+    with ExitStack() as opened:
+        try:
+            db = opened.enter_context(metadata._connection())
+        except StoreError as error:
+            if error.code != "RecoveryRequired":
+                raise
+            db = opened.enter_context(metadata._connection(read_only=False))
+        yield db
 
 
 class ManagedCaptureReader(CopyOutRecoveryReader):
@@ -341,7 +356,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
         with metadata._writer(space):
             status = None
             try:
-                with metadata._connection(read_only=False) as db:
+                with _capture_inputs(metadata) as db:
                     status = _managed(metadata, db, space)
                     if status is None:
                         raise ContentError(
