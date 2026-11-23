@@ -21,7 +21,13 @@ from .reference_workflow_store import (
     _ReviewGuard,
     _Trust,
 )
-from .review_policy import DecisionKind, PrincipalId, ReviewSubject, assess_reviews
+from .review_policy import (
+    DecisionKind,
+    PrincipalId,
+    ReviewDecision,
+    ReviewSubject,
+    assess_reviews,
+)
 from .review_reference import (
     _DECISION,
     ReviewRoster,
@@ -285,11 +291,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                 statement, signature, verified_roster=policy.roster, expected=subject
             )
             if not any(previous[0] == fact.identity.raw for previous in rows):
-                self._assessment(
-                    policy,
-                    subject,
-                    (*rows, (fact.identity.raw, statement.signing_bytes(), signature)),
-                )
+                self._assessment(current, candidate, policy, trust, rows, pending=fact)
             with store._transaction("workflow-review") as db:
                 _check_generation(db, trust.generation)
                 self._check_review(db, guard)
@@ -322,30 +324,58 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
     @staticmethod
     def _decisions(
         db: sqlite3.Connection, subject: ReviewSubject
-    ) -> tuple[tuple[bytes, bytes, bytes], ...]:
+    ) -> tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...]:
         rows = db.execute(
             """
-            SELECT id,wire,signature FROM workflow_review WHERE policy=? AND request=? ORDER BY revision LIMIT 8193
+            SELECT r.id,r.wire,r.signature,p.id,p.wire,p.signature
+            FROM workflow_policy p JOIN workflow_review r ON r.policy=p.id
+            WHERE r.request=? ORDER BY r.revision LIMIT 8193
         """,
-            (subject.context.raw, subject.request.raw),
+            (subject.request.raw,),
         ).fetchall()
         require(
             len(rows) <= 8192, Code.RESOURCE_LIMIT, "workflow review decision budget"
         )
-        return tuple((identity, wire, signature) for identity, wire, signature in rows)
+        return tuple(
+            (identity, wire, signature, policy, rule, seal)
+            for identity, wire, signature, policy, rule, seal in rows
+        )
 
     @staticmethod
     def _assessment(
+        accepted: VerifiedBasis,
+        candidate: SignedCandidate,
         policy: RequiredReview,
-        subject: ReviewSubject,
-        rows: tuple[tuple[bytes, bytes, bytes], ...],
+        trust: _Trust,
+        rows: tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...],
+        *,
+        pending: ReviewDecision | None = None,
     ) -> bool:
+        current = _subject(accepted, candidate, policy)
+        histories = {policy.identity.raw: (policy, current)}
+        known_epochs = {epoch.identity for epoch in trust.bundle.epochs}
         decisions = []
-        for identity, raw, signature in rows:
+        for identity, raw, signature, policy_id, wire, seal in rows:
+            found = histories.get(policy_id)
+            if found is None:
+                prior = RequiredReview.parse(wire)
+                require(
+                    prior.identity.raw == policy_id
+                    and prior.roster.repository == accepted.repository
+                    and prior.roster.epoch in known_epochs,
+                    Code.INTEGRITY,
+                    "historical review policy identity or epoch",
+                )
+                verify_ed25519(trust.bundle.trusted_root, wire, seal)
+                found = histories[policy_id] = (
+                    prior,
+                    _subject(accepted, candidate, prior),
+                )
+            verified, subject = found
             fact = verify_review_statement(
                 _statement(raw),
                 signature,
-                verified_roster=policy.roster,
+                verified_roster=verified.roster,
                 expected=subject,
             )
             require(
@@ -354,8 +384,10 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                 "stored review decision identity",
             )
             decisions.append(fact)
+        if pending is not None:
+            decisions.append(pending)
         return assess_reviews(
-            current=subject,
+            current=current,
             required_counts=(policy.approvals,),
             members=frozenset(principal for _, principal in policy.roster.devices),
             decisions=tuple(decisions),
@@ -370,7 +402,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             rows = self._decisions(db, subject)
             guard = _ReviewGuard(policy.identity, _version(db))
         require(
-            self._assessment(policy, subject, rows),
+            self._assessment(current, candidate, policy, trust, rows),
             Code.UNAVAILABLE,
             "required exact review is incomplete",
         )

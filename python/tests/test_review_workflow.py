@@ -84,9 +84,15 @@ def test_acceptance_rechecks_durable_membership_and_withdrawal(tmp_path):
         store.set_review_policy(policy, root.sign_exact(policy.signing_bytes()))
         subject = store.review_subject(published.identity)
 
-        def record(writer, signer, kind, serial=0, parents=()):
+        def record(writer, signer, kind, serial=0, parents=(), clears=None):
             statement = ReviewStatement(
-                roster.identity, signer.public_key, subject, kind, serial, parents
+                roster.identity,
+                signer.public_key,
+                subject,
+                kind,
+                serial,
+                parents,
+                clears,
             )
             return writer.record_review(
                 statement, signer.sign_exact(statement.signing_bytes())
@@ -111,11 +117,29 @@ def test_acceptance_rechecks_durable_membership_and_withdrawal(tmp_path):
         with pytest.raises(ContentError, match="required exact review is incomplete"):
             store.accept(b"accept", signed)
         withdrawal = record(store, reviewer, DecisionKind.WITHDRAW, 1, (approval,))
-        record(store, reviewer, DecisionKind.APPROVE, 2, (withdrawal,))
-        accepted = store.accept(b"accept", signed)
+        blocker = record(store, reviewer, DecisionKind.BLOCK, 2, (withdrawal,))
+        successor = RequiredReview(policy.identity, roster, 1)
+        store.set_review_policy(successor, root.sign_exact(successor.signing_bytes()))
+        subject = store.review_subject(published.identity)
+        renewed = sign_acceptance(
+            current=basis,
+            selected=selected,
+            authority=authority,
+            expected_epoch=epoch,
+            signer=reviewer,
+            review_context=successor.identity,
+        )
+        record(store, reviewer, DecisionKind.APPROVE, 3, (blocker,))
+        with pytest.raises(ContentError, match="required exact review is incomplete"):
+            store.accept(b"accept", renewed)
+        clearance = record(
+            store, reviewer, DecisionKind.CLEAR, 4, (blocker,), clears=blocker
+        )
+        record(store, reviewer, DecisionKind.APPROVE, 5, (clearance,))
+        accepted = store.accept(b"accept", renewed)
         assert store.accepted() == accepted
         revoked = authority_epoch(root, REPO, 1, epoch, [[author.public_key, 1]])
         store.set_authority(root.public_key, (genesis, revoked))
-        assert store.accept(b"accept", signed) == accepted
+        assert store.accept(b"accept", renewed) == accepted
         with pytest.raises(ContentError, match="current authority epoch"):
             store.set_review_policy(policy, root.sign_exact(policy.signing_bytes()))
