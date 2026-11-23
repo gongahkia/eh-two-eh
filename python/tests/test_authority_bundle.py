@@ -1,10 +1,18 @@
 """Qualify exact historical and current V2 authority with independent signatures."""
 
+import sqlite3
 import subprocess
+from contextlib import closing
 
 import pytest
 from yeokcham import codec
-from yeokcham.authority_bundle import EpochId, Permission, verify_authority_bundle
+from yeokcham.authority_bundle import (
+    AuthorityCheckpoint,
+    EpochId,
+    Permission,
+    verify_authority_bundle,
+    verify_authority_extension,
+)
 from yeokcham.errors import ContentError
 from yeokcham.identities import RepositoryId
 
@@ -105,3 +113,53 @@ def test_proof_refuses_gaps_unsorted_keys_and_invalid_signatures(epoch_signer):
     ):
         with pytest.raises(ContentError, match=problem):
             bundle(genesis, wire)
+
+
+def test_locally_recorded_revocation_survives_valid_but_stale_remote_proof(
+    epoch_signer, tmp_path
+):
+    root, sign = epoch_signer
+    genesis = sign(0, None, [[ALICE, 1]])
+    initial = verify_authority_bundle(
+        repository=REPOSITORY,
+        trusted_root=root,
+        records=(genesis,),
+    )
+    (old,) = initial.heads
+    revoked = sign(1, old, [[BOB, 1]])
+    current = verify_authority_extension(initial.checkpoint, (genesis, revoked))
+    (head,) = current.heads
+    local = tmp_path / "admission.sqlite"
+    with closing(sqlite3.connect(local, autocommit=True)) as db:
+        db.execute("CREATE TABLE trust(repo BLOB, root BLOB, head BLOB)")
+        db.execute("INSERT INTO trust VALUES(?,?,?)", (REPOSITORY.raw, root, head.raw))
+    with closing(sqlite3.connect(local, autocommit=True)) as db:
+        repo, stored_root, recorded = db.execute("SELECT * FROM trust").fetchone()
+    checkpoint = AuthorityCheckpoint(
+        RepositoryId(repo), stored_root, (EpochId(recorded),)
+    )
+    sibling = sign(1, old, [[ALICE, 7]])
+    for valid_but_incomplete in ((genesis,), (genesis, sibling)):
+        verified = verify_authority_bundle(
+            repository=REPOSITORY,
+            trusted_root=root,
+            records=valid_but_incomplete,
+        )
+        assert (
+            verified.admission_key(verified.heads[0], ALICE, Permission.PUBLISH)
+            == ALICE
+        )
+        with pytest.raises(ContentError, match="omits a locally recorded head"):
+            verify_authority_extension(checkpoint, valid_but_incomplete)
+    successor = sign(2, head, [[BOB, 7]])
+    advanced = verify_authority_extension(checkpoint, (successor, revoked, genesis))
+    assert advanced.historical_key(old, ALICE, Permission.PUBLISH) == ALICE
+    with pytest.raises(ContentError, match="exact authority grant"):
+        advanced.admission_key(advanced.heads[0], ALICE, Permission.PUBLISH)
+    fork = verify_authority_extension(
+        checkpoint, (genesis, sibling, revoked, successor)
+    )
+    with pytest.raises(ContentError, match="fork"):
+        fork.admission_key(advanced.heads[0], BOB, Permission.PUBLISH)
+    with pytest.raises(ContentError, match="omits a locally recorded head"):
+        verify_authority_extension(fork.checkpoint, (genesis, revoked, successor))

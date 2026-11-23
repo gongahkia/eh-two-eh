@@ -48,10 +48,38 @@ class AuthorityEpoch:
 
 
 @dataclass(frozen=True)
+class AuthorityCheckpoint:
+    """Repository trust and heads retained from a locally verified bundle."""
+
+    repository: RepositoryId
+    trusted_root: bytes
+    heads: tuple[EpochId, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.repository) is not RepositoryId
+            or type(self.trusted_root) is not bytes
+            or len(self.trusted_root) != 32
+            or type(self.heads) is not tuple
+            or not 1 <= len(self.heads) <= _EPOCHS
+            or any(type(head) is not EpochId for head in self.heads)
+            or any(
+                left.raw >= right.raw for left, right in zip(self.heads, self.heads[1:])
+            )
+        ):
+            raise ValueError("invalid local authority checkpoint")
+
+
+@dataclass(frozen=True)
 class AuthorityBundle:
     repository: RepositoryId
+    trusted_root: bytes
     epochs: tuple[AuthorityEpoch, ...]
     heads: tuple[EpochId, ...]
+
+    @property
+    def checkpoint(self) -> AuthorityCheckpoint:
+        return AuthorityCheckpoint(self.repository, self.trusted_root, self.heads)
 
     def historical_key(
         self, epoch: EpochId, public_key: bytes, permission: Permission
@@ -170,8 +198,29 @@ def verify_authority_bundle(
         heads.discard(parent.identity)
     return AuthorityBundle(
         repository,
+        trusted_root,
         tuple(
             sorted(epochs.values(), key=lambda item: (item.serial, item.identity.raw))
         ),
         tuple(sorted(heads, key=lambda item: item.raw)),
     )
+
+
+def verify_authority_extension(
+    checkpoint: AuthorityCheckpoint, records: tuple[bytes, ...]
+) -> AuthorityBundle:
+    """Accept an incoming proof only if it includes every locally known head."""
+    if type(checkpoint) is not AuthorityCheckpoint:
+        raise TypeError("expected the locally retained authority checkpoint")
+    bundle = verify_authority_bundle(
+        repository=checkpoint.repository,
+        trusted_root=checkpoint.trusted_root,
+        records=records,
+    )
+    observed = {epoch.identity for epoch in bundle.epochs}
+    require(
+        observed.issuperset(checkpoint.heads),
+        Code.UNAVAILABLE,
+        "authority proof omits a locally recorded head",
+    )
+    return bundle
