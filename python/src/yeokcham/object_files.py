@@ -120,6 +120,19 @@ def _runtime_hash(path: Path) -> str:
         return digest
 
 
+def _mount_filesystem(target: Path, mountinfo: str) -> str | None:
+    pathname = os.fspath(target)
+    matches = []
+    for line in mountinfo.splitlines():
+        fields, tail = line.split(" - ", 1)
+        mount = fields.split()[4]
+        if "\\" in mount:
+            mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), mount)
+        if pathname == mount or pathname.startswith(mount.rstrip("/") + "/"):
+            matches.append((len(mount), tail.split()[0]))
+    return max(matches)[1] if matches else None
+
+
 def check_runtime(path: Path) -> None:
     if (
         sys.version_info[:3] != (3, 14, 8)
@@ -160,15 +173,7 @@ def check_runtime(path: Path) -> None:
             "UnsupportedRuntime", "SQLite binary/source/options profile mismatch"
         )
     target = path if path.exists() else path.parent
-    matches = []
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
-        fields, tail = line.split(" - ", 1)
-        mount = Path(
-            re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields.split()[4])
-        )
-        if target == mount or target.is_relative_to(mount):
-            matches.append((len(mount.parts), tail.split()[0]))
-    if not matches or max(matches)[1] != "btrfs":
+    if _mount_filesystem(target, Path("/proc/self/mountinfo").read_text()) != "btrfs":
         raise StoreError(
             "UnsupportedRuntime",
             "only qualified local Btrfs filesystem; tmpfs/network excluded",

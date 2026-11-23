@@ -57,3 +57,22 @@ def test_runtime_hash_rereads_user_owned_contents(tmp_path):
     assert object_files._runtime_hash(path) == hashlib.sha256(b"first").hexdigest()
     path.write_bytes(b"later")
     assert object_files._runtime_hash(path) == hashlib.sha256(b"later").hexdigest()
+
+
+def test_runtime_mount_scope_matches_exact_deepest_escaped_path():
+    mounts = (
+        "1 0 0:1 / / rw - ext4 /dev/root rw\n"
+        "2 1 0:2 / /home rw - btrfs /dev/home rw\n"
+        r"3 2 0:3 / /home/with\040space rw - tmpfs tmpfs rw"
+        "\n"
+        r"4 3 0:2 /existing /home/with\040space/nested rw - btrfs /dev/home rw"
+    )
+    for path, fs in (
+        ("/", "ext4"),
+        ("/homepage", "ext4"),
+        ("/home", "btrfs"),
+        ("/home/with space/file", "tmpfs"),
+        ("/home/with space/nested/file", "btrfs"),
+        ("/home/with space/nested-other", "tmpfs"),
+    ):
+        assert object_files._mount_filesystem(Path(path), mounts) == fs
