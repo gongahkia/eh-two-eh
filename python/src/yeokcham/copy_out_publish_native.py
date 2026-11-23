@@ -51,6 +51,26 @@ class CopyOutPublisher(PrivateCopyOutStage):
             for info in (os.fstat(fd),)
         )
 
+    def verify_installed(self, seal: CopyOutStageBinding, *, sync: bool) -> bytes:
+        """Verify only the owned post-pair; never install or reconstruct a tree."""
+        with (
+            _native_errors(),
+            self._staging(seal) as (_, source),
+            self._destination(self._protected()) as destination,
+        ):
+            with self._bound(seal):
+                pass
+            if sync:
+                os.fsync(source)
+                self.files.event("copy-out-installed-stage-parent-synced")
+                os.fsync(destination)
+                self.files.event("copy-out-installed-destination-parent-synced")
+            evidence = self.verify(seal, sync=sync)
+            with self._bound(seal):
+                pass
+            self.files.event("copy-out-installed-verified")
+            return evidence
+
     def publish(self, seal: CopyOutStageBinding, evidence: bytes) -> bytes:
         """Recheck the exact pre-pair or owned post-pair; never rebuild or replace."""
         protected = self._protected()
