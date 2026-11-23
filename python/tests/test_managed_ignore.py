@@ -271,6 +271,12 @@ def test_fixed_active_scope_refuses_directory_moves_and_late_rule_changes(tmp_pa
         extra.mkdir()
         ignored = extra / "private.tmp"
         ignored.write_bytes(b"never moved")
+        nested_rules = extra / ".yeokchamignore"
+        nested_rules.write_bytes(b"*.nested\n")
+        with pytest.raises(StoreError, match="active nested restore rules"):
+            stage(store, path, work, attachment, target, b"unsafe")
+        assert nested_rules.read_bytes() == b"*.nested\n"
+        nested_rules.unlink()
         with pytest.raises(ContentError, match="existing file exchanges"):
             stage(store, path, work, attachment, target, b"unsafe")
         assert ignored.read_bytes() == b"never moved"
