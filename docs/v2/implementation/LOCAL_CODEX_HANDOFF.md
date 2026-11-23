@@ -10,6 +10,8 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+M2.3B.26 qualifies the current private restore executor against the applicable N01–N15 cases with independent filesystem, SQLite and pinned-content checks. All 15 reference witnesses passed. The historical Python symlink tests cover the exact asset fixture, both histories, process death after exchange and a deliberate byte mismatch. Shared acceptance, absent-destination copy-out and explicit relocation retain their own gates. [Executor qualification](M2_3B26_RESTORE_EXECUTOR_QUALIFICATION.md)
+
 M2.3B.25 adds **Recovery after a partial move** in fresh `attached-restore-partial-recovery-v1` stores. An exact, newly confirmed plan under the original key and current pause serial can choose Keep current files or Restore safety State. Each numbered stage is verified and pinned before its generation is superseded. Done rechecks and keeps all earlier displaced originals before releasing the Space. [Partial Recovery report](M2_3B25_PARTIAL_RECOVERY_REPORT.md) · [Partial Recovery API](../../../python/src/yeokcham/restore_partial_recovery_store.py)
 
 M2.3B.24 records **Done** for **Restore safety State** in fresh `attached-restore-safety-done-v1` stores. The writer verifies and syncs the numbered and earlier retained stages. One transaction records their final evidence, transfers all pins to completed ownership, and releases the Space. The original key and input serial replay the exact receipt after a later Save or restore. [Safety Done report](M2_3B24_RESTORE_SAFETY_DONE_REPORT.md) · [Safety Done API](../../../python/src/yeokcham/restore_safety_done_store.py)
