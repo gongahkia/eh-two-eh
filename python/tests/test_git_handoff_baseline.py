@@ -95,9 +95,9 @@ def _jj_revision(path, selector):
     ).strip()
 
 
-def _kill_after_ack(path, tool):
+def _kill_after_ack(path, tool, role):
     with subprocess.Popen(
-        [sys.executable, __file__, str(path), tool], stdout=subprocess.PIPE
+        [sys.executable, __file__, str(path), tool, role], stdout=subprocess.PIPE
     ) as participant:
         try:
             assert participant.stdout is not None
@@ -108,12 +108,15 @@ def _kill_after_ack(path, tool):
             if participant.poll() is None:
                 participant.kill()
         assert participant.wait(timeout=10) == -signal.SIGKILL
-    assert (path / "answer").read_bytes() == b"B: unpublished continuation\n"
+    assert (
+        path / "answer"
+    ).read_bytes() == f"{role}: unpublished continuation\n".encode()
     assert (path / "scratch").read_bytes() == b"unfinished work\n"
     return exact
 
 
-def test_git_exact_handoff_baseline_after_process_death(tmp_path):
+@pytest.mark.parametrize("cut", "ABC")
+def test_git_exact_handoff_baseline_after_process_death(tmp_path, cut):
     repo = tmp_path / "root"
     repo.mkdir()
     _git(repo, "init", "--quiet", "-b", "trunk")
@@ -123,18 +126,18 @@ def test_git_exact_handoff_baseline_after_process_death(tmp_path):
     worktrees = {role: tmp_path / role for role in "ABC"}
     for role, path in worktrees.items():
         _git(repo, "worktree", "add", "-q", "-b", role, str(path))
-    original = _kill_after_ack(worktrees["B"], "git")
-    assert original == _git(repo, "rev-parse", "B").strip()
-    other = {role: _record_git(worktrees[role], role) for role in "AC"}
-    later = worktrees["B"]
+    original = _kill_after_ack(worktrees[cut], "git", cut)
+    assert original == _git(repo, "rev-parse", cut).strip()
+    other = {role: _record_git(worktrees[role], role) for role in "ABC" if role != cut}
+    later = worktrees[cut]
     _git(later, "add", "answer", "scratch")
     _git(later, "commit", "-qm", "retain later work")
-    assert _git(repo, "rev-parse", "B").strip() != original
+    assert _git(repo, "rev-parse", cut).strip() != original
     archive = _git(repo, "archive", "--format=tar", original.decode("ascii"))
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as output:
         assert sorted(output.getnames()) == ["answer", "current", "run"]
         member = output.extractfile("answer")
-        assert member is not None and member.read() == b"B: complete\n"
+        assert member is not None and member.read() == f"{cut}: complete\n".encode()
         assert output.getmember("current").linkname == "answer"
         assert output.getmember("run").mode & 0o111
     for role, exact in other.items():
@@ -142,7 +145,8 @@ def test_git_exact_handoff_baseline_after_process_death(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("jj") is None, reason="Jujutsu binary unavailable")
-def test_jujutsu_exact_handoff_baseline_after_process_death(tmp_path):
+@pytest.mark.parametrize("cut", "ABC")
+def test_jujutsu_exact_handoff_baseline_after_process_death(tmp_path, cut):
     repo = tmp_path / "root"
     repo.mkdir()
     _jj(repo, "git", "init", "--no-colocate")
@@ -153,10 +157,10 @@ def test_jujutsu_exact_handoff_baseline_after_process_death(tmp_path):
     for role, path in worktrees.items():
         _jj(repo, "workspace", "add", "--name", role, "-r", revision, str(path))
 
-    original = _kill_after_ack(worktrees["B"], "jj")
-    assert original == _jj_revision(repo, "done-B")
-    other = {role: _record_jj(worktrees[role], role) for role in "AC"}
-    later = worktrees["B"]
+    original = _kill_after_ack(worktrees[cut], "jj", cut)
+    assert original == _jj_revision(repo, f"done-{cut}")
+    other = {role: _record_jj(worktrees[role], role) for role in "ABC" if role != cut}
+    later = worktrees[cut]
     _jj(later, "describe", "-m", "retain later work")
     assert _jj_revision(later, "@") != original
     handoff = tmp_path / "handoff"
@@ -166,7 +170,7 @@ def test_jujutsu_exact_handoff_baseline_after_process_death(tmp_path):
         "current",
         "run",
     ]
-    assert (handoff / "answer").read_bytes() == b"B: complete\n"
+    assert (handoff / "answer").read_bytes() == f"{cut}: complete\n".encode()
     assert (handoff / "current").readlink() == Path("answer")
     assert (handoff / "run").stat().st_mode & 0o111
     assert (later / "scratch").read_bytes() == b"unfinished work\n"
@@ -177,8 +181,9 @@ def test_jujutsu_exact_handoff_baseline_after_process_death(tmp_path):
 if __name__ == "__main__":
     work = Path(sys.argv[1])
     record = {"git": _record_git, "jj": _record_jj}[sys.argv[2]]
-    handoff = record(work, "B")
-    (work / "answer").write_bytes(b"B: unpublished continuation\n")
+    role = sys.argv[3]
+    handoff = record(work, role)
+    (work / "answer").write_bytes(f"{role}: unpublished continuation\n".encode())
     (work / "scratch").write_bytes(b"unfinished work\n")
     print(handoff.decode("ascii"), flush=True)
     signal.pause()

@@ -8,21 +8,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from test_local_cli import cmd
 
 
-def _participant(store, work, space, role):
+def _participant(store, work, space, role, cut):
     (work / "answer").write_bytes(f"{role}: complete\n".encode())
     (work / "run").write_bytes(b"#!/bin/sh\ncat answer\n")
     (work / "run").chmod(0o755)
     os.symlink("answer", work / "current")
     key = "handoff\N{SNOWMAN}"
     saved = cmd(store, "save", space, "--key", key)
-    if role == "B":
-        (work / "answer").write_bytes(b"B: unpublished continuation\n")
+    if role == cut:
+        (work / "answer").write_bytes(f"{role}: unpublished continuation\n".encode())
         (work / "scratch").write_bytes(b"unfinished work\n")
     print(json.dumps({"save": saved, "key_hex": key.encode().hex()}), flush=True)
-    if role == "B":
+    if role == cut:
         signal.pause()
 
 
@@ -34,7 +35,9 @@ def _receive(process):
     return json.loads(line)
 
 
-def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
+@pytest.mark.parametrize("cut", "ABC")
+def test_three_space_cli_handoff_after_participant_is_killed(tmp_path, cut):
+    survivors = [role for role in "ABC" if role != cut]
     store = tmp_path / "private"
     parent, stage, exports = (tmp_path / name for name in ("work", "stage", "out"))
     for path in (parent, stage, exports):
@@ -64,7 +67,7 @@ def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
     processes = {}
     receipts = {}
     try:
-        for role in "BAC":
+        for role in (cut, *survivors):
             processes[role] = subprocess.Popen(
                 [
                     sys.executable,
@@ -74,15 +77,16 @@ def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
                     str(parent / role),
                     spaces[role],
                     role,
+                    cut,
                 ],
                 stdout=subprocess.PIPE,
                 text=True,
             )
-            if role == "B":
+            if role == cut:
                 receipts[role] = _receive(processes[role])
                 processes[role].kill()
                 assert processes[role].wait(timeout=15) == -signal.SIGKILL
-        for role in "AC":
+        for role in survivors:
             receipts[role] = _receive(processes[role])
             assert processes[role].wait(timeout=15) == 0
     finally:
@@ -96,41 +100,45 @@ def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
     assert [row["space"] for row in cmd(store, "space-list")["spaces"]] == list(
         spaces.values()
     )
-    b = spaces["B"]
-    handoff = receipts["B"]["save"]
-    assert cmd(store, "save", b, "--key-hex", receipts["B"]["key_hex"]) == handoff
-    later = cmd(store, "save", b, "--key", "capture after interruption")
+    interrupted_space = spaces[cut]
+    handoff = receipts[cut]["save"]
+    assert (
+        cmd(store, "save", interrupted_space, "--key-hex", receipts[cut]["key_hex"])
+        == handoff
+    )
+    later = cmd(store, "save", interrupted_space, "--key", "capture after interruption")
     assert later["save"] != handoff["save"] and later["state"] != handoff["state"]
     changed = cmd(
         store,
         "diff",
-        b,
+        interrupted_space,
         "--from-save",
         str(handoff["save"]),
         "--to-save",
         str(later["save"]),
     )
     assert [entry["path"] for entry in changed["changes"]] == ["answer", "scratch"]
-    a = receipts["A"]["save"]
+    comparison = survivors[0]
+    other = receipts[comparison]["save"]
     across = cmd(
         store,
         "diff",
-        spaces["A"],
+        spaces[comparison],
         "--from-save",
-        str(a["save"]),
+        str(other["save"]),
         "--to-space",
-        b,
+        interrupted_space,
         "--to-save",
         str(handoff["save"]),
     )
-    assert across["from"]["state"] == a["state"]
+    assert across["from"]["state"] == other["state"]
     assert across["to"]["state"] == handoff["state"]
     assert [entry["path"] for entry in across["changes"]] == ["answer"]
     dest = exports / "handoff"
     plan = cmd(
         store,
         "copy-out-plan",
-        b,
+        interrupted_space,
         "--save",
         str(handoff["save"]),
         "--destination",
@@ -138,15 +146,15 @@ def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
         "--key",
         "exact handoff",
     )
-    options = (b, "--plan", plan["plan"], "--key", "exact handoff")
+    options = (interrupted_space, "--plan", plan["plan"], "--key", "exact handoff")
     result = cmd(store, "copy-out", *options)
     assert result["status"] == "Done" and result["save"] == handoff["save"]
     assert cmd(store, "copy-out", *options) == result
     assert sorted(path.name for path in dest.iterdir()) == ["answer", "current", "run"]
-    assert (dest / "answer").read_bytes() == b"B: complete\n"
+    assert (dest / "answer").read_bytes() == f"{cut}: complete\n".encode()
     assert os.readlink(dest / "current") == "answer"
     assert (dest / "run").stat().st_mode & 0o111
-    assert (parent / "B" / "scratch").read_bytes() == b"unfinished work\n"
+    assert (parent / cut / "scratch").read_bytes() == b"unfinished work\n"
 
     for role, space in spaces.items():
         acknowledged = receipts[role]["save"]
@@ -154,9 +162,9 @@ def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
         assert [row["save"] for row in history["saves"]] == [
             seeds[role]["save"],
             acknowledged["save"],
-            *([later["save"]] if role == "B" else []),
+            *([later["save"]] if role == cut else []),
         ]
-        expected = later if role == "B" else acknowledged
+        expected = later if role == cut else acknowledged
         assert cmd(store, "status", space)["cursor"] == {
             "save": expected["save"],
             "state": expected["state"],
