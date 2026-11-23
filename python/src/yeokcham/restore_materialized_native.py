@@ -91,7 +91,11 @@ class NativeMaterialization(NativeApplication):
         with (
             _survey_errors("target"),
             observe_attached(
-                claim, seal, protected=self.protected, include_native_keys=True
+                claim,
+                seal,
+                protected=self.protected,
+                include_native_keys=True,
+                fixed_root_rules=self.inputs.ignore_rules,
             ) as result,
         ):
             observed = surveyed(result)

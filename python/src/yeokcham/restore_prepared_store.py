@@ -18,6 +18,7 @@ from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .observation import RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
+from .restore_ignore import active_root_rules, check_fixed_scope
 from .restore_operation_progress import (
     _RECOVERY_ACTIONS,
     MAX_SERIAL,
@@ -114,6 +115,9 @@ def _stage_inputs(
         attachment,
         saved,
         compact_observation=metadata._compact_restore_observation,
+        ignore_rules=active_root_rules(saved.target, metadata._files.read)
+        if metadata._fixed_restore_ignore
+        else None,
     )
 
 
@@ -209,10 +213,23 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     checkpoint = inputs.checkpoint
     resolve = metadata._files.read
     working = load_state(checkpoint.working, resolve)
-    target = load_state(checkpoint.target, resolve, target=True)
+    target = load_state(
+        checkpoint.target,
+        resolve,
+        target=True,
+        copy_ignore_bytes=inputs.ignore_rules is not None,
+    )
+    if (
+        inputs.ignore_rules is not None
+        and active_root_rules(checkpoint.working, resolve) != inputs.ignore_rules
+    ):
+        raise ContentError(
+            Code.INTEGRITY, "restore rules are not retained in the working State"
+        )
     if checkpoint.baseline not in (checkpoint.working, checkpoint.target):
         metadata._verify(checkpoint.baseline)
     paths, affected = action_paths(working, target)
+    check_fixed_scope(inputs.ignore_rules, paths)
     check_observation_budget(inputs, working, target, paths)
     return _Scope(working, target, paths, affected)
 
@@ -259,6 +276,7 @@ def _survey_plan(
         seal,
         include_native_keys=True,
         protected=metadata._protected_directories(),
+        fixed_root_rules=inputs.ignore_rules,
     ) as live:
         result = build_plan(
             inputs,

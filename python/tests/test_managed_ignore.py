@@ -2,15 +2,21 @@
 
 import json
 import os
+import signal
+import stat
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 from test_managed_service import command
 from test_restore_executor_qualification import REPO, SPACE, attached, stage
+from yeokcham.errors import ContentError
 from yeokcham.ignore_rules import IgnoreBudget, parse_rules, winner
 from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from yeokcham.managed_rebind import ReboundRestoreStore
 from yeokcham.object_files import StoreError
+from yeokcham.restore_operation_progress import OperationPhase
 
 
 def test_bounded_rules_preserve_raw_path_and_source_line():
@@ -162,3 +168,193 @@ def test_managed_save_prunes_excluded_parents_and_keeps_old_history(tmp_path):
         assert blocked.last_capture == followup
         assert blocked.failure[0] == "IgnoreUnsupported"
         assert ".yeokchamignore:2:" in blocked.failure[1]
+
+
+@pytest.mark.parametrize(
+    "cut", (None, "restore-action-before-rename", "restore-action-renamed")
+)
+def test_fixed_active_scope_preserves_ignored_native_entries_and_finishes(
+    tmp_path, cut
+):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rules = work / ".yeokchamignore"
+        body = b"*.tmp\n/private/\n"
+        rules.write_bytes(body)
+        directory = work / "included"
+        directory.mkdir()
+        live = directory / "tracked"
+        live.write_bytes(b"target")
+        target = store.save_attached(SPACE, b"target")
+        live.write_bytes(b"current")
+        preserved = directory / "foreign.tmp"
+        preserved.write_bytes(b"foreign")
+        (work / "private").mkdir()
+        pipe = work / "private" / "unreadable-metadata"
+        os.mkfifo(pipe)
+        store.save_attached(SPACE, b"current")
+        original = {
+            entry: entry.lstat().st_ino for entry in (directory, preserved, pipe, rules)
+        }
+
+        restore = stage(store, path, work, attachment, target)
+        assert len(restore.staged.actions) == 1
+        restore.prepare()
+        restore.begin()
+        if cut:
+            child = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    """
+import os
+import signal
+import sys
+from pathlib import Path
+from yeokcham.identities import RepositoryId, WorkspaceId
+from yeokcham.managed_rebind import ReboundRestoreStore
+path, repo, space, key, cut = sys.argv[1:]
+with ReboundRestoreStore.open(Path(path), RepositoryId.from_hex(repo)) as store:
+    def interrupt(event):
+        if event == cut:
+            os.kill(os.getpid(), signal.SIGKILL)
+    store._metadata._event = interrupt
+    store.apply_next(WorkspaceId.from_hex(space), key=bytes.fromhex(key), expected_serial=2)
+""",
+                    str(path),
+                    REPO.hex(),
+                    SPACE.hex(),
+                    restore.key.hex(),
+                    cut,
+                ],
+                capture_output=True,
+                check=False,
+                timeout=40,
+            )
+            assert child.returncode == -signal.SIGKILL, child.stderr
+            assert live.read_bytes() == (
+                b"target" if cut == "restore-action-renamed" else b"current"
+            )
+        applied = restore.apply(2)
+        assert applied.pair is not None
+        serial = applied.operation.progress.serial
+        assert restore.materialize(serial).operation.progress.serial == serial + 1
+        restore.commit(serial + 1)
+        done = restore.complete(serial + 2)
+        assert done.operation.progress.phase is OperationPhase.COMPLETED
+        assert live.read_bytes() == b"target"
+        assert preserved.read_bytes() == b"foreign"
+        assert rules.read_bytes() == body
+        assert stat.S_ISFIFO(pipe.lstat().st_mode)
+        assert {entry: entry.lstat().st_ino for entry in original} == original
+
+
+def test_fixed_active_scope_refuses_directory_moves_and_late_rule_changes(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rules = work / ".yeokchamignore"
+        body = b"*.tmp\n"
+        rules.write_bytes(body)
+        live = work / "tracked"
+        live.write_bytes(b"target")
+        target = store.save_attached(SPACE, b"target")
+        live.write_bytes(b"current")
+        extra = work / "other"
+        extra.mkdir()
+        ignored = extra / "private.tmp"
+        ignored.write_bytes(b"never moved")
+        with pytest.raises(ContentError, match="existing file exchanges"):
+            stage(store, path, work, attachment, target, b"unsafe")
+        assert ignored.read_bytes() == b"never moved"
+        ignored.unlink()
+        extra.rmdir()
+        store.save_attached(SPACE, b"current")
+        restore = stage(store, path, work, attachment, target, b"safe")
+        restore.prepare()
+        restore.begin()
+
+        def introduce_rule(event):
+            if event == "restore-action-before-rename":
+                rules.write_bytes(body + b"tracked\n")
+
+        store._metadata._event = introduce_rule
+        paused = restore.apply(2)
+        assert paused.pair is None
+        assert paused.operation.progress.phase is OperationPhase.PAUSED
+        assert live.read_bytes() == b"current"
+        assert rules.read_bytes() == body + b"tracked\n"
+
+
+@pytest.mark.parametrize("mode", ("keep-current", "restore-safety"))
+def test_explicit_recovery_from_partial_restore_with_fixed_rules(tmp_path, mode):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rules = work / ".yeokchamignore"
+        body = b"*.tmp\n"
+        rules.write_bytes(body)
+        for name in ("first", "second"):
+            (work / name).write_bytes(b"target")
+        target = store.save_attached(SPACE, b"target")
+        for name in ("first", "second"):
+            (work / name).write_bytes(b"current")
+        store.save_attached(SPACE, b"current")
+        ignored = work / "foreign.tmp"
+        ignored.write_bytes(b"preserved")
+        inode = ignored.stat().st_ino
+        restore = stage(store, path, work, attachment, target, b"restore")
+        restore.prepare()
+        restore.begin()
+        assert restore.apply(2).pair is not None
+
+        def introduce_rule(event):
+            if event == "restore-action-before-rename":
+                rules.write_bytes(body + b"second\n")
+
+        store._metadata._event = introduce_rule
+        paused = restore.apply(3)
+        assert paused.pair is None
+        assert paused.operation.progress.phase is OperationPhase.PAUSED
+
+        def run(*arguments, rc=0):
+            args = [
+                sys.executable,
+                "-B",
+                "-m",
+                "yeokcham",
+                "--profile",
+                "managed-rebind-restore",
+                "--store",
+                str(path),
+                "--repository",
+                REPO.hex(),
+                *arguments,
+            ]
+            result = subprocess.run(args, capture_output=True, check=False, timeout=60)
+            assert result.returncode == rc, (result.stdout, result.stderr)
+            return json.loads(result.stdout or result.stderr)
+
+        original = (SPACE.hex(), "--key", "restore", "--serial", "4")
+        rejected = run("restore-recovery-plan", *original, "--mode", mode, rc=1)
+        assert "restore root rules changed" in rejected["error"]
+        rules.write_bytes(body)
+        plan = run("restore-recovery-plan", *original, "--mode", mode)
+        request = ("restore-recover", *original, "--confirm", plan["confirm"])
+        done = run(*request)
+        assert done["status"] == "Done"
+        assert run(*request) == done
+        expected = b"current" if mode == "restore-safety" else b"target"
+        assert (work / "first").read_bytes() == expected
+        assert (work / "second").read_bytes() == b"current"
+        assert (ignored.read_bytes(), ignored.stat().st_ino) == (b"preserved", inode)

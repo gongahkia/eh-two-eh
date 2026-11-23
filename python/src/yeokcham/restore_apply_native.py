@@ -51,11 +51,15 @@ def _fsync(fd: int) -> None:
         raise ApplySyncError(error) from error
 
 
-def _check_inert_rules(directory: int) -> None:
+def _check_restore_rules(directory: int, expected: bytes | None) -> None:
     name = obs._IGNORE
     try:
         pin = linux.open_at(directory, name, linux.PIN)
     except FileNotFoundError:
+        if expected is not None:
+            raise StoreError(
+                "RecoveryRequired", "restore root ignore file disappeared"
+            ) from None
         return
     with obs._fd(pin):
         stamp = obs._stamp(os.fstat(pin))
@@ -67,7 +71,9 @@ def _check_inert_rules(directory: int) -> None:
             obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
         with obs._fd(linux.open_at(directory, name, linux.PIN)) as member:
             obs._same(obs._stamp(os.fstat(member)), stamp, (name,))
-        if not obs._inert_ignore(data):
+        if expected is not None and data != expected:
+            raise StoreError("RecoveryRequired", "restore root ignore rules changed")
+        if expected is None and not obs._inert_ignore(data):
             raise StoreError(
                 "RecoveryRequired", "active ignore rule before restore move"
             )
@@ -243,7 +249,11 @@ class NativeApplication:
         claim, seal = self.inputs.attachment.claim, self.inputs.attachment.seal
         assert seal is not None
         with observe_attached(
-            claim, seal, protected=self.protected, include_native_keys=True
+            claim,
+            seal,
+            protected=self.protected,
+            include_native_keys=True,
+            fixed_root_rules=self.inputs.ignore_rules,
         ) as result:
             observed = surveyed(result)
             state = load_state(observed.snapshot, observed.resolve)
@@ -366,15 +376,17 @@ class NativeApplication:
         ancestors: tuple[int, ...],
         pre: _Survey,
     ) -> None:
-        for directory in ancestors:
-            _check_inert_rules(directory)
+        for depth, directory in enumerate(ancestors):
+            _check_restore_rules(
+                directory, self.inputs.ignore_rules if depth == 0 else None
+            )
         # A new member or changed rule inside a moved directory invalidates
         # its sampled inventory. Check both images again at the rename edge.
         for parent, name, sample in (
             (live, action.path[-1], pre.live),
             (stage, action.slot, pre.slot),
         ):
-            if action.path[-1] == obs._IGNORE:
+            if self.inputs.ignore_rules is not None or action.path[-1] == obs._IGNORE:
                 self._check_tree(parent, name, sample)
                 continue
             try:

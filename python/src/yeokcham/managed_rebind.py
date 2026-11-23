@@ -452,6 +452,7 @@ def _restore_binding(
 
 class _ReboundReaderMetadata(_ReaderMetadata):
     _compact_restore_observation = True
+    _fixed_restore_ignore = True
     profile = rebound_restore_schema.PROFILE
     _marker_prefix = rebound_restore_schema.MARKER
     _expected_schema = staticmethod(rebound_restore_schema.expected_schema)
@@ -468,6 +469,7 @@ class _ReboundReaderMetadata(_ReaderMetadata):
 
 class _ReboundWriterMetadata(_WriterMetadata):
     _compact_restore_observation = True
+    _fixed_restore_ignore = True
     profile = rebound_restore_schema.PROFILE
     _marker_prefix = rebound_restore_schema.MARKER
     _expected_schema = staticmethod(rebound_restore_schema.expected_schema)

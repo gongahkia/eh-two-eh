@@ -47,6 +47,7 @@ class AttachmentEvidence:
 
 class _AttachmentMetadata(DetachedStore):
     _compact_restore_observation = False
+    _fixed_restore_ignore = False
 
     """Reuse detached logical reads over a bounded, fd-bound SQLite image."""
 

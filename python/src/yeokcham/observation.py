@@ -394,6 +394,7 @@ class _Scan:
         native_key: Callable[[int], NativeKey] | None = None,
         use_ignore_rules: bool = False,
         copy_ignore_bytes: bool = False,
+        fixed_root_rules: bytes | None = None,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -403,6 +404,7 @@ class _Scan:
         self.native_key = native_key
         self.use_ignore_rules = use_ignore_rules
         self.copy_ignore_bytes = copy_ignore_bytes
+        self.fixed_root_rules = fixed_root_rules
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -483,6 +485,11 @@ class _Scan:
                 _same(self._checked_stamp(fd, path), start, path)
             with _fd(native.open_at(parent, _IGNORE, native.PIN)) as member:
                 _same(self._checked_stamp(member, path), start, path)
+        if self.fixed_root_rules is not None:
+            if not base and data != self.fixed_root_rules:
+                raise _Refusal("IgnoreUnsupported", path, "restore root rules changed")
+            if base and not _inert_ignore(data):
+                raise _Refusal("IgnoreUnsupported", path, "active nested restore rules")
         digest = hashlib.sha256(data).digest()
         if recheck and self.rule_digests[path] != digest:
             raise _Refusal("Unstable", path, "ignore rules changed")
@@ -520,6 +527,10 @@ class _Scan:
         if recheck and names != self.memberships[path]:
             raise _Refusal("Unstable", path, "directory membership changed")
         self.memberships[path] = names
+        if self.fixed_root_rules is not None and not path and _IGNORE not in names:
+            raise _Refusal(
+                "IgnoreUnsupported", (_IGNORE,), "restore root rules disappeared"
+            )
         rules = inherited
         if self.use_ignore_rules and _IGNORE in names:
             rules += self._ignore_at(fd, path, recheck)
@@ -528,6 +539,18 @@ class _Scan:
             if not path and name == b".git":
                 continue
             child = self._entry(fd, name, path + (name,), recheck, rules)
+            if (
+                self.fixed_root_rules is not None
+                and not path
+                and name == _IGNORE
+                and not recheck
+                and child is None
+            ):
+                raise _Refusal(
+                    "IgnoreUnsupported",
+                    (_IGNORE,),
+                    "restore root rules exclude themselves",
+                )
             if child is not None:
                 rows.append(child)
         _same(self._checked_stamp(fd, path), start, path)
@@ -686,6 +709,7 @@ def _observe_bound(
     native_key: Callable[[int], NativeKey] | None = None,
     use_ignore_rules: bool = False,
     copy_ignore_bytes: bool = False,
+    fixed_root_rules: bytes | None = None,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -705,6 +729,7 @@ def _observe_bound(
                             native_key,
                             use_ignore_rules,
                             copy_ignore_bytes,
+                            fixed_root_rules,
                         )
                         try:
                             with _operation(()):

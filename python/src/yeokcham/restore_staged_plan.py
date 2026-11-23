@@ -43,6 +43,7 @@ class StageInputs:
     attachment: AttachmentEvidence
     checkpoint: RetentionCheckpoint
     compact_observation: bool = False
+    ignore_rules: bytes | None = None
 
     @property
     def binding(self) -> AttachmentBinding:
