@@ -157,6 +157,7 @@ def _parser() -> argparse.ArgumentParser:
     command("managed-pause", "pause scheduled capture in this Space")
     command("managed-resume", "resume scheduled capture in this Space")
     command("rebind-enroll", "enroll the original managed Space binding")
+    command("rebind-status", "inspect the active managed rebind and its placement")
     command("rebind-plan", "preview a successor managed attachment binding", key=True)
     rebind = command(
         "rebind-confirm", "confirm an exact managed rebind preview", key=True
@@ -735,6 +736,15 @@ def _managed_command(args: argparse.Namespace) -> JsonLine:
 def _rebind_command(args: argparse.Namespace) -> JsonLine:
     if args.profile != "managed-rebind":
         raise ValueError("rebind requires --profile managed-rebind")
+    if args.command == "rebind-status":
+        with ManagedRebindReader.open(args.store, args.repository) as reader:
+            state = reader.inspect_rebind(args.space)
+        return {
+            "enrolled": state.enrolled,
+            "generation": 0 if state.active is None else state.active.generation,
+            "confirm": None if state.active is None else state.active.identity.hex(),
+            "placement": state.placement,
+        }
     with ManagedRebindStore.open(args.store, args.repository) as writer:
         if args.command == "rebind-enroll":
             return {

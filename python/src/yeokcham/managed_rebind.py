@@ -40,6 +40,13 @@ class RebindPlan:
     scope: Scope
 
 
+@dataclass(frozen=True)
+class RebindStatus:
+    enrolled: bool
+    active: RebindPlan | None
+    placement: native.Placement
+
+
 class _ReaderMetadata(_ManagedReaderMetadata):
     profile = schema.PROFILE
     _marker_prefix = schema.MARKER
@@ -228,6 +235,22 @@ class ManagedRebindReader(ManagedCaptureReader):
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
         return cls(
             _ReaderMetadata.open(path, repository, timeout=timeout, read_only=True)
+        )
+
+    def inspect_rebind(self, space: WorkspaceId) -> RebindStatus:
+        metadata = self._metadata
+        with metadata._reader(), metadata._connection() as db:
+            evidence = _active(metadata, db, space)
+            volume = _volume(db, evidence)
+            active = None if volume is None else _latest(db, evidence, volume)
+        binding = evidence if active is None else _project(evidence, active.scope)
+        assert binding.seal is not None
+        return RebindStatus(
+            volume is not None,
+            active,
+            native.inspect(
+                binding.claim, binding.seal, metadata._protected_directories()
+            ),
         )
 
 

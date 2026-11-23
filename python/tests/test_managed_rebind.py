@@ -45,6 +45,7 @@ def _remounted(path, work, runtime):
         return run("service-run", "--runtime-dir", str(runtime), "--once", rc=rc)
 
     assert once(1)["status"] == "Blocked"
+    assert run("rebind-status", SPACE.hex())["placement"] == "RecoveryRequired"
     (work / "tracked").write_bytes(b"later")
     key_args = (SPACE.hex(), "--key", "mounted")
     plan = run("rebind-plan", *key_args)
@@ -86,6 +87,12 @@ def _remounted(path, work, runtime):
     done = run("rebind-confirm", *confirm)
     assert done == {"status": "Rebound", "confirm": plan["confirm"], "generation": 1}
     assert once(0)["last_save"] == 1
+    assert run("rebind-status", SPACE.hex()) == {
+        "enrolled": True,
+        "generation": 1,
+        "confirm": plan["confirm"],
+        "placement": "MatchingDestination",
+    }
     assert run("rebind-confirm", *confirm) == done
     with ManagedRebindReader.open(path, REPO) as reader:
         old, new = reader.history(SPACE)
