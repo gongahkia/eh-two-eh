@@ -11,18 +11,20 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 ## Latest milestone
 
 The fresh managed-rebind profile records Btrfs enrollment and an explicitly
-confirmed successor for managed capture. Mount-namespace and process-death
-fixtures passed. Managed Saves recognize nested byte-wise ignore rules and
-their exact copy-out includes the retained rule bytes. In-place restore with
-active rules and ordinary Save after rebind still require further work. Two
-ten-minute idle runs remained above the 0.5% target. [Managed follow-up](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md#managed-rebind-ignore-rules-and-collaboration-follow-up)
+confirmed successor for managed capture and ordinary Save. Mount-namespace
+fixtures cover competing confirmations and Prepared ownership after preview.
+In-place restore refuses new work after rebind and rechecks ignore rules and
+moving directory inventories immediately before native renames. Exact copy-out
+passed at 8,192 files and 64 MiB. Wider in-place behavior, the idle target
+and hardware reboot qualification remain open. [Native hardening](M3_1_MANAGED_CAPTURE_AND_M4_PROJECTION.md#native-and-archive-hardening)
 
-Reference checks now cover signed authority epochs, exact public object
-packets, strict-freshness review decisions and authenticated private archive
-blobs. The Git worktree handoff and disconnected encrypted historical State
-fixtures passed. Finish the public wire and durable publication before native
-exchange, acceptance and the matched agent comparison. Complete account,
-archive, review and reclamation authority before enabling those workflows.
+Reference checks cover signed authority epochs, exact public object packets,
+strict-freshness review decisions and authenticated private archive blobs.
+Incoming authority proofs must include every locally recorded head. Archive
+readback verifies the acknowledged manifest, completed SQLite image and
+complete retained Save closure. Finish the public wire and durable publication
+before native exchange, acceptance and the matched agent comparison. Complete
+account, archive, review and reclamation authority before enabling those workflows.
 
 The local CLI now exposes Space discovery and status, paged diffs between exact
 Saves, local history closure verification and both explicitly confirmed

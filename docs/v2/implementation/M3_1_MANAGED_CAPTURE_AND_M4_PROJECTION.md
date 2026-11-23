@@ -186,3 +186,75 @@ eleven copy-out test files passed a final rerun. Ruff lint and format, strict
 mypy, documentation links and whitespace checks passed. The disposable runs
 and receipts are under `/home/gongahkia/yc36` and `/home/gongahkia/yc36b`.
 Docker socket access was denied and jj was unavailable in this environment.
+
+## Native and archive hardening
+
+Explicit Save and the managed supervisor now resolve the same confirmed
+capture binding under the Space lease. Completed receipts still replay by
+original key without reading today's working tree. A fresh mount namespace
+verified subsequent explicit Save, ignore-rule filtering and exact replay.
+A Save was interrupted after its intent committed. The fixture then
+simulated a boot change. The original key refused different working
+bytes and completed with the original State after confirmation and
+reobservation.
+
+A restore acquired Prepared ownership after rebind preview in the real
+mount-namespace fixture. Confirmation and Save refused while that owner
+held the Space. After cancellation two competing confirmations produced
+one activation. New in-place restore work after any confirmed rebind is
+fenced at intent, working-State retention, staging and Prepared. The
+historical original seal and receipts remain readable. In-place restore
+will need a Plan and native proofs bound to the new generation. Actual
+hardware reboot qualification remains open.
+
+Before a native restore rename, the executor now checks ignore files along
+the affected ancestry and verifies the current inventories of both directory
+images. Adding a rule in the root or the moving directory at the before-rename
+hook paused the operation. The original directory, its symlink, and the
+private replacement stayed in their original slots. The qualified profile
+still refuses active ignore rules before an in-place restore. Enabling more
+requires binding exact rules and protected ignored paths to the preview and
+preserving them through pre- and post-move verification.
+
+The fixed-source idle rerun used two repositories and three 1 KiB Spaces
+for 600.031 seconds. It used **0.528% of a core** against the **0.5%**
+target with no additional Saves or requests. Regression and large-tree
+fixtures started after that window. The managed worker now reads inputs
+from the verified read-only image and falls back through the admitted
+writer when a journal requires recovery.
+The follow-up window used 600.019 seconds and **0.548% of a core**, with
+the Save and request counts still unchanged. It overlapped regression
+and large-tree verification. The 0.5% target remains open, and the two
+windows do not establish a speed improvement.
+
+A managed capture at the existing limit retained 8,192 files and 64 MiB.
+Exact copy-out reached Done and the probe compared every output file's
+bytes. Capture took 15.691 seconds, planning 5.780 seconds and copy-out
+142.576 seconds in this functional run. The 10,000-file, 100 MiB expansion
+hit the source path bound and retained the original cursor and State.
+In-place preview at 8,192 files exposed a separate limit in the frozen
+restore observation encoding. The planner now checks the initial and
+intermediate item counts before building the private stage. The same large
+in-place fixture refused at that check and kept the live edit and cursor.
+Copy-out remains available at that size.
+
+Reference authority updates now require incoming signed history to
+include every locally recorded authority head. A fixture reopened the
+local trust row from SQLite. Valid older and sibling proofs could not
+bypass the recorded revocation, and a known fork could not be omitted.
+Historical key verification still works. Production receipt and policy
+admission must supply this checkpoint from their own durable authority.
+
+The archive verifier checks an independently expected history against
+the acknowledged encrypted manifest. It verifies the exact completed
+SQLite backup image and the entire object closure of every listed Save.
+The fixture refused a changed manifest identity, missing historical bytes,
+missing or wrong metadata, corrupt ciphertext and unrelated objects.
+Production receipt verification, durable backup pins, key wrapping and
+fresh-device recovery remain gates for automatic reclamation. The current
+verifier covers retained Save history.
+
+All 1,336 collected Python test IDs have passing grouped and focused
+receipts. Ruff lint and format, strict mypy, documentation links and
+whitespace checks passed. Fixture and benchmark records are under
+`/home/gongahkia/yc37` and `/home/gongahkia/yc37b`.
