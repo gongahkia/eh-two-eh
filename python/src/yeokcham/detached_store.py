@@ -102,6 +102,9 @@ Write = Literal[
     "workflow-publish",
     "workflow-receive",
     "workflow-accept",
+    "archive-prepare",
+    "archive-upload",
+    "archive-complete",
 ]
 
 

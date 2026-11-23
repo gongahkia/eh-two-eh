@@ -1,0 +1,139 @@
+"""Qualify backup-destination pins, receipt readback and durable archive replay."""
+
+import hashlib
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+from ed25519_fixture import external_signer
+from test_restore_executor_qualification import REPO, SPACE, attached
+from yeokcham import codec
+from yeokcham.archive_coverage import CiphertextId
+from yeokcham.archive_crypto import (
+    AccountId,
+    ArchiveBlobKind,
+    ArchiveEpochId,
+    ArchiveScope,
+    seal_archive_blob,
+)
+from yeokcham.archive_workflow_store import ArchiveWorkflowStore
+from yeokcham.errors import ContentError
+from yeokcham.object_files import StoreError
+from yeokcham.snapshot_packet import freeze_snapshot
+
+
+def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_path):
+    signer = external_signer(tmp_path / "receipt.pem")
+    scope = ArchiveScope(
+        AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
+    )
+    key = b"backup"
+    epoch_key = bytes(range(32))
+    with attached(tmp_path / "repo", store_type=ArchiveWorkflowStore) as (
+        store,
+        path,
+        work,
+        _,
+    ):
+        member = work / "member"
+        member.write_bytes(b"only in the finished backup")
+        old = store.save_attached(SPACE, b"old")
+
+        def interrupt(event):
+            if event == "archive-image-copied":
+                member.write_bytes(b"later live bytes")
+                with ArchiveWorkflowStore.open(path, REPO) as writer:
+                    assert (
+                        writer.save_attached(SPACE, b"newer").capture.sequence
+                        == old.capture.sequence + 1
+                    )
+            if event == "archive-prepare-committed":
+                raise OSError("lost backup receipt")
+
+        store._metadata._event = interrupt
+        with pytest.raises(StoreError, match="UncertainCommit"):
+            store.prepare_archive(key, scope, signer.public_key)
+
+    with ArchiveWorkflowStore.open(path, REPO) as reopened:
+        prepared = reopened.prepare_archive(key, scope, signer.public_key)
+        assert tuple(item.capture for item in prepared.history.saves) == (old.capture,)
+        assert reopened.workspace(SPACE).cursor != old.capture
+        with pytest.raises(StoreError, match="original archive key"):
+            reopened.prepare_archive(
+                key, replace(scope, epoch=ArchiveEpochId(bytes(32))), signer.public_key
+            )
+        image = reopened.read_archive_image(key)
+        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+            db.deserialize(image)
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert db.execute("SELECT cursor FROM space").fetchone() == (
+                old.capture.sequence,
+            )
+        encrypted = {}
+
+        def seal(kind, raw):
+            envelope = seal_archive_blob(replace(scope, kind=kind), epoch_key, raw)
+            identity = CiphertextId(hashlib.sha256(envelope).digest())
+            encrypted[identity] = envelope
+            return identity
+
+        meta = seal(ArchiveBlobKind.INDEX, image)
+        packet = freeze_snapshot(old.snapshot, reopened._metadata._files.read)
+        inventory = [
+            [obj.raw, seal(ArchiveBlobKind.OBJECT, data).raw]
+            for obj, data in packet.objects
+        ]
+        raw_manifest = seal_archive_blob(
+            scope,
+            epoch_key,
+            codec.encode(
+                [
+                    1,
+                    prepared.history.metadata_digest.raw,
+                    meta.raw,
+                    [[SPACE.raw, old.capture.sequence, old.snapshot.raw]],
+                    inventory,
+                ]
+            ),
+        )
+        manifest = CiphertextId(hashlib.sha256(raw_manifest).digest())
+        completion = reopened.begin_archive_upload(key, manifest)
+        signature = signer.sign_exact(completion.signing_bytes())
+        with pytest.raises(ContentError, match="missing exact archive ciphertext"):
+            reopened.complete_archive(
+                key,
+                signature=signature,
+                epoch_key=epoch_key,
+                encrypted_manifest=raw_manifest,
+                read=lambda _: None,
+            )
+
+        def lose_ack(event):
+            if event == "archive-complete-committed":
+                raise OSError("lost completion response")
+
+        reopened._metadata._event = lose_ack
+        with pytest.raises(StoreError, match="UncertainCommit"):
+            reopened.complete_archive(
+                key,
+                signature=signature,
+                epoch_key=epoch_key,
+                encrypted_manifest=raw_manifest,
+                read=encrypted.get,
+            )
+
+    with ArchiveWorkflowStore.open(path, REPO) as reopened:
+        replay = reopened.complete_archive(
+            key,
+            signature=signature,
+            epoch_key=epoch_key,
+            encrypted_manifest=raw_manifest,
+            read=lambda _: pytest.fail("historical receipt reread bytes"),
+        )
+        assert replay.history == prepared.history and replay.manifest == manifest
+        with reopened._metadata._connection(read_only=False) as db:
+            assert db.execute(
+                "SELECT space,seq,snapshot FROM archive_save_pin"
+            ).fetchall() == [(SPACE.raw, old.capture.sequence, old.snapshot.raw)]
+            assert db.execute("PRAGMA foreign_key_check").fetchall() == []
