@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import sys
 from pathlib import Path
+from threading import Event
 
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
@@ -25,6 +27,8 @@ from .copy_out_recovery_store import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
 from .observation import ObservationRefused
 from .private_store import CaptureResult
@@ -38,6 +42,7 @@ JsonLine = dict[str, object]
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="yeokcham-v2")
+    parser.add_argument("--profile", choices=("local", "managed"), default="local")
     parser.add_argument("--store", required=True, type=Path)
     parser.add_argument("--repository", required=True, type=RepositoryId.from_hex)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -97,6 +102,25 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument(
                 "--confirm", required=True, type=CopyOutRecoveryId.from_hex
             )
+    command("managed-register", "register an attached Space for scheduled capture")
+    command("managed-status", "inspect the last managed check and completed Save")
+    command("managed-pause", "pause scheduled capture in this Space")
+    command("managed-resume", "resume scheduled capture in this Space")
+    service = commands.add_parser(
+        "service-run", help="run the managed capture supervisor"
+    )
+    service.add_argument("--runtime-dir", type=Path)
+    service.add_argument("--interval", type=float, default=60)
+    service.add_argument(
+        "--once", action="store_true", help="perform one reconciliation per Space"
+    )
+    service.add_argument(
+        "--include-store",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("STORE", "REPOSITORY"),
+    )
     return parser
 
 
@@ -466,23 +490,93 @@ def _write(
             raise ValueError(f"unknown command {args.command}")
 
 
+def _managed_command(args: argparse.Namespace) -> JsonLine:
+    if args.command == "managed-status":
+        with ManagedCaptureReader.open(args.store, args.repository) as reader:
+            status = reader.inspect_managed(args.space)
+        if status is None:
+            raise ContentError(
+                Code.UNAVAILABLE, "Space is not registered for managed capture"
+            )
+        return status_fields(status)
+    with ManagedCaptureStore.open(args.store, args.repository) as store:
+        if args.command == "managed-register":
+            status = store.register_managed(args.space)
+        else:
+            status = store.pause_managed(args.space, args.command == "managed-pause")
+    return status_fields(status)
+
+
+def _service(args: argparse.Namespace) -> int:
+    configured = os.environ.get("XDG_RUNTIME_DIR")
+    runtime = args.runtime_dir
+    if runtime is None:
+        if not configured:
+            raise ValueError("service needs XDG_RUNTIME_DIR or --runtime-dir")
+        runtime = Path(configured)
+    repositories = (
+        ManagedRepository(args.store, args.repository),
+        *(
+            ManagedRepository(Path(path), RepositoryId.from_hex(repo))
+            for path, repo in args.include_store
+        ),
+    )
+    stop = Event()
+
+    def stop_service(_number: int, _frame: object) -> None:
+        stop.set()
+
+    previous = {
+        event: signal.signal(event, stop_service)
+        for event in (signal.SIGTERM, signal.SIGINT)
+    }
+    try:
+        healthy = supervise(
+            repositories,
+            runtime,
+            stop,
+            lambda result: print(json.dumps(result), flush=True),
+            interval=args.interval,
+            once=args.once,
+        )
+    finally:
+        for event, handler in previous.items():
+            signal.signal(event, handler)
+    return 0 if healthy else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        if args.command == "init":
-            with CopyOutRecoveryStore.initialize(args.store, args.repository):
-                result: JsonLine = {"status": "Initialized", "store": str(args.store)}
-        elif args.command in ("history", "restore-status", "copy-out-status"):
-            with CopyOutRecoveryReader.open(args.store, args.repository) as reader:
-                result = _read(reader, args)
+        managed = args.profile == "managed"
+        if args.command == "service-run" or args.command.startswith("managed-"):
+            if not managed:
+                raise ValueError("managed command requires --profile managed")
+            if args.command == "service-run":
+                return _service(args)
+            result = _managed_command(args)
         else:
-            with (
-                CopyOutRecoveryStore.open(args.store, args.repository) as store,
-                CopyOutRecoveryReader.open(args.store, args.repository) as reader,
-            ):
-                result = _write(store, reader, args)
+            writer_type = ManagedCaptureStore if managed else CopyOutRecoveryStore
+            reader_type = ManagedCaptureReader if managed else CopyOutRecoveryReader
+            if args.command == "init":
+                with writer_type.initialize(args.store, args.repository):
+                    result = {"status": "Initialized", "store": str(args.store)}
+            elif args.command in ("history", "restore-status", "copy-out-status"):
+                with reader_type.open(args.store, args.repository) as reader:
+                    result = _read(reader, args)
+            else:
+                with (
+                    writer_type.open(args.store, args.repository) as store,
+                    reader_type.open(args.store, args.repository) as reader,
+                ):
+                    result = _write(store, reader, args)
     except (ContentError, StoreError, OSError, ValueError, TypeError) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 1
     print(json.dumps(result))
-    return 1 if result.get("status") in ("Paused", "paused") else 0
+    return (
+        1
+        if result.get("status") in ("Paused", "paused")
+        and not args.command.startswith("managed-")
+        else 0
+    )

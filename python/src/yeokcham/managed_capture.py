@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -20,7 +21,7 @@ from .detached_store import SaveRequest, SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError, io_error
-from .observation import ObservationRefused
+from .observation import ObservationEvidence, ObservationRefused
 from .private_store import Capture, _workspace_id
 
 
@@ -219,6 +220,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
         current: SnapshotId | None,
         key: bytes | None,
         pending: SaveRequest | None,
+        on_observed: Callable[[ObservationEvidence], None] | None,
     ) -> CaptureId:
         metadata = self._metadata
         space = expected.workspace
@@ -239,6 +241,8 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
         ) as observed:
             if isinstance(observed, ObservationRefused):
                 raise ObservationBlocked(observed)
+            if on_observed is not None:
+                on_observed(observed.evidence)
             if pending is not None and (pending.expected_version, pending.parent) == (
                 expected.version,
                 expected.cursor,
@@ -267,7 +271,12 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                 key=key,
             ).capture
 
-    def reconcile_managed(self, space: WorkspaceId) -> ManagedStatus:
+    def reconcile_managed(
+        self,
+        space: WorkspaceId,
+        *,
+        on_observed: Callable[[ObservationEvidence], None] | None = None,
+    ) -> ManagedStatus:
         """Record one complete observation or retain the prior checked capture."""
         metadata = self._metadata
         with metadata._writer(space):
@@ -301,7 +310,9 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                             else metadata._capture(db, expected.cursor).snapshot
                         )
                     key, pending = None, None
-                capture = self._new_capture(expected, current, key, pending)
+                capture = self._new_capture(
+                    expected, current, key, pending, on_observed
+                )
             except ObservationBlocked as error:
                 return self._record_observation(
                     space, failure=(str(error.refusal.code), error.refusal.detail)

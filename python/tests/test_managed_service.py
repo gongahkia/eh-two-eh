@@ -1,0 +1,183 @@
+"""Exercise the local supervisor with subprocesses and actual Linux wake hints."""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import test_restore_executor_qualification as executor
+from yeokcham.attachment_control import AttachmentToken
+from yeokcham.identities import WorkspaceId
+from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
+
+REPO, SPACE = executor.REPO, executor.SPACE
+
+
+def command(path, *args):
+    return [
+        sys.executable,
+        "-B",
+        "-m",
+        "yeokcham",
+        "--profile",
+        "managed",
+        "--store",
+        str(path),
+        "--repository",
+        REPO.hex(),
+        *args,
+    ]
+
+
+@pytest.fixture
+def registered(tmp_path):
+    with executor.attached(tmp_path, store_type=ManagedCaptureStore) as fixture:
+        store, path, work, _ = fixture
+        store.register_managed(SPACE)
+        runtime = tmp_path / "runtime"
+        runtime.mkdir(mode=0o700)
+        yield path, work, runtime
+
+
+def wait_for(check, *, until=15):
+    deadline = time.monotonic() + until
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.05)
+    pytest.fail("timed out waiting for managed service")
+
+
+def contents(path):
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        state = reader.inspect_managed(SPACE)
+        if (
+            state is not None
+            and state.failure is None
+            and state.last_capture is not None
+        ):
+            entry = reader.read_snapshot(
+                state.last_capture.identity, max_file_bytes=100
+            ).get((b"nested", b"file"))
+            if entry is not None:
+                return entry.data
+    return None
+
+
+def test_service_readiness_nested_edits_worker_restart_and_process_restart(registered):
+    path, work, runtime = registered
+    nested = work / "nested"
+    nested.mkdir()
+    member = nested / "file"
+    member.write_bytes(b"startup")
+    addr = str(runtime / "n")
+    run = command(path, "service-run", "--runtime-dir", str(runtime))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+        notify.bind(addr)
+        notify.settimeout(20)
+        with subprocess.Popen(
+            run,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=os.environ | {"NOTIFY_SOCKET": addr},
+        ) as service:
+            try:
+                assert b"READY=1" in notify.recv(4096)
+                assert contents(path) == b"startup"
+                member.write_bytes(b"nested edit")
+                wait_for(lambda: contents(path) == b"nested edit")
+                competing = subprocess.run(
+                    [*run, "--once"], capture_output=True, check=False, timeout=5
+                )
+                assert (
+                    competing.returncode == 1 and b"already running" in competing.stderr
+                )
+
+                def worker():
+                    children = Path(f"/proc/{service.pid}/task/{service.pid}/children")
+                    for child in children.read_text().split():
+                        try:
+                            if (
+                                b"spawn_main"
+                                in (Path("/proc") / child / "cmdline").read_bytes()
+                            ):
+                                return int(child)
+                        except FileNotFoundError:
+                            pass
+                    return None
+
+                os.kill(wait_for(worker), signal.SIGKILL)
+                member.write_bytes(b"after worker death")
+                wait_for(lambda: contents(path) == b"after worker death")
+            finally:
+                service.terminate()
+                out, error = service.communicate(timeout=15)
+            assert service.returncode == 0, (out, error)
+            assert b"capture worker exited" in out
+    member.write_bytes(b"edit while service stopped")
+    reopened = subprocess.run(
+        [*run, "--once"], capture_output=True, check=False, timeout=20
+    )
+    assert reopened.returncode == 0, reopened.stderr
+    assert contents(path) == b"edit while service stopped"
+
+
+def test_cli_pause_persists_and_unstable_first_pass_never_claims_ready(registered):
+    path, work, runtime = registered
+    os.mkfifo(work / "unsupported")
+    run = command(path, "service-run", "--runtime-dir", str(runtime), "--once")
+    blocked = subprocess.run(run, capture_output=True, check=False, timeout=20)
+    assert blocked.returncode == 1
+    status = json.loads(blocked.stdout)
+    assert status["status"] == "Blocked" and status["last_save"] is None
+    changed = subprocess.run(
+        command(path, "managed-pause", SPACE.hex()),
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert changed.returncode == 0 and json.loads(changed.stdout)["status"] == "Paused"
+    (work / "unsupported").unlink()
+    (work / "unrecorded").write_bytes(b"pending work")
+    result = subprocess.run(run, capture_output=True, check=False, timeout=20)
+    assert result.returncode == 0 and json.loads(result.stdout)["status"] == "Paused"
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        assert reader.history(SPACE) == ()
+
+
+def test_one_blocked_space_does_not_starve_two_independent_spaces(registered):
+    path, work, runtime = registered
+    os.mkfifo(work / "unsupported")
+    with ManagedCaptureStore.open(path, REPO) as store:
+        for number in (1, 2):
+            space = WorkspaceId(bytes([number]) * 16)
+            store.register_workspace(space)
+            store.attach(
+                space,
+                parent=work.parent,
+                staging=path.parent / "provision",
+                leaf=f"two-{number}".encode(),
+                key=f"attach-{number}".encode(),
+                token=AttachmentToken(bytes([number]) * 16),
+            )
+            store.register_managed(space)
+            (work.parent / f"two-{number}" / "independent").write_bytes(bytes([number]))
+    run = command(path, "service-run", "--runtime-dir", str(runtime), "--once")
+    result = subprocess.run(run, capture_output=True, check=False, timeout=20)
+    assert result.returncode == 1
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    assert sorted(row["status"] for row in rows) == ["Blocked", "Checked", "Checked"]
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        assert reader.history(SPACE) == ()
+        for number in (1, 2):
+            space = WorkspaceId(bytes([number]) * 16)
+            (saved,) = reader.history(space)
+            assert reader.read_snapshot(saved.identity, max_file_bytes=1)[
+                (b"independent",)
+            ].data == bytes([number])

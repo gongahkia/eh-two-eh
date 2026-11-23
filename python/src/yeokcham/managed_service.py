@@ -1,0 +1,335 @@
+"""Bounded foreground supervisor for registered managed Spaces."""
+
+import multiprocessing
+import os
+import socket
+import stat
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
+
+from .errors import ContentError
+from .identities import RepositoryId, WorkspaceId
+from .managed_capture import ManagedCaptureReader, ManagedCaptureStore, ManagedStatus
+from .managed_watch import DirectoryHints, WatchTree
+from .object_files import StoreError, private_stat
+from .observation import ObservationEvidence, _fd
+
+
+@dataclass(frozen=True)
+class ManagedRepository:
+    path: Path
+    identity: RepositoryId
+
+
+@dataclass(frozen=True)
+class _Job:
+    repository: ManagedRepository
+    space: WorkspaceId
+
+
+@dataclass
+class _Schedule:
+    due: float
+    dirty_since: float | None = None
+
+    def hint(self, now: float) -> None:
+        if self.dirty_since is None:
+            self.dirty_since = now
+        self.due = min(now + 0.5, self.dirty_since + 5)
+
+
+@dataclass(frozen=True)
+class _Result:
+    status: ManagedStatus
+    watches: WatchTree | None
+
+
+def status_fields(status: ManagedStatus) -> dict[str, object]:
+    last = status.last_capture
+    return {
+        "space": status.space.hex(),
+        "status": "Paused"
+        if status.paused
+        else (
+            "Blocked"
+            if status.failure
+            else "Waiting"
+            if status.checked_ns is None
+            else "Checked"
+        ),
+        "last_save": None if last is None else last.identity.sequence,
+        "last_state": None if last is None else last.snapshot.hex(),
+        "checked_ns": status.checked_ns,
+        "failure": status.failure,
+        "pending_key": None if status.pending_key is None else status.pending_key.hex(),
+    }
+
+
+@dataclass(frozen=True)
+class _WorkerRefused:
+    failure: str
+
+
+def _work(job: _Job) -> _Result | _WorkerRefused:
+    watched: WatchTree | None = None
+
+    def evidence(observed: ObservationEvidence) -> None:
+        nonlocal watched
+        watched = (
+            observed.root_path,
+            (
+                ((), observed.root.identity),
+                *(
+                    (entry.path, entry.stamp.identity)
+                    for entry in observed.entries
+                    if stat.S_ISDIR(entry.stamp.mode)
+                ),
+            ),
+        )
+
+    try:
+        with ManagedCaptureStore.open(
+            job.repository.path, job.repository.identity
+        ) as writer:
+            status = writer.reconcile_managed(job.space, on_observed=evidence)
+    except (StoreError, ContentError, OSError) as error:
+        return _WorkerRefused(str(error))
+    return _Result(status, watched)
+
+
+def _spaces(repository: ManagedRepository) -> tuple[WorkspaceId, ...]:
+    try:
+        with ManagedCaptureReader.open(repository.path, repository.identity) as reader:
+            return reader.managed_spaces()
+    except StoreError as error:
+        if error.code != "RecoveryRequired":
+            raise
+        # The admitted writer alone may recover a hot journal.
+        with ManagedCaptureStore.open(repository.path, repository.identity):
+            pass
+        with ManagedCaptureReader.open(repository.path, repository.identity) as reader:
+            return reader.managed_spaces()
+
+
+@contextmanager
+def _lease(path: Path) -> Iterator[None]:
+    import fcntl
+
+    flags = os.O_NOFOLLOW | os.O_CLOEXEC
+    with _fd(os.open(path, os.O_DIRECTORY | os.O_RDONLY | flags)) as directory:
+        private_stat(directory, directory=True)
+        with _fd(
+            os.open(
+                "yeokcham-v2-service.lock",
+                os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | flags,
+                0o600,
+                dir_fd=directory,
+            )
+        ) as fd:
+            private_stat(fd, directory=False)
+            if os.fstat(fd).st_nlink != 1:
+                raise StoreError("InvalidStore", "managed service lock is hard linked")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise StoreError(
+                    "Busy", "managed service is already running"
+                ) from error
+            yield
+
+
+def notify_ready() -> None:
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(
+                b"READY=1\nSTATUS=Initial managed reconciliation complete", address
+            )
+
+
+def _pool() -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(
+        max_workers=2, mp_context=multiprocessing.get_context("spawn")
+    )
+
+
+def supervise(
+    repositories: tuple[ManagedRepository, ...],
+    runtime: Path,
+    stopping: Event,
+    report: Callable[[dict[str, object]], None],
+    *,
+    interval: float = 60,
+    once: bool = False,
+) -> bool:
+    """Run a bounded worker pool and reconcile all registered Spaces on schedule."""
+    if not repositories or len(set(repositories)) != len(repositories):
+        raise ValueError("managed service requires distinct repositories")
+    if not 1 <= interval <= 86400:
+        raise ValueError("managed reconciliation interval requires 1..86400 seconds")
+    with _lease(runtime):
+        try:
+            hints: DirectoryHints[_Job] | None = DirectoryHints()
+        except OSError:
+            hints = None
+        try:
+            return _supervise(repositories, stopping, report, interval, once, hints)
+        finally:
+            if hints is not None:
+                hints.close()
+
+
+def _supervise(
+    repositories: tuple[ManagedRepository, ...],
+    stopping: Event,
+    report: Callable[[dict[str, object]], None],
+    interval: float,
+    once: bool,
+    hints: DirectoryHints[_Job] | None,
+) -> bool:
+    schedule: dict[_Job, _Schedule] = {}
+    running: dict[Future[_Result | _WorkerRefused], _Job] = {}
+    visited: dict[_Job, bool] = {}
+    next_refresh = 0.0
+    ready = False
+    refresh_ok = False
+    suspended = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    pool = _pool()
+
+    def resume_workers(job: _Job, now: float) -> ProcessPoolExecutor:
+        report(
+            {
+                "store": str(job.repository.path),
+                "space": job.space.hex(),
+                "status": "Retrying",
+                "failure": "capture worker exited",
+            }
+        )
+        for lost in (job, *running.values()):
+            schedule[lost].due = now + 1
+            visited.pop(lost, None)
+        pool.shutdown(cancel_futures=True)
+        running.clear()
+        return _pool()
+
+    try:
+        while not stopping.is_set():
+            now = time.monotonic()
+            offset = time.clock_gettime(time.CLOCK_BOOTTIME) - now
+            if offset - suspended > 1:
+                for timing in schedule.values():
+                    timing.due = now
+                next_refresh = now
+            suspended = offset
+
+            if now >= next_refresh:
+                refresh_ok = True
+                for repository in repositories:
+                    try:
+                        for space in _spaces(repository):
+                            schedule.setdefault(_Job(repository, space), _Schedule(now))
+                    except (StoreError, ContentError, OSError) as error:
+                        refresh_ok = False
+                        report(
+                            {
+                                "store": str(repository.path),
+                                "status": "Blocked",
+                                "failure": str(error),
+                            }
+                        )
+                next_refresh = now + interval
+
+            for future in tuple(running):
+                if not future.done():
+                    continue
+                job = running.pop(future)
+                try:
+                    result = future.result()
+                except BrokenProcessPool:
+                    pool = resume_workers(job, now)
+                    break
+                if isinstance(result, _WorkerRefused):
+                    visited[job] = False
+                    report(
+                        {
+                            "store": str(job.repository.path),
+                            "space": job.space.hex(),
+                            "status": "Blocked",
+                            "failure": result.failure,
+                        }
+                    )
+                else:
+                    visited[job] = result.status.failure is None or result.status.paused
+                    if hints is not None and result.watches is not None:
+                        hints.replace(job, result.watches)
+                    report(
+                        {
+                            "store": str(job.repository.path),
+                            **status_fields(result.status),
+                        }
+                    )
+
+            if once and all(job in visited for job in schedule):
+                return (
+                    refresh_ok
+                    and bool(schedule)
+                    and all(visited[job] for job in schedule)
+                )
+            if (
+                not ready
+                and refresh_ok
+                and schedule
+                and all(visited.get(job, False) for job in schedule)
+            ):
+                notify_ready()
+                report({"status": "Ready", "spaces": len(schedule)})
+                ready = True
+
+            if hints is not None:
+                overflow, dirty = hints.drain()
+                for job in schedule.keys() if overflow else dirty:
+                    if job in schedule:
+                        schedule[job].hint(now)
+            active = set(running.values())
+            candidates = sorted(
+                (
+                    job
+                    for job in schedule
+                    if job not in active and (not once or job not in visited)
+                ),
+                key=lambda job: schedule[job].due,
+            )
+            for job in candidates[: 2 - len(running)]:
+                timing = schedule[job]
+                if timing.due > now:
+                    break
+                try:
+                    running[pool.submit(_work, job)] = job
+                except BrokenProcessPool:
+                    pool = resume_workers(job, now)
+                    break
+                timing.due, timing.dirty_since = now + interval, None
+
+            deadline = (
+                min(next_refresh, *(schedule[job].due for job in candidates))
+                if candidates
+                else next_refresh
+            )
+            delay = max(0.02, min(1, deadline - now))
+            if running:
+                wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
+            elif hints is not None:
+                hints.wait(delay)
+            else:
+                stopping.wait(delay)
+        return ready
+    finally:
+        pool.shutdown(cancel_futures=True)
