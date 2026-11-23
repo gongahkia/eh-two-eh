@@ -225,6 +225,7 @@ def _supervise(
             now = time.monotonic()
             offset = time.clock_gettime(time.CLOCK_BOOTTIME) - now
             if offset - suspended > 1:
+                report({"status": "Reconciling", "reason": "wake"})
                 for timing in schedule.values():
                     timing.due = now
                 next_refresh = now
@@ -295,6 +296,8 @@ def _supervise(
 
             if hints is not None:
                 overflow, dirty = hints.drain()
+                if overflow:
+                    report({"status": "Reconciling", "reason": "watch-overflow"})
                 for job in schedule.keys() if overflow else dirty:
                     if job in schedule:
                         schedule[job].hint(now)

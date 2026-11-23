@@ -217,3 +217,53 @@ raise SystemExit(main(sys.argv[1:]))
             service.terminate()
             out, error = service.communicate(timeout=15)
         assert service.returncode == 0, (out, error)
+
+
+def test_native_queue_overflow_reconciles_missed_nested_edit(registered, tmp_path):
+    path, work, runtime = registered
+    nested = work / "nested"
+    nested.mkdir()
+    member = nested / "file"
+    member.write_bytes(b"startup")
+    cap = int(Path("/proc/sys/fs/inotify/max_queued_events").read_text())
+    assert 0 < cap <= 65536, "fixture requires a bounded native event queue"
+    receipt = tmp_path / "overflow.jsonl"
+    addr = str(runtime / "n")
+    run = command(path, "service-run", "--runtime-dir", str(runtime))
+
+    with (
+        socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify,
+        receipt.open("wb") as stdout,
+    ):
+        notify.bind(addr)
+        notify.settimeout(20)
+        with subprocess.Popen(
+            run,
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            env=os.environ | {"NOTIFY_SOCKET": addr},
+        ) as service:
+            try:
+                assert b"READY=1" in notify.recv(4096)
+                assert contents(path) == b"startup"
+                os.kill(service.pid, signal.SIGSTOP)
+                status = Path(f"/proc/{service.pid}/status")
+                wait_for(lambda: "\nState:\tT" in status.read_text())
+                try:
+                    noise = work / "temporary"
+                    # Alternating create and delete events cannot coalesce.
+                    for _ in range(cap // 2 + 8):
+                        fd = os.open(noise, os.O_CREAT | os.O_EXCL | os.O_RDONLY, 0o600)
+                        os.close(fd)
+                        noise.unlink()
+                    member.write_bytes(b"edit after queue filled")
+                finally:
+                    os.kill(service.pid, signal.SIGCONT)
+                wait_for(lambda: b'"reason": "watch-overflow"' in receipt.read_bytes())
+                wait_for(lambda: contents(path) == b"edit after queue filled")
+            finally:
+                service.terminate()
+                _, error = service.communicate(timeout=15)
+            assert service.returncode == 0, error
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        assert len(reader.history(SPACE)) == 2
