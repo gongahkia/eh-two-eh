@@ -10,7 +10,7 @@ from typing import Self
 
 from . import managed_capture_schema as schema
 from .attached_observation import observe_attached
-from .attachment_reader import RecordedPhase, _AttachmentMetadata
+from .attachment_reader import AttachmentEvidence, RecordedPhase, _AttachmentMetadata
 from .copy_out_recovery_store import (
     CopyOutRecoveryReader,
     CopyOutRecoveryStore,
@@ -222,12 +222,11 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
         current: SnapshotId | None,
         key: bytes | None,
         pending: SaveRequest | None,
+        attachment: AttachmentEvidence | None,
         on_observed: Callable[[ObservationEvidence], None] | None,
     ) -> CaptureId:
         metadata = self._metadata
         space = expected.workspace
-        with metadata._connection() as db:
-            attachment = metadata._claim_evidence(db, space)
         if (
             attachment is None
             or attachment.phase is not RecordedPhase.ACTIVATION
@@ -302,6 +301,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             try:
                 with metadata._connection() as db:
                     metadata._require_unowned(db, space)
+                    attachment = metadata._claim_evidence(db, space)
                 resumed = self._resume_managed(expected, key, pending)
                 if resumed is not None:
                     self._record_observation(space, capture=resumed)
@@ -314,7 +314,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                         )
                     key, pending = None, None
                 capture = self._new_capture(
-                    expected, current, key, pending, on_observed
+                    expected, current, key, pending, attachment, on_observed
                 )
             except ObservationBlocked as error:
                 return self._record_observation(
