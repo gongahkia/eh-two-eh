@@ -351,8 +351,8 @@ class NativeApplication:
                 if complete and stat.S_ISDIR(mode):
                     expected = {child[-1] for child in children.get(path, ())}
                     with os.scandir(fd) as listed:
-                        for child in listed:
-                            name = os.fsencode(child.name)
+                        for item in listed:
+                            name = os.fsencode(item.name)
                             if name not in expected:
                                 raise StoreError(
                                     "RecoveryRequired",
