@@ -34,8 +34,8 @@ probe = stages.probe
 
 
 @contextmanager
-def published(root, kind="small"):
-    with stages.planned(root, kind, store_type=CopyOutMaterializedStore) as data:
+def published(root, kind="small", *, store_type=CopyOutMaterializedStore):
+    with stages.planned(root, kind, store_type=store_type) as data:
         store, path, live, dest, target, recorded = data
         staged = stages.stage(store, recorded)
         prepared.prepare(store, recorded)
