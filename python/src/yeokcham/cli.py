@@ -35,6 +35,7 @@ from .local_inspection import (
     verify_history,
 )
 from .managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from .managed_rebind import ManagedRebindReader, ManagedRebindStore, RebindPlanId
 from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
 from .observation import ObservationRefused
@@ -50,7 +51,9 @@ JsonLine = dict[str, object]
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="yeokcham-v2")
-    parser.add_argument("--profile", choices=("local", "managed"), default="local")
+    parser.add_argument(
+        "--profile", choices=("local", "managed", "managed-rebind"), default="local"
+    )
     parser.add_argument("--store", required=True, type=Path)
     parser.add_argument("--repository", required=True, type=RepositoryId.from_hex)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -153,6 +156,12 @@ def _parser() -> argparse.ArgumentParser:
     command("managed-status", "inspect the last managed check and completed Save")
     command("managed-pause", "pause scheduled capture in this Space")
     command("managed-resume", "resume scheduled capture in this Space")
+    command("rebind-enroll", "enroll the original managed Space binding")
+    command("rebind-plan", "preview a successor managed attachment binding", key=True)
+    rebind = command(
+        "rebind-confirm", "confirm an exact managed rebind preview", key=True
+    )
+    rebind.add_argument("--confirm", required=True, type=RebindPlanId.from_hex)
     service = commands.add_parser(
         "service-run", help="run the managed capture supervisor"
     )
@@ -704,20 +713,45 @@ def _write(
 
 
 def _managed_command(args: argparse.Namespace) -> JsonLine:
+    rebind = args.profile == "managed-rebind"
+    reader_type = ManagedRebindReader if rebind else ManagedCaptureReader
+    writer_type = ManagedRebindStore if rebind else ManagedCaptureStore
     if args.command == "managed-status":
-        with ManagedCaptureReader.open(args.store, args.repository) as reader:
+        with reader_type.open(args.store, args.repository) as reader:
             status = reader.inspect_managed(args.space)
         if status is None:
             raise ContentError(
                 Code.UNAVAILABLE, "Space is not registered for managed capture"
             )
         return status_fields(status)
-    with ManagedCaptureStore.open(args.store, args.repository) as store:
+    with writer_type.open(args.store, args.repository) as store:
         if args.command == "managed-register":
             status = store.register_managed(args.space)
         else:
             status = store.pause_managed(args.space, args.command == "managed-pause")
     return status_fields(status)
+
+
+def _rebind_command(args: argparse.Namespace) -> JsonLine:
+    if args.profile != "managed-rebind":
+        raise ValueError("rebind requires --profile managed-rebind")
+    with ManagedRebindStore.open(args.store, args.repository) as writer:
+        if args.command == "rebind-enroll":
+            return {
+                "status": "Enrolled",
+                "seal": writer.enroll_rebind(args.space).hex(),
+            }
+        if args.command == "rebind-plan":
+            plan = writer.plan_rebind(args.space, args.key)
+            status = "Rebind preview"
+        else:
+            plan = writer.confirm_rebind(args.space, args.key, args.confirm)
+            status = "Rebound"
+    return {
+        "status": status,
+        "confirm": plan.identity.hex(),
+        "generation": plan.generation,
+    }
 
 
 def _service(args: argparse.Namespace) -> int:
@@ -727,10 +761,11 @@ def _service(args: argparse.Namespace) -> int:
         if not configured:
             raise ValueError("service needs XDG_RUNTIME_DIR or --runtime-dir")
         runtime = Path(configured)
+    rebind = args.profile == "managed-rebind"
     repositories = (
-        ManagedRepository(args.store, args.repository),
+        ManagedRepository(args.store, args.repository, rebind),
         *(
-            ManagedRepository(Path(path), RepositoryId.from_hex(repo))
+            ManagedRepository(Path(path), RepositoryId.from_hex(repo), rebind)
             for path, repo in args.include_store
         ),
     )
@@ -761,16 +796,20 @@ def _service(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        managed = args.profile == "managed"
-        if args.command == "service-run" or args.command.startswith("managed-"):
+        managed = args.profile != "local"
+        if args.command.startswith("rebind-"):
+            result = _rebind_command(args)
+        elif args.command == "service-run" or args.command.startswith("managed-"):
             if not managed:
-                raise ValueError("managed command requires --profile managed")
+                raise ValueError("managed command requires a managed profile")
             if args.command == "service-run":
                 return _service(args)
             result = _managed_command(args)
         else:
             writer_type = ManagedCaptureStore if managed else CopyOutRecoveryStore
             reader_type = ManagedCaptureReader if managed else CopyOutRecoveryReader
+            if args.profile == "managed-rebind":
+                writer_type, reader_type = ManagedRebindStore, ManagedRebindReader
             if args.command == "init":
                 with writer_type.initialize(args.store, args.repository):
                     result = {"status": "Initialized", "store": str(args.store)}

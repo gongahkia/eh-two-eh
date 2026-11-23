@@ -16,6 +16,7 @@ from threading import Event
 from .errors import ContentError
 from .identities import RepositoryId, WorkspaceId
 from .managed_capture import ManagedCaptureReader, ManagedCaptureStore, ManagedStatus
+from .managed_rebind import ManagedRebindReader, ManagedRebindStore
 from .managed_watch import DirectoryHints, WatchTree
 from .object_files import StoreError, private_stat
 from .observation import ObservationEvidence, _fd
@@ -25,6 +26,7 @@ from .observation import ObservationEvidence, _fd
 class ManagedRepository:
     path: Path
     identity: RepositoryId
+    rebind: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,9 +96,10 @@ def _work(job: _Job) -> _Result | _WorkerRefused:
         )
 
     try:
-        with ManagedCaptureStore.open(
-            job.repository.path, job.repository.identity
-        ) as writer:
+        writer_type = (
+            ManagedRebindStore if job.repository.rebind else ManagedCaptureStore
+        )
+        with writer_type.open(job.repository.path, job.repository.identity) as writer:
             status = writer.reconcile_managed(job.space, on_observed=evidence)
     except (StoreError, ContentError, OSError) as error:
         return _WorkerRefused(str(error))
@@ -104,17 +107,18 @@ def _work(job: _Job) -> _Result | _WorkerRefused:
 
 
 def _spaces(repository: ManagedRepository) -> tuple[WorkspaceId, ...]:
+    reader_type = ManagedRebindReader if repository.rebind else ManagedCaptureReader
+    writer_type = ManagedRebindStore if repository.rebind else ManagedCaptureStore
     try:
-        with ManagedCaptureReader.open(repository.path, repository.identity) as reader:
+        with reader_type.open(repository.path, repository.identity) as reader:
             return reader.managed_spaces()
     except StoreError as error:
         if error.code != "RecoveryRequired":
             raise
-        # The admitted writer alone may recover a hot journal.
-        with ManagedCaptureStore.open(repository.path, repository.identity):
-            pass
-        with ManagedCaptureReader.open(repository.path, repository.identity) as reader:
-            return reader.managed_spaces()
+        # SQLite can leave a cold journal after rollback. Read through the
+        # admitted writer's checked connection while the sidecar exists.
+        with writer_type.open(repository.path, repository.identity) as writer:
+            return writer.managed_spaces()
 
 
 @contextmanager

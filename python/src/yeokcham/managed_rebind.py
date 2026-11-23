@@ -1,0 +1,377 @@
+"""Re-authorize managed observation of the same enrolled Btrfs objects."""
+
+import hashlib
+import sqlite3
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Self
+
+from . import _attachment_linux as native
+from . import _observation_linux as linux
+from . import codec
+from . import managed_rebind_schema as schema
+from . import observation as obs
+from .attachment_control import AttachmentSealId, NativeKey
+from .attachment_reader import AttachmentEvidence, RecordedPhase, _AttachmentMetadata
+from .attachment_writer import _native_errors
+from .identities import Identity, RepositoryId, WorkspaceId
+from .managed_capture import (
+    ManagedCaptureReader,
+    ManagedCaptureStore,
+    _ManagedReaderMetadata,
+    _ManagedWriterMetadata,
+)
+from .object_files import StoreError, private_stat
+from .private_store import _key
+
+Scope = tuple[bytes, bytes, int, int]
+Volume = tuple[bytes, bytes]
+_DOMAIN = b"yeokcham/managed-rebind-plan/v1\0"
+
+
+class RebindPlanId(Identity):
+    pass
+
+
+@dataclass(frozen=True)
+class RebindPlan:
+    identity: RebindPlanId
+    generation: int
+    scope: Scope
+
+
+class _ReaderMetadata(_ManagedReaderMetadata):
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+
+
+class _WriterMetadata(_ManagedWriterMetadata):
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+    _install_schema = staticmethod(schema.install)
+
+
+def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
+    # Use a derived native view only for observation. The original controls
+    # and marker remain the authority and retain their historical identities.
+    seal = evidence.seal
+    assert seal is not None
+    boot, mount, major, minor = scope
+
+    def bound(key: NativeKey) -> NativeKey:
+        return replace(key, boot=boot, mount=mount, major=major, minor=minor)
+
+    claim = evidence.claim
+    parent = replace(claim.parent, keys=tuple(map(bound, claim.parent.keys)))
+    staging = replace(claim.staging, keys=tuple(map(bound, claim.staging.keys)))
+    return replace(
+        evidence,
+        claim=replace(claim, parent=parent, staging=staging),
+        seal=replace(
+            seal,
+            root=bound(seal.root),
+            metadata=bound(seal.metadata),
+            marker_key=bound(seal.marker_key),
+        ),
+    )
+
+
+def _sample(
+    evidence: AttachmentEvidence,
+    protected: frozenset[obs.NativeIdentity],
+) -> tuple[Scope, Volume]:
+    claim = evidence.claim
+    with (
+        _native_errors(),
+        obs._binding(claim.parent.components, protected) as parent,
+        obs._binding(claim.staging.components, protected) as staging,
+    ):
+        private_stat(parent[-1], directory=True)
+        private_stat(staging[-1], directory=True)
+        boot = native.boot_id()
+        scope = native._key(parent[-1], boot).scope
+        projection = _project(evidence, scope)
+        seal = projection.seal
+        assert seal is not None
+        if native._present(staging[-1], claim.token.hex().encode("ascii")):
+            raise StoreError("RecoveryRequired", "original staging slot is occupied")
+        for fds, expected in (
+            (parent[1:], projection.claim.parent.keys),
+            (staging[1:], projection.claim.staging.keys),
+        ):
+            if tuple(native._key(fd, boot) for fd in fds) != expected:
+                raise StoreError("RecoveryRequired", "attachment ancestor changed")
+        with (
+            obs._fd(linux.open_at(parent[-1], claim.leaf, linux.DIRECTORY)) as root,
+            native._marker_evidence(root, boot, seal) as (marker, meta),
+        ):
+            samples = tuple(
+                native.stable_btrfs_identity(fd)
+                for fd in (*parent[1:], *staging[1:], root, meta, marker)
+            )
+            volume = samples[0].filesystem_uuid, samples[0].subvolume_uuid
+            if any(
+                (item.filesystem_uuid, item.subvolume_uuid) != volume
+                for item in samples
+            ):
+                raise StoreError(
+                    "RecoveryRequired", "attachment crosses stable Btrfs volumes"
+                )
+            return scope, volume
+
+
+def _active(
+    metadata: _AttachmentMetadata, db: sqlite3.Connection, space: WorkspaceId
+) -> AttachmentEvidence:
+    evidence = metadata._claim_evidence(db, space)
+    if (
+        evidence is None
+        or evidence.phase is not RecordedPhase.ACTIVATION
+        or evidence.seal is None
+    ):
+        raise StoreError(
+            "RecoveryRequired", "rebind needs an active original attachment"
+        )
+    return evidence
+
+
+def _volume(db: sqlite3.Connection, evidence: AttachmentEvidence) -> Volume | None:
+    row = db.execute(
+        "SELECT seal,filesystem,subvolume FROM rebind_enrollment WHERE space=?",
+        (evidence.claim.workspace.raw,),
+    ).fetchone()
+    if row is None:
+        return None
+    assert evidence.seal is not None
+    if row[0] != evidence.seal.identity.raw:
+        raise StoreError("InvalidStore", "rebind enrollment seal changed")
+    return bytes(row[1]), bytes(row[2])
+
+
+def _plan(
+    evidence: AttachmentEvidence,
+    key: bytes,
+    generation: int,
+    scope: Scope,
+    volume: Volume,
+) -> RebindPlan:
+    assert evidence.seal is not None
+    raw = codec.encode(
+        [
+            1,
+            evidence.claim.repository.raw,
+            evidence.claim.workspace.raw,
+            evidence.seal.identity.raw,
+            key,
+            generation,
+            list(scope),
+            list(volume),
+        ]
+    )
+    return RebindPlan(
+        RebindPlanId(hashlib.sha256(_DOMAIN + raw).digest()), generation, scope
+    )
+
+
+def _lookup(
+    db: sqlite3.Connection,
+    evidence: AttachmentEvidence,
+    key: bytes,
+    volume: Volume,
+) -> RebindPlan | None:
+    row = db.execute(
+        "SELECT id,generation,scope FROM rebind_plan WHERE space=? AND key=?",
+        (evidence.claim.workspace.raw, key),
+    ).fetchone()
+    if row is None:
+        return None
+    value = codec.decode(row[2], max_bytes=40, max_items=5, max_depth=2)
+    if (
+        type(value) is not list
+        or len(value) != 4
+        or type(value[0]) is not bytes
+        or len(value[0]) != 16
+        or type(value[1]) is not bytes
+        or len(value[1]) != 8
+        or any(type(n) is not int or not 0 <= n < 2**32 for n in value[2:])
+    ):
+        raise StoreError("InvalidStore", "invalid rebind native scope")
+    boot, mount, major, minor = value
+    assert isinstance(boot, bytes) and isinstance(mount, bytes)
+    assert isinstance(major, int) and isinstance(minor, int)
+    result = _plan(evidence, key, row[1], (boot, mount, major, minor), volume)
+    if result.identity.raw != row[0]:
+        raise StoreError("InvalidStore", "rebind plan identity changed")
+    return result
+
+
+def _latest(
+    db: sqlite3.Connection, evidence: AttachmentEvidence, volume: Volume
+) -> RebindPlan | None:
+    row = db.execute(
+        """SELECT p.key,p.id FROM rebind_activation a JOIN rebind_plan p ON p.id=a.plan
+           WHERE a.space=? ORDER BY a.generation DESC LIMIT 1""",
+        (evidence.claim.workspace.raw,),
+    ).fetchone()
+    if row is None:
+        return None
+    plan = _lookup(db, evidence, row[0], volume)
+    if plan is None or plan.identity.raw != row[1]:
+        raise StoreError("InvalidStore", "rebind activation lost its plan")
+    return plan
+
+
+class ManagedRebindReader(ManagedCaptureReader):
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(
+            _ReaderMetadata.open(path, repository, timeout=timeout, read_only=True)
+        )
+
+
+class ManagedRebindStore(ManagedCaptureStore):
+    @classmethod
+    def initialize(
+        cls, path: Path, repository: RepositoryId, *, timeout: float = 1
+    ) -> Self:
+        return cls(_WriterMetadata.initialize(path, repository, timeout=timeout))
+
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(_WriterMetadata.open(path, repository, timeout=timeout))
+
+    def enroll_rebind(self, space: WorkspaceId) -> AttachmentSealId:
+        metadata = self._metadata
+        with metadata._writer(space):
+            with metadata._connection() as db:
+                evidence = _active(metadata, db, space)
+                existing = _volume(db, evidence)
+                if existing is None:
+                    metadata._require_unowned(db, space)
+            assert evidence.seal is not None
+            if existing is not None:
+                metadata._seal_database()
+                return evidence.seal.identity
+            scope, volume = self._placement(evidence)
+            if scope != evidence.seal.root.scope:
+                raise StoreError(
+                    "RecoveryRequired", "enrollment needs the original native binding"
+                )
+            with metadata._transaction("rebind-enrollment") as db:
+                db.execute(
+                    "INSERT INTO rebind_enrollment VALUES(?,?,?,?)",
+                    (space.raw, evidence.seal.identity.raw, *volume),
+                )
+            return evidence.seal.identity
+
+    def _placement(self, evidence: AttachmentEvidence) -> tuple[Scope, Volume]:
+        protected = self._metadata._protected_directories()
+        original = _sample(evidence, protected)
+        if _sample(evidence, protected) != original:
+            raise StoreError("RecoveryRequired", "rebind placement changed")
+        return original
+
+    def _read_rebind(
+        self, db: sqlite3.Connection, space: WorkspaceId, key: bytes
+    ) -> tuple[AttachmentEvidence, Volume, RebindPlan | None, RebindPlan | None]:
+        evidence = _active(self._metadata, db, space)
+        volume = _volume(db, evidence)
+        if volume is None:
+            raise StoreError(
+                "RecoveryRequired", "Space has no original rebind enrollment"
+            )
+        return (
+            evidence,
+            volume,
+            _lookup(db, evidence, key, volume),
+            _latest(db, evidence, volume),
+        )
+
+    def plan_rebind(self, space: WorkspaceId, key: bytes) -> RebindPlan:
+        _key(key)
+        metadata = self._metadata
+        with metadata._writer(space):
+            with metadata._connection() as db:
+                evidence, volume, prior, current = self._read_rebind(db, space, key)
+                if prior is None:
+                    metadata._require_unowned(db, space)
+            if prior is not None:
+                metadata._seal_database()
+                return prior
+            scope, actual = self._placement(evidence)
+            assert evidence.seal is not None
+            previous = evidence.seal.root.scope if current is None else current.scope
+            if actual != volume or scope == previous:
+                raise StoreError(
+                    "RecoveryRequired",
+                    "rebind needs a distinct scope on the enrolled volume",
+                )
+            plan = _plan(
+                evidence,
+                key,
+                1 if current is None else current.generation + 1,
+                scope,
+                volume,
+            )
+            with metadata._transaction("rebind-plan") as db:
+                db.execute(
+                    "INSERT INTO rebind_plan VALUES(?,?,?,?,?)",
+                    (
+                        plan.identity.raw,
+                        space.raw,
+                        key,
+                        plan.generation,
+                        codec.encode(list(scope)),
+                    ),
+                )
+            return plan
+
+    def confirm_rebind(
+        self, space: WorkspaceId, key: bytes, confirm: RebindPlanId
+    ) -> RebindPlan:
+        _key(key)
+        metadata = self._metadata
+        with metadata._writer(space):
+            with metadata._connection() as db:
+                evidence, volume, plan, current = self._read_rebind(db, space, key)
+                if plan is None or plan.identity != confirm:
+                    raise StoreError("RequestMismatch", "exact rebind preview required")
+                replay = (
+                    db.execute(
+                        "SELECT 1 FROM rebind_activation WHERE plan=?", (confirm.raw,)
+                    ).fetchone()
+                    is not None
+                )
+                if not replay:
+                    metadata._require_unowned(db, space)
+            if replay:
+                metadata._seal_database()
+                return plan
+            if plan.generation != (
+                1 if current is None else current.generation + 1
+            ) or self._placement(evidence) != (plan.scope, volume):
+                raise StoreError("Stale", "rebind successor placement changed")
+            with metadata._transaction("rebind-activation") as db:
+                db.execute(
+                    "INSERT INTO rebind_activation VALUES(?,?,?)",
+                    (space.raw, plan.generation, plan.identity.raw),
+                )
+            return plan
+
+    def _capture_attachment(
+        self, db: sqlite3.Connection, space: WorkspaceId
+    ) -> AttachmentEvidence | None:
+        evidence = super()._capture_attachment(db, space)
+        if evidence is None or evidence.seal is None:
+            return evidence
+        volume = _volume(db, evidence)
+        if volume is None:
+            return evidence
+        active = _latest(db, evidence, volume)
+        if active is None:
+            return evidence
+        # Observation revalidates every native key and the original marker.
+        # Another boot or unique mount ID requires a fresh confirmation.
+        return _project(evidence, active.scope)

@@ -70,6 +70,14 @@ def _managed(
     )
 
 
+def _registered(metadata: _AttachmentMetadata) -> tuple[WorkspaceId, ...]:
+    with metadata._reader(), metadata._connection() as db:
+        return tuple(
+            WorkspaceId(row[0])
+            for row in db.execute("SELECT space FROM managed_capture ORDER BY space")
+        )
+
+
 class ManagedCaptureReader(CopyOutRecoveryReader):
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
@@ -80,14 +88,7 @@ class ManagedCaptureReader(CopyOutRecoveryReader):
         )
 
     def managed_spaces(self) -> tuple[WorkspaceId, ...]:
-        metadata = self._metadata
-        with metadata._reader(), metadata._connection() as db:
-            return tuple(
-                WorkspaceId(row[0])
-                for row in db.execute(
-                    "SELECT space FROM managed_capture ORDER BY space"
-                )
-            )
+        return _registered(self._metadata)
 
     def inspect_managed(self, space: WorkspaceId) -> ManagedStatus | None:
         _workspace_id(space)
@@ -106,6 +107,14 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
         return cls(_ManagedWriterMetadata.open(path, repository, timeout=timeout))
+
+    def managed_spaces(self) -> tuple[WorkspaceId, ...]:
+        return _registered(self._metadata)
+
+    def _capture_attachment(
+        self, db: sqlite3.Connection, space: WorkspaceId
+    ) -> AttachmentEvidence | None:
+        return self._metadata._claim_evidence(db, space)
 
     def register_managed(self, space: WorkspaceId) -> ManagedStatus:
         metadata = self._metadata
@@ -301,7 +310,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             try:
                 with metadata._connection() as db:
                     metadata._require_unowned(db, space)
-                    attachment = metadata._claim_evidence(db, space)
+                    attachment = self._capture_attachment(db, space)
                 resumed = self._resume_managed(expected, key, pending)
                 if resumed is not None:
                     self._record_observation(space, capture=resumed)
