@@ -219,6 +219,55 @@ raise SystemExit(main(sys.argv[1:]))
         assert service.returncode == 0, (out, error)
 
 
+def test_wake_clock_jump_reconciles_without_native_hints(registered):
+    path, work, runtime = registered
+    nested = work / "nested"
+    nested.mkdir()
+    member = nested / "file"
+    member.write_bytes(b"before wake")
+    wake = path.parent / "wake-clock"
+    # reproduce the clock discontinuity without suspending the host
+    wrapper = """
+import errno
+import sys
+import time
+from pathlib import Path
+from yeokcham import managed_service
+from yeokcham.cli import main
+def unavailable():
+    raise OSError(errno.ENOSPC, "fixture watch capacity")
+wake = Path(sys.argv[1])
+original = time.clock_gettime
+def clock_gettime(clock):
+    observed = original(clock)
+    return observed + 120 if clock == time.CLOCK_BOOTTIME and wake.exists() else observed
+managed_service.DirectoryHints = unavailable
+time.clock_gettime = clock_gettime
+raise SystemExit(main(sys.argv[2:]))
+"""
+    args = command(
+        path, "service-run", "--runtime-dir", str(runtime), "--interval", "3600"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", wrapper, str(wake), *args[4:]],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as service:
+        try:
+            wait_for(lambda: contents(path) == b"before wake")
+            member.write_bytes(b"missed until wake")
+            assert contents(path) == b"before wake"
+            wake.touch()
+            wait_for(lambda: contents(path) == b"missed until wake")
+        finally:
+            service.terminate()
+            out, error = service.communicate(timeout=15)
+        assert service.returncode == 0, (out, error)
+        assert {"status": "Reconciling", "reason": "wake"} in [
+            json.loads(line) for line in out.splitlines()
+        ]
+
+
 def test_native_queue_overflow_reconciles_missed_nested_edit(registered, tmp_path):
     path, work, runtime = registered
     nested = work / "nested"
