@@ -18,7 +18,7 @@ from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .observation import RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
-from .restore_ignore import check_fixed_scope, retained_rules
+from .restore_ignore import check_fixed_preimage, check_fixed_scope, retained_rules
 from .restore_operation_progress import (
     _RECOVERY_ACTIONS,
     MAX_SERIAL,
@@ -229,7 +229,7 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     if checkpoint.baseline not in (checkpoint.working, checkpoint.target):
         metadata._verify(checkpoint.baseline)
     paths, affected = action_paths(working, target)
-    check_fixed_scope(inputs.ignore_rules, paths)
+    check_fixed_scope(inputs.ignore_rules, paths, target)
     check_observation_budget(inputs, working, target, paths)
     return _Scope(working, target, paths, affected)
 
@@ -278,10 +278,12 @@ def _survey_plan(
         protected=metadata._protected_directories(),
         fixed_rules=inputs.ignore_rules,
     ) as live:
+        observed = surveyed(live)
+        check_fixed_preimage(inputs.ignore_rules, scope.paths, observed.evidence)
         result = build_plan(
             inputs,
             nonce,
-            surveyed(live),
+            observed,
             scope.working,
             staged,
             generation,

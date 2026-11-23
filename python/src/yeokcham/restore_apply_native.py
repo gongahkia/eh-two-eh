@@ -312,7 +312,13 @@ class NativeApplication:
                     "RecoveryRequired", "expected empty restore name is occupied"
                 )
             return
-        self._check_entries(parent, name, sample.entries, sync=sync)
+        self._check_entries(
+            parent,
+            name,
+            sample.entries,
+            sync=sync,
+            complete=self.inputs.ignore_rules is not None,
+        )
 
     def _check_entries(
         self,
@@ -321,6 +327,7 @@ class NativeApplication:
         entries: dict[obs.RawPath, obs.ObservedEntry],
         *,
         sync: bool = False,
+        complete: bool = False,
     ) -> None:
         children: dict[obs.RawPath, list[obs.RawPath]] = {}
         for path in entries:
@@ -341,6 +348,21 @@ class NativeApplication:
                     raise StoreError(
                         "RecoveryRequired", "restore member identity changed"
                     )
+                if complete and stat.S_ISDIR(mode):
+                    expected = {child[-1] for child in children.get(path, ())}
+                    with os.scandir(fd) as listed:
+                        for child in listed:
+                            name = os.fsencode(child.name)
+                            if name not in expected:
+                                raise StoreError(
+                                    "RecoveryRequired",
+                                    "restore directory contains unobserved native entries",
+                                )
+                            expected.remove(name)
+                    if expected:
+                        raise StoreError(
+                            "RecoveryRequired", "restore directory member disappeared"
+                        )
                 for child in children.get(path, ()):
                     verify(fd, child[-1], child)
                 if sync and not stat.S_ISLNK(mode):

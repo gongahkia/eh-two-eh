@@ -278,7 +278,7 @@ def test_fixed_active_scope_refuses_directory_moves_and_late_rule_changes(tmp_pa
         assert nested_rules.read_bytes() == b"*.nested\n"
         nested_rules.unlink()
         with pytest.raises(
-            ContentError, match="restrict in-place restore to leaf actions"
+            ContentError, match="directory contains ignored native entries"
         ):
             stage(store, path, work, attachment, target, b"unsafe")
         assert ignored.read_bytes() == b"never moved"
@@ -403,3 +403,63 @@ def test_explicit_recovery_from_partial_restore_with_fixed_rules(tmp_path, mode)
         assert (work / "first").read_bytes() == expected
         assert (work / "second").read_bytes() == b"current"
         assert (ignored.read_bytes(), ignored.stat().st_ino) == (b"preserved", inode)
+
+
+@pytest.mark.parametrize("late_ignored", (False, True))
+def test_directory_actions_under_retained_rules_require_complete_native_images(
+    tmp_path, late_ignored
+):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        (work / ".yeokchamignore").write_bytes(b"*.tmp\n")
+        outside = work / "outside.tmp"
+        outside.write_bytes(b"outside the action")
+        outside_inode = outside.stat().st_ino
+        added, retired = work / "install", work / "retire"
+        added.mkdir()
+        (added / "file").write_bytes(b"target directory")
+        target = store.save_attached(SPACE, b"target")
+        (added / "file").unlink()
+        added.rmdir()
+        retired.mkdir()
+        (retired / "file").write_bytes(b"working directory")
+        store.save_attached(SPACE, b"current")
+        restore = stage(store, path, work, attachment, target)
+        restore.prepare()
+        restore.begin()
+        assert restore.apply(2).pair is not None
+        original = retired.stat().st_ino
+
+        if late_ignored:
+
+            def change(event):
+                if event == "restore-action-before-rename":
+                    (retired / "late.tmp").write_bytes(b"late ignored bytes")
+
+            store._metadata._event = change
+        result = restore.apply(3)
+        if late_ignored:
+            assert result.pair is None
+            assert result.operation.progress.phase is OperationPhase.PAUSED
+            assert retired.stat().st_ino == original
+            assert (retired / "late.tmp").read_bytes() == b"late ignored bytes"
+        else:
+            assert result.pair is not None
+            serial = result.operation.progress.serial
+            restore.materialize(serial)
+            restore.commit(serial + 1)
+            assert (
+                restore.complete(serial + 2).operation.progress.phase
+                is OperationPhase.COMPLETED
+            )
+            assert not retired.exists()
+            assert (restore.slots / "1").stat().st_ino == original
+        assert (added / "file").read_bytes() == b"target directory"
+        assert (outside.stat().st_ino, outside.read_bytes()) == (
+            outside_inode,
+            b"outside the action",
+        )

@@ -25,7 +25,7 @@ from .restore_applying_store import (
     _read_evidence,
     _required,
 )
-from .restore_ignore import check_fixed_scope
+from .restore_ignore import check_fixed_preimage, check_fixed_scope
 from .restore_keep_done_store import (
     RestoreKeepDoneReader,
     RestoreKeepDoneStore,
@@ -184,7 +184,7 @@ def _verify_safety(
         copy_ignore_bytes=context.inputs.ignore_rules is not None,
     )
     paths, affected = action_paths(source, target)
-    check_fixed_scope(context.inputs.ignore_rules, paths)
+    check_fixed_scope(context.inputs.ignore_rules, paths, target)
     stage = survey_safety_stage(
         metadata, context, number, intent.nonce, plan.stage, paths, published=published
     )
@@ -305,7 +305,10 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 _reservation(context, survey.observed, context.state.next_sequence)
                 source = load_state(survey.observed, survey.live.resolve)
                 paths, affected = action_paths(source, target)
-                check_fixed_scope(context.inputs.ignore_rules, paths)
+                check_fixed_scope(context.inputs.ignore_rules, paths, target)
+                check_fixed_preimage(
+                    context.inputs.ignore_rules, paths, survey.live.evidence
+                )
                 metadata._publish(survey.observed, survey.live.resolve)
                 metadata._publish(survey.stage.snapshot, survey.stage.resolve)
                 live_evidence = _publish_observation(metadata, survey.observation)

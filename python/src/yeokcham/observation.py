@@ -105,6 +105,7 @@ class ObservationEvidence:
     entries: tuple[ObservedEntry, ...]
     ancestry: tuple[NativeIdentity, ...] = ()
     root_key: NativeKey | None = None
+    omitted: tuple[RawPath, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -416,6 +417,7 @@ class _Scan:
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
         self.memberships: dict[RawPath, tuple[bytes, ...]] = {}
+        self.omitted: set[RawPath] = set()
         self.directories: set[NativeIdentity] = set()
         self.entries = self.path_bytes = self.source_bytes = 0
 
@@ -479,6 +481,8 @@ class _Scan:
                 )
             names.remove(self.root_metadata)
         if self.use_ignore_rules:
+            if self.fixed_rules is not None:
+                self.omitted.update((*path, name) for name in names & _RESERVED)
             names.difference_update(_RESERVED)
         _reserved(names, path)
         return tuple(sorted(names))
@@ -597,6 +601,8 @@ class _Scan:
             if recheck and excluded == (path in self.evidence):
                 raise _Refusal("Unstable", path, "ignore scope changed")
             if excluded:
+                if self.fixed_rules is not None:
+                    self.omitted.add(path)
                 return None
             if recheck:
                 _same(start, self.evidence[path].stamp, path)
@@ -776,6 +782,7 @@ def _observe_bound(
                             tuple(row for path, row in scan.evidence.items() if path),
                             tuple(_stamp(os.fstat(fd)).identity for fd in chain),
                             scan.evidence[()].key,
+                            tuple(sorted(scan.omitted)),
                         )
                         spool_lifetime.enter_context(attempt.pop_all())
                         break
