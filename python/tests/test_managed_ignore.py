@@ -1,0 +1,94 @@
+"""Exercise byte-wise ignore rules through the managed Save boundary."""
+
+import os
+from types import SimpleNamespace
+
+import pytest
+from test_restore_executor_qualification import REPO, SPACE, attached, stage
+from yeokcham.ignore_rules import IgnoreBudget, parse_rules, winner
+from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from yeokcham.object_files import StoreError
+
+
+def test_bounded_rules_preserve_raw_path_and_source_line():
+    rules = parse_rules(
+        (b"nested",),
+        b"# comment\r\n/[a-c]?.bin\r\n!ab.bin\r\n\\#raw\xff\nspace\\ \nx  \n",
+    )
+    budget = IgnoreBudget()
+    assert winner(rules, (b"nested", b"ab.bin"), False, budget).line == 3
+    assert winner(rules, (b"nested", b"deeper", b"b3.bin"), False, budget) is None
+    for path, number in ((b"#raw\xff", 4), (b"space ", 5), (b"x", 6)):
+        assert winner(rules, (b"nested", path), False, budget).line == number
+
+
+def test_managed_save_prunes_excluded_parents_and_keeps_old_history(tmp_path):
+    with attached(tmp_path, store_type=ManagedCaptureStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        store.register_managed(SPACE)
+        before = work / "prior.tmp"
+        before.write_bytes(b"historical bytes")
+        initial = store.reconcile_managed(SPACE).last_capture
+        rules = work / ".yeokchamignore"
+        rules.write_bytes(
+            b"*.tmp\n!keep.tmp\n/private/\n!private/child\n"
+            b"/selected/\n!/selected/\nselected/*\n!selected/child\n"
+            b"**/build/[a-c]?.o\n!/.git\n"
+        )
+        for name in ("private", "selected", "build", "deep/build", ".git", "nested"):
+            (work / name).mkdir(parents=True)
+        for name in (
+            "keep.tmp",
+            "private/child",
+            "selected/child",
+            "selected/other",
+            "build/a1.o",
+            "deep/build/c2.o",
+            ".git/config",
+            "nested/lost.tmp",
+        ):
+            (work / name).write_bytes(os.fsencode(name))
+        (work / "nested" / ".yeokchamignore").write_bytes(b"!lost.tmp\n")
+        # The ignored subtree is not opened, even when it holds a special file.
+        os.mkfifo(work / "private" / "fifo")
+        saved = store.reconcile_managed(SPACE)
+        assert saved.failure is None
+        followup = saved.last_capture
+        with ManagedCaptureReader.open(path, REPO) as reader:
+            tree = reader.read_snapshot(followup.identity, max_file_bytes=200)
+            assert set(tree) == {
+                (b".yeokchamignore",),
+                (b"keep.tmp",),
+                (b"selected",),
+                (b"selected", b"child"),
+                (b"build",),
+                (b"deep",),
+                (b"deep", b"build"),
+                (b"nested",),
+                (b"nested", b".yeokchamignore"),
+                (b"nested", b"lost.tmp"),
+            }
+            assert (
+                reader.read_snapshot(initial.identity, max_file_bytes=100)[
+                    (b"prior.tmp",)
+                ].data
+                == b"historical bytes"
+            )
+
+        before.write_bytes(b"new ignored bytes")
+        assert store.reconcile_managed(SPACE).last_capture == followup
+        with pytest.raises(StoreError, match="IgnoreUnsupported"):
+            target = SimpleNamespace(
+                capture=initial.identity, snapshot=initial.snapshot
+            )
+            stage(store, path, work, attachment, target)
+        assert before.read_bytes() == b"new ignored bytes"
+        rules.write_bytes(b"# invalid follows\n[z-a]\n")
+        blocked = store.reconcile_managed(SPACE)
+        assert blocked.last_capture == followup
+        assert blocked.failure[0] == "IgnoreUnsupported"
+        assert ".yeokchamignore:2:" in blocked.failure[1]

@@ -17,6 +17,7 @@ from . import codec, content
 from .attachment_control import NativeKey
 from .errors import Code, ContentError
 from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
+from .ignore_rules import IgnoreBudget, IgnoreRule, IgnoreSyntax, parse_rules, winner
 
 RawPath = tuple[bytes, ...]
 NativeIdentity = tuple[int, int]
@@ -391,6 +392,7 @@ class _Scan:
         protected: frozenset[NativeIdentity],
         root_metadata: bytes | None = None,
         native_key: Callable[[int], NativeKey] | None = None,
+        use_ignore_rules: bool = False,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -398,6 +400,9 @@ class _Scan:
         self.protected = protected
         self.root_metadata = root_metadata
         self.native_key = native_key
+        self.use_ignore_rules = use_ignore_rules
+        self.rule_digests: dict[RawPath, bytes] = {}
+        self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
         self.memberships: dict[RawPath, tuple[bytes, ...]] = {}
         self.directories: set[NativeIdentity] = set()
@@ -413,6 +418,7 @@ class _Scan:
 
     def recheck(self, root: int) -> None:
         self.entries = self.path_bytes = 0
+        self.ignore_budget = IgnoreBudget()
         self.directory(root, (), True)
 
     def _checked_stamp(self, fd: int, path: RawPath) -> NativeStamp:
@@ -454,10 +460,46 @@ class _Scan:
                     "Unstable", (), "verified attachment metadata disappeared"
                 )
             names.remove(self.root_metadata)
+        if self.use_ignore_rules:
+            names.difference_update(_RESERVED)
         _reserved(names, path)
         return tuple(sorted(names))
 
-    def directory(self, fd: int, path: RawPath, recheck: bool) -> TreeId | None:
+    def _ignore_at(
+        self, parent: int, base: RawPath, recheck: bool
+    ) -> tuple[IgnoreRule, ...]:
+        path = (*base, _IGNORE)
+        with _operation(path), _fd(native.open_at(parent, _IGNORE, native.PIN)) as pin:
+            start = self._checked_stamp(pin, path)
+            if not stat.S_ISREG(start.mode) or start.links != 1 or start.size > 65536:
+                raise _Refusal(
+                    "IgnoreUnsupported", path, "expected bounded regular ignore file"
+                )
+            with _fd(native.open_at(parent, _IGNORE, native.REGULAR)) as fd:
+                _same(self._checked_stamp(fd, path), start, path)
+                data = b"".join(_feeds(fd, start.size, path))
+                _same(self._checked_stamp(fd, path), start, path)
+            with _fd(native.open_at(parent, _IGNORE, native.PIN)) as member:
+                _same(self._checked_stamp(member, path), start, path)
+        digest = hashlib.sha256(data).digest()
+        if recheck and self.rule_digests[path] != digest:
+            raise _Refusal("Unstable", path, "ignore rules changed")
+        self.rule_digests[path] = digest
+        try:
+            return parse_rules(base, data)
+        except IgnoreSyntax as error:
+            location = os.fsdecode(b"/".join(path))
+            raise _Refusal(
+                "IgnoreUnsupported", path, f"{location}:{error.line}: {error}"
+            ) from error
+
+    def directory(
+        self,
+        fd: int,
+        path: RawPath,
+        recheck: bool,
+        inherited: tuple[IgnoreRule, ...] = (),
+    ) -> TreeId | None:
         start = self._checked_stamp(fd, path)
         key = self.native_key(fd) if self.native_key is not None else None
         if native.casefold(fd):
@@ -476,11 +518,14 @@ class _Scan:
         if recheck and names != self.memberships[path]:
             raise _Refusal("Unstable", path, "directory membership changed")
         self.memberships[path] = names
+        rules = inherited
+        if self.use_ignore_rules and _IGNORE in names:
+            rules += self._ignore_at(fd, path, recheck)
         rows: list[content.File | content.Directory] = []
         for name in names:
             if not path and name == b".git":
                 continue
-            child = self._entry(fd, name, path + (name,), recheck)
+            child = self._entry(fd, name, path + (name,), recheck, rules)
             if child is not None:
                 rows.append(child)
         _same(self._checked_stamp(fd, path), start, path)
@@ -492,10 +537,26 @@ class _Scan:
         return TreeId(identity.raw)
 
     def _entry(
-        self, parent: int, name: bytes, path: RawPath, recheck: bool
+        self,
+        parent: int,
+        name: bytes,
+        path: RawPath,
+        recheck: bool,
+        rules: tuple[IgnoreRule, ...] = (),
     ) -> content.File | content.Directory | None:
         with _operation(path), _fd(native.open_at(parent, name, native.PIN)) as pin:
             start = self._checked_stamp(pin, path)
+            directory_entry = stat.S_ISDIR(start.mode)
+            rule = (
+                winner(rules, path, directory_entry, self.ignore_budget)
+                if rules
+                else None
+            )
+            excluded = rule is not None and not rule.include
+            if recheck and excluded == (path in self.evidence):
+                raise _Refusal("Unstable", path, "ignore scope changed")
+            if excluded:
+                return None
             if recheck:
                 _same(start, self.evidence[path].stamp, path)
             if name == _IGNORE and (not stat.S_ISREG(start.mode) or start.size > 65536):
@@ -503,10 +564,10 @@ class _Scan:
                     "IgnoreUnsupported", path, "expected bounded regular ignore file"
                 )
             row: content.Directory | content.File | None
-            if stat.S_ISDIR(start.mode):
+            if directory_entry:
                 with _fd(native.open_at(pin, b".", native.DIRECTORY)) as directory:
                     _same(self._checked_stamp(directory, path), start, path)
-                    target = self.directory(directory, path, recheck)
+                    target = self.directory(directory, path, recheck, rules)
                 row = content.Directory(name, target) if target is not None else None
             else:
                 row = self._leaf(parent, name, path, pin, start, recheck)
@@ -562,7 +623,7 @@ class _Scan:
                     stream = feeds()
                     if name == _IGNORE:
                         rules = b"".join(stream)
-                        if not _inert_ignore(rules):
+                        if not self.use_ignore_rules and not _inert_ignore(rules):
                             raise _Refusal(
                                 "IgnoreUnsupported",
                                 path,
@@ -577,6 +638,12 @@ class _Scan:
             raise _Refusal("UnsupportedNative", path, "special filesystem entry")
 
         actual = digest.digest()
+        if (
+            name == _IGNORE
+            and self.use_ignore_rules
+            and self.rule_digests[path] != actual
+        ):
+            raise _Refusal("Unstable", path, "captured ignore bytes changed")
         key = self.native_key(pin) if self.native_key is not None else None
         if recheck:
             if (actual, key) != (
@@ -611,6 +678,7 @@ def _observe_bound(
     *,
     root_metadata: bytes | None = None,
     native_key: Callable[[int], NativeKey] | None = None,
+    use_ignore_rules: bool = False,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -628,6 +696,7 @@ def _observe_bound(
                             protected,
                             root_metadata,
                             native_key,
+                            use_ignore_rules,
                         )
                         try:
                             with _operation(()):

@@ -248,6 +248,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             attachment.claim,
             attachment.seal,
             protected=metadata._protected_directories(),
+            use_ignore_rules=True,
         ) as observed:
             if isinstance(observed, ObservationRefused):
                 raise ObservationBlocked(observed)
