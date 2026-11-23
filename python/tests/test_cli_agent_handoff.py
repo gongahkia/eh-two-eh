@@ -111,6 +111,21 @@ def test_three_space_cli_handoff_after_participant_is_killed(tmp_path):
         str(later["save"]),
     )
     assert [entry["path"] for entry in changed["changes"]] == ["answer", "scratch"]
+    a = receipts["A"]["save"]
+    across = cmd(
+        store,
+        "diff",
+        spaces["A"],
+        "--from-save",
+        str(a["save"]),
+        "--to-space",
+        b,
+        "--to-save",
+        str(handoff["save"]),
+    )
+    assert across["from"]["state"] == a["state"]
+    assert across["to"]["state"] == handoff["state"]
+    assert [entry["path"] for entry in across["changes"]] == ["answer"]
     dest = exports / "handoff"
     plan = cmd(
         store,
