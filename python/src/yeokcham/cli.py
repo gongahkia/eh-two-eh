@@ -91,16 +91,22 @@ def _parser() -> argparse.ArgumentParser:
         return sub
 
     attach = command(
-        "attach", "register a Space and attach a new working directory", key=True
+        "attach", "register a Space and attach a working directory", key=True
     )
     attach.add_argument("--parent", required=True, type=Path)
     attach.add_argument("--staging", required=True, type=Path)
     attach.add_argument("--leaf", required=True, type=os.fsencode)
     attach.add_argument("--token", required=True, type=AttachmentToken.from_hex)
-    attach.add_argument(
+    source = attach.add_mutually_exclusive_group()
+    source.add_argument(
         "--record",
         type=RecordId.from_hex,
         help="seed a new managed directory from an accepted record",
+    )
+    source.add_argument(
+        "--adopt",
+        action="store_true",
+        help="save and attach the existing directory in place",
     )
     command("save", "save the attached working directory", key=True)
     history = command("history", "list retained Saves")
@@ -679,7 +685,19 @@ def _write(
     space, key = args.space, args.key
     match args.command:
         case "attach":
-            if args.record is None:
+            if args.adopt:
+                if not isinstance(store, ReferenceWorkflowStore):
+                    raise ValueError("adoption requires a peer workflow profile")
+                store.register_workspace(space)
+                receipt = store.adopt(
+                    space,
+                    parent=args.parent,
+                    staging=args.staging,
+                    leaf=args.leaf,
+                    key=key,
+                    token=args.token,
+                )
+            elif args.record is None:
                 store.register_workspace(space)
                 receipt = store.attach(
                     space,

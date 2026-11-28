@@ -97,7 +97,14 @@ def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
     )
     return replace(
         evidence,
-        claim=replace(claim, parent=parent, staging=staging),
+        claim=replace(
+            claim,
+            parent=parent,
+            staging=staging,
+            adopted=None
+            if claim.adopted is None
+            else _project_key(claim.adopted, scope),
+        ),
         seal=replace(
             seal,
             root=_project_key(seal.root, scope),
@@ -134,7 +141,9 @@ def _sample(
                 raise StoreError("RecoveryRequired", "attachment ancestor changed")
         with (
             obs._fd(linux.open_at(parent[-1], claim.leaf, linux.DIRECTORY)) as root,
-            native._marker_evidence(root, boot, seal) as (marker, meta),
+            native._marker_evidence(
+                root, boot, seal, adopted=claim.adopted is not None
+            ) as (marker, meta),
         ):
             samples = tuple(
                 native.stable_btrfs_identity(fd)

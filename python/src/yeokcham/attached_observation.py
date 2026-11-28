@@ -39,7 +39,9 @@ def _attachment_binding(
                         obs._fd(linux.open_at(parents[-1], claim.leaf, linux.DIRECTORY))
                     )
                     marker, metadata = descriptors.enter_context(
-                        native._marker_evidence(fd, boot, seal)
+                        native._marker_evidence(
+                            fd, boot, seal, adopted=claim.adopted is not None
+                        )
                     )
                     if native._present(staging, claim.token.hex().encode("ascii")):
                         raise obs._Refusal(

@@ -1,5 +1,6 @@
-"""Absent-only Space attachment with original-token recovery."""
+"""Space attachment with exact native ownership and original-token recovery."""
 
+import fcntl
 import hashlib
 import os
 import sqlite3
@@ -222,23 +223,26 @@ class _WritableMetadata(_AttachmentMetadata):
         staging: AttachmentBinding,
         leaf: bytes,
         initial: SnapshotId | None = None,
+        *,
+        adopted: NativeKey | None = None,
     ) -> AttachmentEvidence:
         left, right = parent.value(), staging.value()
         state = initial or INITIAL_STATE
-        wire = codec.encode(
-            [
-                12,
-                1 if initial is None else 2,
-                self.repository.raw,
-                space.raw,
-                token.raw,
-                key,
-                left,
-                leaf,
-                right,
-                state.raw,
-            ]
-        )
+        fields: list[codec.Value] = [
+            12,
+            3 if adopted is not None else (1 if initial is None else 2),
+            self.repository.raw,
+            space.raw,
+            token.raw,
+            key,
+            left,
+            leaf,
+            right,
+            state.raw,
+        ]
+        if adopted is not None:
+            fields.append(adopted.value())
+        wire = codec.encode(fields)
         identity = hashlib.sha256(CLAIM_DOMAIN + wire).digest()
         with self._transaction("attachment-claim") as db:
             self._state(db, space)
@@ -305,6 +309,14 @@ def _native_errors() -> Iterator[None]:
         raise StoreError(
             "RecoveryRequired", f"attachment native check failed: {error}"
         ) from error
+
+
+@contextmanager
+def _placement_lock() -> Iterator[None]:
+    # /home is the qualified Btrfs root shared by all attachment writers.
+    with obs._fd(os.open(b"/home", linux.DIRECTORY | os.O_NOFOLLOW)) as home:
+        fcntl.flock(home, fcntl.LOCK_EX)
+        yield
 
 
 @contextmanager
@@ -399,6 +411,31 @@ def _require_absent(parent: int, leaf: bytes) -> None:
         raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
 
 
+def _write_marker(
+    claim: AttachmentClaim, boot: bytes, root: NativeKey, marker_parent: int
+) -> AttachmentSeal:
+    seal_wire = codec.encode([11, 2, claim.identity.raw, root.value()])
+    identity = hashlib.sha256(SEAL_DOMAIN + seal_wire).digest()
+    marker_bytes = codec.encode(
+        [10, 2, claim.repository.raw, claim.workspace.raw, claim.token.raw, identity]
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    with obs._fd(os.open(native._MARKER, flags, 0o400, dir_fd=marker_parent)) as marker:
+        if os.write(marker, marker_bytes) != len(marker_bytes):
+            raise OSError("short attachment marker write")
+        seal = AttachmentSeal.from_projection(
+            claim,
+            identity,
+            codec.encode(root.value()),
+            codec.encode(native._key(marker_parent, boot).value()),
+            codec.encode(native._key(marker, boot).value()),
+            marker_bytes,
+        )
+        os.fsync(marker)
+    os.fsync(marker_parent)
+    return seal
+
+
 def _stage_image(
     metadata: _WritableMetadata,
     claim: AttachmentClaim,
@@ -426,40 +463,13 @@ def _stage_image(
                 for path in target.children.get((), ()):
                     _write_entry(root, path[-1], target, path)
             root_key = native._key(root, boot)
-            seal_wire = codec.encode([11, 2, claim.identity.raw, root_key.value()])
-            identity = hashlib.sha256(SEAL_DOMAIN + seal_wire).digest()
-            marker_bytes = codec.encode(
-                [
-                    10,
-                    2,
-                    claim.repository.raw,
-                    claim.workspace.raw,
-                    claim.token.raw,
-                    identity,
-                ]
-            )
             os.mkdir(native._META, 0o700, dir_fd=root)
             with obs._fd(
                 linux.open_at(root, native._META, linux.DIRECTORY)
             ) as marker_parent:
-                flags = (
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-                )
-                with obs._fd(
-                    os.open(native._MARKER, flags, 0o400, dir_fd=marker_parent)
-                ) as marker:
-                    if os.write(marker, marker_bytes) != len(marker_bytes):
-                        raise OSError("short attachment marker write")
-                    seal = AttachmentSeal.from_projection(
-                        claim,
-                        identity,
-                        codec.encode(root_key.value()),
-                        codec.encode(native._key(marker_parent, boot).value()),
-                        codec.encode(native._key(marker, boot).value()),
-                        marker_bytes,
-                    )
-                    for fd in (marker, marker_parent, root, staging):
-                        os.fsync(fd)
+                seal = _write_marker(claim, boot, root_key, marker_parent)
+            os.fsync(root)
+            os.fsync(staging)
         with _exact_image(staging, stage_name, boot, seal, empty=empty):
             pass
         if not empty:
@@ -620,7 +630,7 @@ class AttachmentWriter:
         metadata = self._metadata
         if initial is not None and not metadata._seeded_attachment:
             raise ContentError(Code.UNSUPPORTED, "seeded attachment profile required")
-        with metadata._writer(space), _native_errors():
+        with metadata._writer(space), _native_errors(), _placement_lock():
             parent_parts = obs._components(os.fsencode(parent))
             stage_parts = obs._components(os.fsencode(staging))
             obs._components(os.fsencode(parent) + b"/" + leaf)
@@ -658,6 +668,10 @@ class AttachmentWriter:
                     space, key, token, target, stage, leaf, initial
                 )
             original = evidence.claim
+            if original.adopted is not None:
+                raise StoreError(
+                    "RequestMismatch", "original request adopted an existing directory"
+                )
             if (
                 original.parent.components,
                 original.staging.components,
@@ -674,7 +688,7 @@ class AttachmentWriter:
     ) -> AttachmentReceipt:
         self._validate_request(key, token)
         metadata = self._metadata
-        with metadata._writer(space), _native_errors():
+        with metadata._writer(space), _native_errors(), _placement_lock():
             with metadata._connection(read_only=False) as db:
                 evidence = metadata._claim_evidence(db, space)
             if evidence is None:
@@ -693,6 +707,10 @@ class AttachmentWriter:
                 "RequestMismatch", "original attachment key and token required"
             )
         metadata = self._metadata
+        if claim.adopted is not None:
+            from .attachment_adoption import resume_adoption
+
+            return resume_adoption(metadata, evidence)
         protected = metadata._protected_directories()
         _store_overlap(metadata.path, claim.parent, claim.staging)
         metadata._verify(claim.initial_state)
@@ -706,3 +724,19 @@ class AttachmentWriter:
         result = metadata.activate(evidence)
         _verify_installed(metadata, evidence, protected, sync=False)
         return result
+
+    def adopt(
+        self,
+        space: WorkspaceId,
+        *,
+        parent: Path,
+        staging: Path,
+        leaf: bytes,
+        key: bytes,
+        token: AttachmentToken,
+    ) -> AttachmentReceipt:
+        from .attachment_adoption import adopt
+
+        self._validate_request(key, token)
+        _component(leaf, first=True)
+        return adopt(self, space, parent, staging, leaf, key, token)

@@ -186,15 +186,35 @@ def _marker_evidence(
     fd: int,
     boot: bytes,
     expected: AttachmentSeal,
+    *,
+    adopted: bool = False,
 ) -> Iterator[tuple[int, int]]:
-    private_stat(fd, directory=True)
+    if adopted:
+        _adoptable_directory(fd)
+    else:
+        private_stat(fd, directory=True)
     if _key(fd, boot) != expected.root:
         raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
     with (
         obs._fd(linux.open_at(fd, _META, linux.DIRECTORY)) as metadata,
-        obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker,
+        _sealed_marker(metadata, boot, expected) as marker,
     ):
-        private_stat(metadata, directory=True)
+        yield marker, metadata
+
+
+def _adoptable_directory(fd: int) -> None:
+    info = os.fstat(fd)
+    mode = stat.S_IMODE(info.st_mode)
+    if info.st_uid != os.geteuid() or mode & 0o700 != 0o700 or mode & 0o7022:
+        raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+
+
+@contextmanager
+def _sealed_marker(
+    metadata: int, boot: bytes, expected: AttachmentSeal
+) -> Iterator[int]:
+    private_stat(metadata, directory=True)
+    with obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker:
         info = os.fstat(marker)
         if (
             info.st_uid != os.geteuid()
@@ -216,7 +236,7 @@ def _marker_evidence(
                 raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
         if obs._stamp(os.fstat(marker)) != obs._stamp(info):
             raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
-        yield marker, metadata
+        yield marker
 
 
 def _read_slot(parent: int, name: bytes, boot: bytes, seal: AttachmentSeal) -> None:
@@ -253,6 +273,34 @@ def inspect(
             ):
                 live = _present(parent, claim.leaf)
                 staged = _present(staging, stage_name)
+                if claim.adopted is not None:
+                    if not live:
+                        return Placement.CHANGED_LOCATION
+                    with obs._fd(
+                        linux.open_at(parent, claim.leaf, linux.DIRECTORY)
+                    ) as root:
+                        if _key(root, boot) != claim.adopted:
+                            return Placement.FOREIGN_OR_SUBSTITUTED
+                        _adoptable_directory(root)
+                        if _present(root, _META):
+                            if staged:
+                                return Placement.FOREIGN_OR_SUBSTITUTED
+                            with _marker_evidence(root, boot, seal, adopted=True):
+                                current = Placement.DESTINATION
+                        elif staged:
+                            with (
+                                obs._fd(
+                                    linux.open_at(staging, stage_name, linux.DIRECTORY)
+                                ) as marker_parent,
+                                _sealed_marker(marker_parent, boot, seal),
+                            ):
+                                current = Placement.STAGING
+                        else:
+                            return Placement.CHANGED_LOCATION
+                    if observed is not None and observed is not current:
+                        return Placement.CHANGED_LOCATION
+                    observed = current
+                    continue
                 if not live and not staged:
                     return Placement.CHANGED_LOCATION
                 if live and staged:

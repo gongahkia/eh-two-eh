@@ -211,6 +211,7 @@ class _AttachmentMetadata(DetachedStore):
                 staging=staging,
                 state=state,
                 seeded=self._seeded_attachment,
+                adoption=self._peer_history,
             )
             seal_id, root, metadata, marker_key, marker, activation = row[8:]
             if seal_id is None:

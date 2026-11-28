@@ -169,6 +169,7 @@ class AttachmentClaim:
     initial_state: SnapshotId
     wire: bytes
     seeded: bool = False
+    adopted: NativeKey | None = None
 
     @classmethod
     def from_projection(
@@ -185,16 +186,21 @@ class AttachmentClaim:
         staging: bytes,
         state: bytes,
         seeded: bool = False,
+        adoption: bool = False,
     ) -> AttachmentClaim:
         value = _decode(raw, max_bytes=32768, max_items=2060, max_depth=8)
-        tag, version, repo, space, nonce, key, dest, name, stage, initial = _array(
-            value, 10
-        )
+        fields = _array(value)
+        if len(fields) not in (10, 11):
+            raise ContentError(Code.INVALID_ENCODING, "attachment claim field count")
+        tag, version, repo, space, nonce, key, dest, name, stage, initial = fields[:10]
         require(
             type(tag) is int
             and tag == 12
             and type(version) is int
-            and (version == 1 or (seeded and version == 2)),
+            and (
+                (len(fields) == 10 and (version == 1 or (seeded and version == 2)))
+                or (len(fields) == 11 and adoption and version == 3)
+            ),
             Code.UNSUPPORTED,
             "attachment claim version",
         )
@@ -206,7 +212,7 @@ class AttachmentClaim:
             and _bytes(key, 1, 128) == request
             and _component(name, first=True) == leaf
             and _bytes(initial, 32, 32) == state
-            and (version == 2 or state == INITIAL_STATE.raw)
+            and (version != 1 or state == INITIAL_STATE.raw)
             and codec.encode(dest) == parent
             and codec.encode(stage) == staging
             and claim_id.raw == identity,
@@ -217,10 +223,18 @@ class AttachmentClaim:
             AttachmentBinding.parse(dest),
             AttachmentBinding.parse(stage),
         )
+        adopted = NativeKey.parse(fields[10], kind=2) if version == 3 else None
         require(
             direct.keys[0] == staging_parent.keys[0]
             and direct.keys[-1] not in staging_parent.keys
-            and staging_parent.keys[-1] not in direct.keys,
+            and staging_parent.keys[-1] not in direct.keys
+            and (
+                adopted is None
+                or (
+                    adopted.scope == direct.keys[0].scope
+                    and adopted not in direct.keys + staging_parent.keys
+                )
+            ),
             Code.INVALID_CONTENT,
             "overlapping or different-mount attachment parents",
         )
@@ -236,6 +250,7 @@ class AttachmentClaim:
             SnapshotId(state),
             raw,
             version == 2,
+            adopted,
         )
 
 
@@ -286,6 +301,7 @@ class AttachmentSeal:
             == mark_native.scope
             == parents[0].scope
             and root_native not in parents
+            and (claim.adopted is None or root_native == claim.adopted)
             and meta_native not in parents
             and root_native != meta_native,
             Code.INVALID_CONTENT,
