@@ -18,6 +18,8 @@ from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId, SnapshotId
 from .object_files import StoreError
 from .reference_composition import SelectionPreview, compose_selection
+from .reference_history_db import head_set
+from .reference_reconcile import ReconcileIntent
 from .reference_workflow_store import (
     ReferenceWorkflowReader,
     _accepted,
@@ -463,10 +465,17 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
         signature: bytes,
         *,
         selected: tuple[RecordId, ...] | None = None,
+        reconciliation: ReconcileIntent | None = None,
     ) -> RecordId:
         store = self._metadata
         with store._reader():
-            if selected is None:
+            if reconciliation is not None:
+                if selected is not None:
+                    raise ValueError("review requires one target")
+                current, target, trust = self._reconciliation_review_inputs(
+                    reconciliation
+                )
+            elif selected is None:
                 current, trust = self.accepted(), self._trust()
                 with store._connection(read_only=False) as db:
                     target = _direct_target(
@@ -492,6 +501,11 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                     current.record.raw,
                 ):
                     raise StoreError("Stale", "review parent advanced")
+                if (
+                    reconciliation is not None
+                    and head_set(db, current.record, peer=True) != reconciliation.heads
+                ):
+                    raise StoreError("Stale", "reviewed heads changed")
                 result = db.execute(
                     "SELECT wire,signature FROM workflow_review WHERE id=?",
                     (fact.identity.raw,),
@@ -513,6 +527,13 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                         "InvalidStore", "stored review identity has different bytes"
                     )
             return fact.identity
+
+    def _reconciliation_review_inputs(
+        self, intent: ReconcileIntent
+    ) -> tuple[VerifiedBasis, _ReviewTarget, _Trust]:
+        raise ContentError(
+            Code.UNSUPPORTED, "reconciliation review requires a governed store"
+        )
 
     @staticmethod
     def _decisions(db: sqlite3.Connection, subject: ReviewSubject) -> DecisionRows:

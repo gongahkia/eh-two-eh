@@ -12,6 +12,7 @@ from .normalization import Context, OriginKey
 from .reference_composition import LIMITS
 
 _DOMAIN = b"yeokcham/reference/reconcile/v2\0"
+_REVIEWED_DOMAIN = b"yeokcham/reference/reconcile-reviewed/v2\0"
 _CONTEXT = b"yeokcham/reference/reconcile-context/v2\0"
 MAX_RECONCILE_BYTES = 65536
 MAX_CHOICES = 64
@@ -57,6 +58,7 @@ class ReconcileIntent:
     choices: tuple[HeadChoice, ...]
     epoch: EpochId
     author: bytes
+    review_context: RecordId | None = None
 
     def signing_bytes(self) -> bytes:
         require(
@@ -78,20 +80,28 @@ class ReconcileIntent:
                 "invalid exact reconciliation choice",
             )
             before = choice.path
-        raw = _DOMAIN + codec.encode(
-            {
-                0: 2,
-                1: self.repository.raw,
-                2: [head.raw for head in self.heads],
-                3: self.result.raw,
-                4: [
-                    [list(choice.path), choice.head.raw, choice.context.raw]
-                    for choice in self.choices
-                ],
-                5: self.epoch.raw,
-                6: self.author,
-            }
-        )
+        fields: dict[int, codec.Value] = {
+            0: 2,
+            1: self.repository.raw,
+            2: [head.raw for head in self.heads],
+            3: self.result.raw,
+            4: [
+                [list(choice.path), choice.head.raw, choice.context.raw]
+                for choice in self.choices
+            ],
+            5: self.epoch.raw,
+            6: self.author,
+        }
+        if self.review_context is not None:
+            require(
+                len(self.heads) > 1,
+                Code.INVALID_CONTENT,
+                "sole-head selection has no review cut",
+            )
+            fields[7] = self.review_context.raw
+        raw = (
+            _DOMAIN if self.review_context is None else _REVIEWED_DOMAIN
+        ) + codec.encode(fields)
         require(
             len(raw) <= MAX_RECONCILE_BYTES - 80,
             Code.RESOURCE_LIMIT,
@@ -101,15 +111,19 @@ class ReconcileIntent:
 
     @classmethod
     def decode_if_reconcile(cls, wire: bytes) -> "ReconcileIntent | None":
-        if not wire.startswith(_DOMAIN):
+        reviewed = wire.startswith(_REVIEWED_DOMAIN)
+        domain = _REVIEWED_DOMAIN if reviewed else _DOMAIN
+        if not wire.startswith(domain):
             return None
         value = codec.decode(
-            wire[len(_DOMAIN) :],
+            wire[len(domain) :],
             max_bytes=MAX_RECONCILE_BYTES,
             max_items=18000,
             max_depth=5,
         )
-        if type(value) is not dict or tuple(value) != tuple(range(7)):
+        if type(value) is not dict or tuple(value) != tuple(
+            range(8 if reviewed else 7)
+        ):
             raise ContentError(Code.INVALID_ENCODING, "reconciliation fields")
         heads, entries = value[2], value[4]
         if (
@@ -139,6 +153,7 @@ class ReconcileIntent:
             tuple(choices),
             EpochId(content.reference(value[5])),
             content.reference(value[6]),
+            RecordId(content.reference(value[7])) if reviewed else None,
         )
         require(
             intent.signing_bytes() == wire,

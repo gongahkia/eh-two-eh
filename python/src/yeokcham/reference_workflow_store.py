@@ -326,11 +326,6 @@ def _reconciliation_inputs(
     current = _accepted(db, repository)
     heads = head_set(db, current.record, peer=True)
     require(
-        not reviewed or len(heads) == 1,
-        Code.UNSUPPORTED,
-        "divergent governed heads require a reconciliation review",
-    )
-    require(
         heads != (current.record,),
         Code.UNAVAILABLE,
         "local selection is already the sole head",
@@ -1329,7 +1324,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                         )
                     return self.accept(key, prior)
                 if isinstance(intent, ReconcileIntent):
-                    self._qualify_reconciliation(intent)
+                    _, trust, _ = self._qualify_reconciliation(intent)
+                    self._require_reconciliation_review(intent, trust)
                 else:
                     self._qualify_intent(intent)
             signature = signer.sign_exact(intent.signing_bytes())
@@ -1576,6 +1572,16 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
         return status, trust, objects
 
+    def _require_reconciliation_review(
+        self, intent: ReconcileIntent, trust: _Trust
+    ) -> _ReviewGuard:
+        require(
+            intent.review_context is None,
+            Code.UNSUPPORTED,
+            "governed reconciliation requires a governed store",
+        )
+        return _ReviewGuard()
+
     def _accept_reconciliation(
         self, key: bytes, signed: SignedReconciliation
     ) -> VerifiedBasis:
@@ -1624,6 +1630,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             status, trust, objects = self._qualify_reconciliation(
                 signed.intent, signed.signature
             )
+            guard = self._require_reconciliation_review(signed.intent, trust)
             store._publish(result.state, objects.get, reuse_existing=True)
             store._event("workflow-reconcile-before-requalify")
             with store._transaction("workflow-reconcile") as db:
@@ -1646,9 +1653,12 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     )
                 else:
                     row = HistoryControl(identity, True, wire)
-                    parsed = parse_control(row)
+                    if guard.context is not None:
+                        self._check_review(db, guard)
+                    parsed = parse_control(row, reviewed=store._governed_history)
                     assert isinstance(parsed, AcceptedRecord)
                     install_record(db, row, parsed)
+                    self._seal_review(db, identity, guard)
                 db.execute(
                     "INSERT INTO workflow_reconciled VALUES(?,?,?,?)",
                     (key, identity.raw, current.record.raw, wire),

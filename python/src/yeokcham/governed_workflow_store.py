@@ -1,12 +1,14 @@
 """Exchange accepted history with exact required-review evidence."""
 
+import hashlib
 import sqlite3
 from pathlib import Path
 from typing import Self
 
+from . import codec
 from . import governed_workflow_schema as schema
 from .authority_bundle import AuthorityBundle
-from .candidate_reference import SignedCandidate
+from .candidate_reference import SignedCandidate, VerifiedBasis
 from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId
 from .object_files import StoreError
@@ -18,9 +20,12 @@ from .reference_history import (
     HistoryCheckpoint,
     HistoryGraph,
 )
+from .reference_history_db import head_set
 from .reference_reconcile import ReconcileIntent
-from .reference_workflow_store import _ReviewGuard
+from .reference_workflow_store import _accepted, _check_generation, _ReviewGuard, _Trust
+from .review_policy import ReviewSubject
 from .review_proof import ReviewProof, review_context
+from .review_reference import ReviewRoster
 from .review_workflow_store import (
     DecisionRows,
     RequiredReview,
@@ -29,6 +34,8 @@ from .review_workflow_store import (
     _composed_review_target,
     _direct_target,
     _policy_row,
+    _ReviewTarget,
+    _version,
 )
 from .review_workflow_store import (
     _ComposedMetadata as _ReviewMetadata,
@@ -39,6 +46,30 @@ from .review_workflow_store import (
 from .signing_provider import verify_ed25519
 
 MAX_POLICIES = 128
+
+
+def _reconciliation_target(intent: ReconcileIntent) -> _ReviewTarget:
+    # The proposed join stays the same when roster authority is renewed.
+    choices: list[codec.Value] = [
+        [list(item.path), item.head.raw, item.context.raw] for item in intent.choices
+    ]
+    scope = codec.encode(
+        [
+            intent.repository.raw,
+            [head.raw for head in intent.heads],
+            intent.result.raw,
+            choices,
+            intent.author,
+        ]
+    )
+    request = RecordId(
+        hashlib.sha256(
+            b"yeokcham/reference/reconciliation-review/v2\0" + scope
+        ).digest()
+    )
+    return _ReviewTarget(
+        intent.repository, request, RecordId(intent.result.raw), (intent.author,)
+    )
 
 
 class _Metadata(_ReviewMetadata):
@@ -104,6 +135,54 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
 
     def _supports_composition(self) -> bool:
         return True
+
+    def _reconciliation_review_inputs(
+        self, intent: ReconcileIntent
+    ) -> tuple[VerifiedBasis, _ReviewTarget, _Trust]:
+        require(
+            len(intent.heads) > 1 and intent.review_context is None,
+            Code.INVALID_CONTENT,
+            "review requires an unsigned reconciliation proposal",
+        )
+        status, trust, _ = self._qualify_reconciliation(intent)
+        return status.current, _reconciliation_target(intent), trust
+
+    def reconciliation_review(
+        self, intent: ReconcileIntent
+    ) -> tuple[ReviewSubject, ReviewRoster, RecordId | None]:
+        store = self._metadata
+        with store._reader():
+            current, target, trust = self._reconciliation_review_inputs(intent)
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                _check_generation(db, trust.generation)
+                if (
+                    _accepted(db, store.repository) != current
+                    or head_set(db, current.record, peer=True) != intent.heads
+                ):
+                    raise StoreError("Stale", "reviewed heads changed")
+                policy = self._policy(db, trust)
+                subject = target.subject(policy)
+                rows = self._decisions(db, subject)
+                context = (
+                    self._review_guard(policy, rows, _version(db)).context
+                    if self._assessment(target, policy, trust.bundle, rows)
+                    else None
+                )
+        return subject, policy.roster, context
+
+    def _require_reconciliation_review(
+        self, intent: ReconcileIntent, trust: _Trust
+    ) -> _ReviewGuard:
+        if len(intent.heads) == 1:
+            return super()._require_reconciliation_review(intent, trust)
+        guard = self._required_review(_reconciliation_target(intent), trust)
+        require(
+            intent.review_context == guard.context,
+            Code.INTEGRITY,
+            "reconciliation review cut changed",
+        )
+        return guard
 
     def _review_guard(
         self, policy: RequiredReview, rows: DecisionRows, serial: int | None
@@ -218,12 +297,6 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
                 candidates[row.identity] = item
                 continue
             intent = item.signed.intent
-            require(
-                not isinstance(intent, ReconcileIntent),
-                Code.UNSUPPORTED,
-                "governed reconciliation needs an exact review subject",
-            )
-            assert not isinstance(intent, ReconcileIntent)
             raw = receipts[row.identity]
             require(
                 review_context(raw) == intent.review_context,
@@ -238,12 +311,14 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
             assert admitted is not None
             generation, policy, _, _ = admitted
             require(
-                generation >= accepted_policy[intent.parent.record]
+                all(generation >= accepted_policy[parent] for parent in item.parents)
                 and intent.epoch == policy.roster.epoch,
                 Code.INTEGRITY,
                 "acceptance review policy regresses or differs from signed epoch",
             )
-            if isinstance(intent, ComposedIntent):
+            if isinstance(intent, ReconcileIntent):
+                target = _reconciliation_target(intent)
+            elif isinstance(intent, ComposedIntent):
                 target = _composed_review_target(
                     intent.parent,
                     intent.selected,

@@ -207,23 +207,18 @@ def parse_control(
         require(
             signed.encode() == row.wire, Code.NONCANONICAL, "accepted envelope bytes"
         )
+        require(
+            (signed.intent.review_context is not None) == reviewed,
+            Code.UNSUPPORTED,
+            "accepted record review profile differs",
+        )
         if isinstance(signed, SignedReconciliation):
-            require(
-                not reviewed,
-                Code.UNSUPPORTED,
-                "governed reconciliation needs a review subject",
-            )
             require(
                 len(signed.intent.heads) >= 2,
                 Code.INTEGRITY,
                 "local selection receipts are not accepted history facts",
             )
             return AcceptedRecord(signed, signed.intent.heads, (), signed.intent.result)
-        require(
-            (signed.intent.review_context is not None) == reviewed,
-            Code.UNSUPPORTED,
-            "accepted record review profile differs",
-        )
         selected = (
             (signed.intent.selected,)
             if isinstance(signed, SignedAcceptance)

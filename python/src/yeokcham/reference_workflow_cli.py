@@ -3,6 +3,7 @@
 import argparse
 import os
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 from . import codec
@@ -169,8 +170,13 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         "workflow-review", help="sign or preview a decision on an exact selection"
     )
     review.add_argument("decision", type=DecisionKind, choices=tuple(DecisionKind))
-    review.add_argument(
-        "--select", action="append", type=RecordId.from_hex, required=True
+    target = review.add_mutually_exclusive_group(required=True)
+    target.add_argument("--select", action="append", type=RecordId.from_hex)
+    target.add_argument(
+        "--reconcile",
+        type=Path,
+        metavar="PROPOSAL",
+        help="review an exact governed join proposal",
     )
     review.add_argument("--author", type=bytes.fromhex, required=True)
     review.add_argument("--serial", type=int, default=0)
@@ -331,13 +337,36 @@ def _reconcile_preview(
                 args.epoch,
                 args.author,
             )
+            if args.profile == "governed-workflow" and len(intent.heads) > 1:
+                with GovernedWorkflowStore.open(args.store, args.repository) as store:
+                    subject, _, context = store.reconciliation_review(intent)
+                response["review_intent_hex"] = intent.signing_bytes().hex()
+                response["review_request"] = subject.request.hex()
+                if context is None:
+                    response["status"] = "ReviewRequired"
+                    return response
+                response["review_context"] = context.hex()
+                intent = replace(intent, review_context=context)
             response["signing_bytes_hex"] = intent.signing_bytes().hex()
     return response
 
 
 def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, object]:
-    selected = tuple(args.select)
-    subject, roster = store.review_material(selected)
+    selected = tuple(args.select or ())
+    reconciliation = None
+    if args.reconcile is None:
+        subject, roster = store.review_material(selected)
+    else:
+        if not isinstance(store, GovernedWorkflowStore):
+            raise ValueError(
+                "reconciliation review requires the governed-workflow profile"
+            )
+        reconciliation = ReconcileIntent.decode_if_reconcile(
+            _small_file(args.reconcile, MAX_RECONCILE_BYTES)
+        )
+        if reconciliation is None:
+            raise ValueError("expected an exact reconciliation proposal")
+        subject, roster, _ = store.reconciliation_review(reconciliation)
     statement = ReviewStatement(
         roster.identity,
         args.author,
@@ -358,7 +387,8 @@ def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, o
     result = store.record_review(
         statement,
         signature,
-        selected=None if len(selected) == 1 else selected,
+        selected=selected if len(selected) > 1 else None,
+        reconciliation=reconciliation,
     )
     return {"status": "Recorded", "record": result.hex()}
 
