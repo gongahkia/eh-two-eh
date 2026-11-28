@@ -239,7 +239,15 @@ def test_governed_exchange_binds_the_review_cut_and_policy_chain(tmp_path, count
         def no_private_bytes(_, raw):
             assert b"unpublished private work" not in raw
 
-        assert clone.offer_incremental(record, reviewer, no_private_bytes) == header
+        retained = clone.offer_incremental(record, reviewer, no_private_bytes)
+        assert retained.checkpoint == header.checkpoint
+        assert retained.signature == header.signature
+        assert retained.authority == header.authority
+        assert retained.governance == header.governance
+        assert header.controls == ()
+        assert {row.identity.hex(): row.wire for row in retained.controls} == {
+            path.name: path.read_bytes() for path in (bundle / "controls").iterdir()
+        }
         next_policy = RequiredReview(active_policy.identity, roster, 1)
         clone.set_review_policy(
             next_policy, root.sign_exact(next_policy.signing_bytes())
@@ -283,4 +291,6 @@ def test_governed_exchange_binds_the_review_cut_and_policy_chain(tmp_path, count
         )
         assert advanced == accepted
         with GovernedWorkflowStore.open(behind, REPO) as peer:
-            assert peer.offer_incremental(record, reviewer, no_private_bytes) == header
+            assert (
+                peer.offer_incremental(record, reviewer, no_private_bytes) == retained
+            )

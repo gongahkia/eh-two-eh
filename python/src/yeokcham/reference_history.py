@@ -153,6 +153,11 @@ class HistoryHeader:
 
 
 @dataclass(frozen=True)
+class AddressedHistoryHeader(HistoryHeader):
+    fetch_control: Callable[[RecordId], bytes] = field(kw_only=True, repr=False)
+
+
+@dataclass(frozen=True)
 class HistoryOffer(HistoryHeader):
     packet: SnapshotPacket
 
@@ -668,6 +673,7 @@ def verify_header(
     epoch: EpochId,
     incremental: bool = False,
     policy: RecordId | None = None,
+    retained: Callable[[RecordId, bool], HistoryControl | None] | None = None,
 ) -> tuple[HistoryGraph, AuthorityBundle]:
     checkpoint = offer.checkpoint
     require(
@@ -689,6 +695,13 @@ def verify_header(
     )
     signer = trust.admission_key(epoch, checkpoint.author, Permission.BRANCH)
     verify_ed25519(signer, checkpoint.signing_bytes(), offer.signature)
+    addressed = isinstance(offer, AddressedHistoryHeader)
+    if addressed:
+        require(
+            incremental and not offer.controls,
+            Code.NONCANONICAL,
+            "addressed history requires an empty inline control inventory",
+        )
     by_id = {row.identity: row for row in offer.controls}
     require(
         ordered(by_id) == tuple(row.identity for row in offer.controls),
@@ -697,6 +710,11 @@ def verify_header(
     )
 
     def lookup(identity: RecordId, accepted: bool) -> HistoryControl:
+        if isinstance(offer, AddressedHistoryHeader):
+            local = None if retained is None else retained(identity, accepted)
+            if local is not None:
+                return local
+            return HistoryControl(identity, accepted, offer.fetch_control(identity))
         if identity not in by_id:
             raise ContentError(Code.UNAVAILABLE, "missing exact history dependency")
         return by_id[identity]
@@ -712,12 +730,16 @@ def verify_header(
         ),
     )
     require(
-        len(graph.records) == len(by_id)
+        (addressed or len(graph.records) == len(by_id))
         and graph.heads == checkpoint.heads
         and current in graph.accepted,
         Code.INTEGRITY,
         "history closure or advertised heads differ",
     )
+    if addressed:
+        bound_metadata(
+            offer.authority, tuple(row for row, _ in graph.records), incremental=True
+        )
     return graph, trust
 
 

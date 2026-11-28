@@ -14,7 +14,7 @@ from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, VerifiedBasis
 from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId, StoredObjectId
-from yeokcham.reference_incremental_io import write_incremental
+from yeokcham.reference_incremental_io import _write_header, write_incremental
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
 
@@ -39,6 +39,13 @@ def test_incremental_history_refuses_tampering_and_reuses_sealed_objects(tmp_pat
             write_incremental(bundle, source, basis.record, member)
         assert extra.read_bytes() == b"preserve"
         extra.unlink()
+        # An existing v1 offer still replays with its original framing.
+        (bundle / "controls").rmdir()
+        embedded = source.offer_incremental(basis.record, member, lambda *_: None)
+        legacy = _write_header(embedded, addressed=False)
+        (bundle / "history").write_bytes(legacy)
+        write_incremental(bundle, source, basis.record, member)
+        assert (bundle / "history").read_bytes() == legacy
     recipient = tmp_path / "peer"
     cli(recipient, "init")
     pins = (root.public_key.hex(), basis.record.hex(), epoch.hex())

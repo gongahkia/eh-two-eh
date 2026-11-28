@@ -89,6 +89,7 @@ from .reference_history import (
 from .reference_history_db import (
     PeerStatus,
     ReconciliationPreview,
+    control_at,
     genesis,
     head_set,
     install_record,
@@ -794,15 +795,27 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             Code.UNSUPPORTED,
             "governed receipt requires a pinned policy and governed store",
         )
-        graph, trust = verify_header(
-            header,
-            repository=store.repository,
-            root=root,
-            current=record,
-            epoch=epoch,
-            incremental=True,
-            policy=policy,
-        )
+        with store._reader(), store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+
+            def retained(identity: RecordId, accepted: bool) -> HistoryControl | None:
+                try:
+                    return control_at(db, identity, accepted, peer=True, composed=True)
+                except ContentError as error:
+                    if error.code is not Code.UNAVAILABLE:
+                        raise
+                    return None
+
+            graph, trust = verify_header(
+                header,
+                repository=store.repository,
+                root=root,
+                current=record,
+                epoch=epoch,
+                incremental=True,
+                policy=policy,
+                retained=retained,
+            )
         self._verify_governance(graph, header.checkpoint, header.governance, trust)
 
         def read(identity: StoredObjectId) -> bytes | None:

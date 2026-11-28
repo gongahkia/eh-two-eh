@@ -121,11 +121,14 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
     stalled = threading.Event()
     release = threading.Event()
     object_requests = []
+    control_requests = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def do_GET(self):
             if self.path.startswith("/incremental/objects/"):
                 object_requests.append(self.path)
+            if self.path.startswith("/incremental/controls/"):
+                control_requests.append(self.path)
             if self.path == "/stalled":
                 stalled.set()
                 release.wait(timeout=5)
@@ -281,15 +284,36 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
                 *clone_args[2:],
                 accepted.record.hex(),
             )
+            assert (
+                cli(incremental, *mode[:-1], genesis.record.hex(), rc=1)["code"]
+                == "IntegrityFailure"
+            )
+            assert object_requests == control_requests == []
+            control = remote / "incremental" / "controls" / accepted.record.hex()
+            wire = control.read_bytes()
+            control.write_bytes(wire[:-1] + bytes([wire[-1] ^ 1]))
+            assert cli(incremental, *mode, rc=1)["code"] == "IntegrityFailure"
+            assert object_requests == []
+            assert control_requests == [
+                f"/incremental/controls/{accepted.record.hex()}"
+            ]
+            control.write_bytes(wire)
+            control_requests.clear()
             assert cli(incremental, *mode)["record"] == accepted.record.hex()
+            assert sorted(control_requests) == sorted(
+                f"/incremental/controls/{row.identity.hex()}"
+                for row in history.controls
+            )
             assert set(object_requests) == {
                 f"/incremental/objects/{identity.hex()}"
                 for identity, _ in history.packet.objects
             }
             assert len(object_requests) == len(history.packet.objects)
             object_requests.clear()
+            control_requests.clear()
+            control.unlink()
             assert cli(incremental, *mode)["record"] == accepted.record.hex()
-            assert object_requests == []
+            assert object_requests == control_requests == []
             assert (
                 cli(recipient, *clone_args, accepted.record.hex())["record"]
                 == genesis.record.hex()

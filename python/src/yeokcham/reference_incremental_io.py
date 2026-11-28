@@ -2,8 +2,9 @@
 
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from io import BytesIO
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ from .observation import _fd
 from .reference_history import (
     MAX_INCREMENTAL_CONTROLS,
     MAX_INCREMENTAL_METADATA,
+    AddressedHistoryHeader,
     GovernanceEvidence,
     HistoryCheckpoint,
     HistoryControl,
@@ -30,15 +32,23 @@ from .signing_provider import ExternalEd25519Signer
 
 _VERSION = b"yeokcham/reference/incremental-history/v1"
 _GOVERNED_VERSION = b"yeokcham/reference/governed-history/v1"
+_ADDRESSED_VERSION = b"yeokcham/reference/addressed-history/v2"
+_ADDRESSED_GOVERNED = b"yeokcham/reference/addressed-governed-history/v2"
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def _write_header(header: HistoryHeader) -> bytes:
+def _write_header(header: HistoryHeader, *, addressed: bool) -> bytes:
     records: list[codec.Value] = [
-        [row.identity.raw, int(row.accepted), row.wire] for row in header.controls
+        [row.identity.raw, int(row.accepted), row.wire]
+        for row in (() if addressed else header.controls)
     ]
+    governed = header.governance is not None
+    if addressed:
+        layout = _ADDRESSED_GOVERNED if governed else _ADDRESSED_VERSION
+    else:
+        layout = _GOVERNED_VERSION if governed else _VERSION
     fields: list[codec.Value] = [
-        _VERSION if header.governance is None else _GOVERNED_VERSION,
+        layout,
         header.checkpoint.signing_bytes(),
         header.signature,
         list(header.authority),
@@ -60,7 +70,9 @@ def _write_header(header: HistoryHeader) -> bytes:
     return raw
 
 
-def _read_header(stream: BinaryIO) -> HistoryHeader:
+def _read_header(
+    stream: BinaryIO, fetch_control: Callable[[RecordId], bytes]
+) -> HistoryHeader:
     value = codec.decode(
         stream.read(MAX_INCREMENTAL_METADATA + 1),
         max_bytes=MAX_INCREMENTAL_METADATA,
@@ -70,10 +82,12 @@ def _read_header(stream: BinaryIO) -> HistoryHeader:
     if (
         type(value) is not list
         or not value
-        or value[0] not in (_VERSION, _GOVERNED_VERSION)
+        or value[0]
+        not in (_VERSION, _GOVERNED_VERSION, _ADDRESSED_VERSION, _ADDRESSED_GOVERNED)
     ):
         raise ContentError(Code.UNSUPPORTED, "incremental history framing")
-    governed = value[0] == _GOVERNED_VERSION
+    addressed = value[0] in (_ADDRESSED_VERSION, _ADDRESSED_GOVERNED)
+    governed = value[0] in (_GOVERNED_VERSION, _ADDRESSED_GOVERNED)
     fields = content.array(value, 7 if governed else 5)
     _, wire, signature, authority, controls = fields[:5]
     if (
@@ -84,6 +98,7 @@ def _read_header(stream: BinaryIO) -> HistoryHeader:
         or len(authority) > 128
         or type(controls) is not list
         or len(controls) > MAX_INCREMENTAL_CONTROLS
+        or (addressed and controls)
     ):
         raise ContentError(Code.INVALID_ENCODING, "incremental history fields")
     epochs = tuple(item for item in authority if type(item) is bytes)
@@ -105,8 +120,18 @@ def _read_header(stream: BinaryIO) -> HistoryHeader:
             HistoryControl(RecordId(content.reference(record)), role == 1, payload)
         )
     evidence = _read_governance(fields[5], fields[6]) if governed else None
+    checkpoint = HistoryCheckpoint.decode(wire)
+    if addressed:
+        return AddressedHistoryHeader(
+            checkpoint,
+            signature,
+            epochs,
+            (),
+            governance=evidence,
+            fetch_control=fetch_control,
+        )
     return HistoryHeader(
-        HistoryCheckpoint.decode(wire),
+        checkpoint,
         signature,
         epochs,
         tuple(parsed),
@@ -176,9 +201,18 @@ def open_incremental(
 ) -> Iterator[tuple[HistoryHeader, Resolver]]:
     if source.startswith("https://"):
         prefix = source.rstrip("/")
+
+        def fetch_control(identity: RecordId) -> bytes:
+            return fetch_artifact(
+                prefix + "/controls/" + identity.hex(),
+                lambda stream: stream.read(),
+                ca_file=ca_file,
+                max_bytes=MAX_INCREMENTAL_METADATA,
+            )
+
         header = fetch_artifact(
             prefix + "/history",
-            _read_header,
+            lambda stream: _read_header(stream, fetch_control),
             ca_file=ca_file,
             max_bytes=MAX_INCREMENTAL_METADATA,
         )
@@ -195,8 +229,22 @@ def open_incremental(
         return
 
     with _fd(os.open(source, _DIR)) as root:
+
+        def read_control(identity: RecordId) -> bytes:
+            with (
+                _fd(os.open("controls", _DIR, dir_fd=root)) as controls,
+                _file(controls, identity.hex(), MAX_INCREMENTAL_METADATA) as stream,
+            ):
+                raw = stream.read(MAX_INCREMENTAL_METADATA + 1)
+                require(
+                    len(raw) <= MAX_INCREMENTAL_METADATA,
+                    Code.RESOURCE_LIMIT,
+                    "incremental control length",
+                )
+                return raw
+
         with _file(root, "history", MAX_INCREMENTAL_METADATA) as stream:
-            header = _read_header(stream)
+            header = _read_header(stream, read_control)
         with _fd(os.open("objects", _DIR, dir_fd=root)) as objects:
 
             def read(identity: StoredObjectId) -> bytes:
@@ -231,10 +279,21 @@ def write_incremental(
                 _fd(existing) as root,
                 _fd(os.open("objects", _DIR, dir_fd=root)) as objects,
             ):
+                with _file(root, "history", MAX_INCREMENTAL_METADATA) as stream:
+                    raw = stream.read(MAX_INCREMENTAL_METADATA + 1)
+
+                def unused(_: RecordId) -> bytes:
+                    raise AssertionError("offer framing cannot fetch controls")
+
+                decoded = _read_header(BytesIO(raw), unused)
+                addressed = isinstance(decoded, AddressedHistoryHeader)
+                expected = {"history", "objects"}
+                if addressed:
+                    expected.add("controls")
                 with os.scandir(root) as entries:
                     require(
-                        {entry.name for entry in islice(entries, 3)}
-                        == {"history", "objects"},
+                        {entry.name for entry in islice(entries, len(expected) + 1)}
+                        == expected,
                         Code.INTEGRITY,
                         "existing incremental offer contains unexpected entries",
                     )
@@ -257,12 +316,14 @@ def write_incremental(
                         Code.INTEGRITY,
                         "existing incremental offer contains unexpected objects",
                     )
-                with _file(root, "history", MAX_INCREMENTAL_METADATA) as stream:
-                    require(
-                        header == _read_header(stream),
-                        Code.INTEGRITY,
-                        "existing incremental checkpoint differs",
-                    )
+                require(
+                    _write_header(header, addressed=addressed) == raw,
+                    Code.INTEGRITY,
+                    "existing incremental checkpoint differs",
+                )
+                if addressed:
+                    with _fd(os.open("controls", _DIR, dir_fd=root)) as controls:
+                        _check_controls(controls, header)
                 os.fsync(parent)
             return
 
@@ -282,7 +343,14 @@ def write_incremental(
 
                         header = store.offer_incremental(record, signer, retain)
                         os.fsync(objects)
-                    _write_file(bundle, "history", _write_header(header))
+                    os.mkdir("controls", 0o700, dir_fd=bundle)
+                    with _fd(os.open("controls", _DIR, dir_fd=bundle)) as controls:
+                        for row in header.controls:
+                            _write_file(controls, row.identity.hex(), row.wire)
+                        os.fsync(controls)
+                    _write_file(
+                        bundle, "history", _write_header(header, addressed=True)
+                    )
                     os.fsync(bundle)
                 linux._checked(
                     linux._LIBC.renameat2(
@@ -295,3 +363,20 @@ def write_incremental(
                 )
                 os.fsync(root)
                 os.fsync(parent)
+
+
+def _check_controls(controls: int, header: HistoryHeader) -> None:
+    with os.scandir(controls) as entries:
+        require(
+            sum(1 for _ in islice(entries, len(header.controls) + 1))
+            == len(header.controls),
+            Code.INTEGRITY,
+            "existing incremental offer contains unexpected controls",
+        )
+    for row in header.controls:
+        with _file(controls, row.identity.hex(), MAX_INCREMENTAL_METADATA) as stream:
+            require(
+                stream.read(len(row.wire) + 1) == row.wire,
+                Code.INTEGRITY,
+                "existing incremental control differs",
+            )
