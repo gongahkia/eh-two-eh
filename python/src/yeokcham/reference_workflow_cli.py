@@ -16,6 +16,7 @@ from .reference_acceptance import MAX_BYTES, ComposedIntent, SignedComposition
 from .reference_offer_io import read_offer, write_offer
 from .reference_workflow_store import ReferenceWorkflowReader, ReferenceWorkflowStore
 from .signing_provider import ExternalEd25519Signer
+from .ssh_agent_signer import ssh_agent_signer
 
 
 def _keys(command: argparse.ArgumentParser) -> None:
@@ -65,7 +66,11 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     )
     sign.add_argument("space", type=WorkspaceId.from_hex)
     sign.add_argument("--author", required=True, type=bytes.fromhex)
-    sign.add_argument("--signature", required=True, type=Path)
+    provider = sign.add_mutually_exclusive_group(required=True)
+    provider.add_argument("--signature", type=Path)
+    provider.add_argument(
+        "--signer-socket", type=Path, help="explicit local SSH signer socket"
+    )
     _keys(sign)
     offer = commands.add_parser(
         "workflow-offer", help="write a verified reference offer to an absent filename"
@@ -195,8 +200,12 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         if args.command == "workflow-reserve":
             return _reserve(store, args)
         if args.command == "workflow-publish":
-            signer = ExternalEd25519Signer(
-                args.author, lambda _: _small_file(args.signature, 64)
+            signer = (
+                ssh_agent_signer(args.signer_socket, args.author)
+                if args.signer_socket is not None
+                else ExternalEd25519Signer(
+                    args.author, lambda _: _small_file(args.signature, 64)
+                )
             )
             candidate = store.publish(args.space, args.key, signer)
             return {

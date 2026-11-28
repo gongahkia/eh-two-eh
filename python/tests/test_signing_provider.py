@@ -1,11 +1,18 @@
 """Qualify detached Ed25519 with an independent process holding a disposable key."""
 
+import base64
+import os
+import shutil
 import subprocess
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from yeokcham import codec
 from yeokcham.errors import Code, ContentError
 from yeokcham.signing_provider import ExternalEd25519Signer, verify_ed25519
+from yeokcham.ssh_agent_signer import ssh_agent_signer
 
 
 def test_external_provider_exact_bytes_and_refusals(tmp_path):
@@ -86,3 +93,73 @@ def test_verifies_independent_ed25519_empty_message_vector():
     verify_ed25519(key, b"", signature)
     with pytest.raises(ContentError, match="did not verify"):
         verify_ed25519(bytes(32), b"", signature)
+
+
+@pytest.mark.skipif(
+    any(
+        shutil.which(command) is None
+        for command in ("ssh-agent", "ssh-add", "ssh-keygen")
+    ),
+    reason="OpenSSH tools unavailable",
+)
+def test_explicit_openssh_capability_uses_a_separately_unlocked_key(tmp_path):
+    key = tmp_path / "protected"
+    subprocess.run(
+        [
+            "ssh-keygen",
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "fixture-passphrase",
+            "-f",
+            str(key),
+        ],
+        check=True,
+        timeout=20,
+    )
+    public = base64.b64decode(key.with_suffix(".pub").read_bytes().split()[1])[-32:]
+    ask = tmp_path / "askpass"
+    ask.write_text("#!/bin/sh\nprintf '%s\\n' fixture-passphrase\n")
+    ask.chmod(0o700)
+    message = b"yeokcham/qualification/ssh-agent/v2\0" + bytes(range(256))
+    with TemporaryDirectory(prefix="yeok-ssh-", dir="/tmp") as scratch:
+        endpoint = Path(scratch) / "socket"
+        worker = subprocess.Popen(
+            ["ssh-agent", "-D", "-a", str(endpoint)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not endpoint.is_socket():
+                assert worker.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            signer = ssh_agent_signer(endpoint, public)
+            with pytest.raises(ContentError, match="refused"):
+                signer.sign_exact(message)
+            subprocess.run(
+                ["ssh-add", str(key)],
+                env=os.environ
+                | {
+                    "SSH_AUTH_SOCK": str(endpoint),
+                    "SSH_ASKPASS": str(ask),
+                    "SSH_ASKPASS_REQUIRE": "force",
+                },
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=20,
+            )
+            signature = signer.sign_exact(message)
+            verify_ed25519(public, message, signature)
+            with pytest.raises(ContentError, match="did not verify"):
+                verify_ed25519(public, message + b"changed", signature)
+            with pytest.raises(ContentError, match="SSH signing budget"):
+                signer.sign_exact(bytes(256 * 1024))
+            with pytest.raises(ContentError, match="refused"):
+                ssh_agent_signer(endpoint, bytes(32)).sign_exact(message)
+        finally:
+            worker.terminate()
+            worker.wait(timeout=10)
+        with pytest.raises(ContentError, match="unavailable"):
+            signer.sign_exact(message)
