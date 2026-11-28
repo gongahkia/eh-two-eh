@@ -458,7 +458,9 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     with store_type.open(args.store, args.repository) as store:
         if args.command in ("workflow-policy", "workflow-review"):
             if not isinstance(store, ReviewWorkflowStore):
-                raise ValueError("review commands require --profile reviewed-workflow")
+                raise ValueError(
+                    "review commands require a reviewed or governed workflow profile"
+                )
             if args.command == "workflow-review":
                 return _review(store, args)
             policy = RequiredReview.parse(_small_file(args.source, 65536))

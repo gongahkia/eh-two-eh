@@ -249,3 +249,38 @@ def test_governed_exchange_binds_the_review_cut_and_policy_chain(tmp_path, count
             pytest.raises(StoreError, match="locally pinned policy"),
         ):
             clone.receive_incremental(incoming, fetch, **pins)
+
+    if count == 2:
+        behind = tmp_path / "established-peer"
+        with GovernedWorkflowStore.initialize(behind, REPO) as peer:
+            peer.set_authority(root.public_key, (epoch_wire,))
+            peer.seed(genesis, freeze_snapshot(snapshot, objects.get))
+            peer.set_review_policy(policy, policy_sig)
+        assert cli(behind, *receive, profile=profile)["record"] == genesis.record.hex()
+        assert cli(behind, "workflow-status", profile=profile)["status"] == "Behind"
+        preview = cli(
+            behind,
+            "workflow-status",
+            "--reconcile",
+            "--epoch",
+            epoch.hex(),
+            "--author",
+            reviewer.public_key.hex(),
+            profile=profile,
+        )
+        exact = bytes.fromhex(preview["signing_bytes_hex"])
+        intent.write_bytes(exact)
+        signature.write_bytes(reviewer.sign_exact(exact))
+        advanced = cli(
+            behind,
+            "workflow-accept",
+            intent,
+            "--signature",
+            signature,
+            "--key",
+            "advance",
+            profile=profile,
+        )
+        assert advanced == accepted
+        with GovernedWorkflowStore.open(behind, REPO) as peer:
+            assert peer.offer_incremental(record, reviewer, no_private_bytes) == header

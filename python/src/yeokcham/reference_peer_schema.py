@@ -85,9 +85,12 @@ BEGIN SELECT RAISE(ABORT,'branch needs exact accepted parent'); END;
     )
     for operation in ("UPDATE", "DELETE")
 )
-DDL = reference_composed_schema.DDL.replace(
-    f"'{reference_composed_schema.PROFILE}'", f"'{PROFILE}'"
-) + PEERS
+DDL = (
+    reference_composed_schema.DDL.replace(
+        f"'{reference_composed_schema.PROFILE}'", f"'{PROFILE}'"
+    )
+    + PEERS
+)
 
 
 def install(connection: sqlite3.Connection, *, ddl: str = DDL) -> None:
