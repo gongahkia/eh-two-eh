@@ -1,4 +1,4 @@
-"""Durable publication, isolated receipt and direct acceptance in a fresh profile."""
+"""Durable publication, isolated receipt and exact local acceptance."""
 
 import hashlib
 import sqlite3
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Self
 
 from . import codec
+from . import reference_composed_schema as composed_schema
 from . import reference_workflow_schema as schema
 from .acceptance_reference import SignedAcceptance, verify_acceptance
 from .authority_bundle import (
@@ -26,8 +27,15 @@ from .candidate_reference import (
     candidate_intent,
     stage_candidate,
 )
+from .detached_store import UnknownProfile
 from .errors import Code, ContentError, require
-from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
+from .identities import (
+    CaptureId,
+    RecordId,
+    RepositoryId,
+    SnapshotId,
+    WorkspaceId,
+)
 from .managed_rebind import (
     ReboundRestoreReader,
     ReboundRestoreStore,
@@ -38,6 +46,8 @@ from .object_files import StoreError
 from .private_store import _key
 from .public_projection import Selection, project_public
 from .publication_preview import SavedPublicationPreview
+from .reference_acceptance import SignedComposition
+from .reference_composition import SelectionPreview, compose_selection, exact_selection
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot, verify_snapshot_packet
 
@@ -59,16 +69,45 @@ class _ReaderMetadata(_ReboundReaderMetadata):
     _expected_schema = staticmethod(schema.expected_schema)
 
 
+class _ComposedMetadata(_Metadata):
+    profile = composed_schema.PROFILE
+    _marker_prefix = composed_schema.MARKER
+    _expected_schema = staticmethod(composed_schema.expected_schema)
+    _install_schema = staticmethod(composed_schema.install)
+
+
+class _ComposedReaderMetadata(_ReaderMetadata):
+    profile = composed_schema.PROFILE
+    _marker_prefix = composed_schema.MARKER
+    _expected_schema = staticmethod(composed_schema.expected_schema)
+
+
 class ReferenceWorkflowReader(ReboundRestoreReader):
     def accepted(self) -> VerifiedBasis:
         with self._metadata._reader(), self._metadata._connection() as db:
             return _accepted(db, self._metadata.repository)
 
+    def preview_selection(self, selected: tuple[RecordId, ...]) -> SelectionPreview:
+        store = self._metadata
+        with store._reader():
+            with store._connection() as db:
+                db.execute("BEGIN")
+                parent, candidates, _ = _selection(db, store.repository, selected)
+            preview, _ = compose_selection(parent, candidates, store._files.read)
+        return preview
+
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
-        return cls(
-            _ReaderMetadata.open(path, repository, timeout=timeout, read_only=True)
-        )
+        metadata: _ReaderMetadata
+        try:
+            metadata = _ComposedReaderMetadata.open(
+                path, repository, timeout=timeout, read_only=True
+            )
+        except UnknownProfile:
+            metadata = _ReaderMetadata.open(
+                path, repository, timeout=timeout, read_only=True
+            )
+        return cls(metadata)
 
 
 @dataclass(frozen=True)
@@ -110,6 +149,22 @@ def _generation(db: sqlite3.Connection) -> int | None:
     return number
 
 
+def _authority(db: sqlite3.Connection, repository: RepositoryId) -> _Trust | None:
+    row = db.execute(
+        "SELECT generation,root,proof FROM workflow_authority ORDER BY generation DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    values = codec.decode(row[2], max_bytes=8 * 1024 * 1024, max_items=129, max_depth=2)
+    if type(values) is not list or not all(type(wire) is bytes for wire in values):
+        raise StoreError("InvalidStore", "malformed stored authority proof")
+    records = tuple(wire for wire in values if isinstance(wire, bytes))
+    bundle = verify_authority_bundle(
+        repository=repository, trusted_root=row[1], records=records
+    )
+    return _Trust(row[0], records, bundle)
+
+
 def _check_generation(db: sqlite3.Connection, expected: int | None) -> None:
     if _generation(db) != expected:
         raise StoreError("Stale", "workflow authority advanced")
@@ -128,6 +183,27 @@ def _read_candidate(db: sqlite3.Connection, identity: RecordId) -> SignedCandida
         "candidate receipt projection",
     )
     return candidate
+
+
+def _selection(
+    db: sqlite3.Connection, repository: RepositoryId, selected: tuple[RecordId, ...]
+) -> tuple[VerifiedBasis, tuple[SignedCandidate, ...], _Trust]:
+    identities = exact_selection(selected)
+    parent = _accepted(db, repository)
+    trust = _authority(db, repository)
+    if trust is None:
+        raise ContentError(Code.UNAVAILABLE, "repository has no pinned authority")
+    candidates = []
+    for identity in identities:
+        candidate = _read_candidate(db, identity)
+        intent = candidate.intent
+        key = trust.bundle.historical_key(
+            intent.epoch, intent.author, Permission.PUBLISH
+        )
+        require(intent.repository == repository, Code.INTEGRITY, "candidate repository")
+        verify_ed25519(key, intent.signing_bytes(), candidate.signature)
+        candidates.append(candidate)
+    return parent, tuple(candidates), trust
 
 
 def _record(db: sqlite3.Connection, candidate: SignedCandidate) -> None:
@@ -152,28 +228,19 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def initialize(
         cls, path: Path, repository: RepositoryId, *, timeout: float = 1
     ) -> Self:
-        return cls(_Metadata.initialize(path, repository, timeout=timeout))
+        return cls(_ComposedMetadata.initialize(path, repository, timeout=timeout))
 
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
-        return cls(_Metadata.open(path, repository, timeout=timeout))
+        metadata: _Metadata
+        try:
+            metadata = _ComposedMetadata.open(path, repository, timeout=timeout)
+        except UnknownProfile:
+            metadata = _Metadata.open(path, repository, timeout=timeout)
+        return cls(metadata)
 
     def _authority(self, db: sqlite3.Connection) -> _Trust | None:
-        row = db.execute(
-            "SELECT generation,root,proof FROM workflow_authority ORDER BY generation DESC LIMIT 1"
-        ).fetchone()
-        if row is None:
-            return None
-        values = codec.decode(
-            row[2], max_bytes=8 * 1024 * 1024, max_items=129, max_depth=2
-        )
-        if type(values) is not list or not all(type(wire) is bytes for wire in values):
-            raise StoreError("InvalidStore", "malformed stored authority proof")
-        records = tuple(wire for wire in values if isinstance(wire, bytes))
-        bundle = verify_authority_bundle(
-            repository=self._metadata.repository, trusted_root=row[1], records=records
-        )
-        return _Trust(row[0], records, bundle)
+        return _authority(db, self._metadata.repository)
 
     def _trust(self) -> _Trust:
         with self._metadata._connection(read_only=False) as db:
@@ -527,8 +594,50 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def _check_review(self, db: sqlite3.Connection, guard: _ReviewGuard) -> None:
         pass
 
-    def accept(self, key: bytes, signed: SignedAcceptance) -> VerifiedBasis:
+    def _replay_acceptance(
+        self,
+        db: sqlite3.Connection,
+        key: bytes,
+        wire: bytes,
+        result: VerifiedBasis,
+        selected: tuple[RecordId, ...] = (),
+    ) -> bool:
+        direct = db.execute(
+            "SELECT wire,result FROM workflow_accepted WHERE key=?", (key,)
+        ).fetchone()
+        composed = None
+        if self._metadata.profile == composed_schema.PROFILE:
+            composed = db.execute(
+                "SELECT wire,result FROM workflow_composed WHERE key=?", (key,)
+            ).fetchone()
+        if direct is None and composed is None:
+            return False
+        if (direct, composed) != (
+            (None, (wire, result.record.raw))
+            if selected
+            else ((wire, result.record.raw), None)
+        ):
+            raise StoreError("RequestMismatch", "original acceptance key differs")
+        if selected:
+            rows = db.execute(
+                """
+                SELECT candidate FROM workflow_composed_selection
+                    WHERE result=? ORDER BY candidate
+                """,
+                (result.record.raw,),
+            ).fetchall()
+            if rows != [(identity.raw,) for identity in selected]:
+                raise StoreError("InvalidStore", "composed receipt selection differs")
+        if self._basis(db, BasisKind.ACCEPTED, result.record) != result:
+            raise StoreError("InvalidStore", "accepted receipt State differs")
+        return True
+
+    def accept(
+        self, key: bytes, signed: SignedAcceptance | SignedComposition
+    ) -> VerifiedBasis:
         _key(key)
+        if isinstance(signed, SignedComposition):
+            return self._accept_composition(key, signed)
         store = self._metadata
         intent = signed.intent
         wire = signed.encode()
@@ -538,14 +647,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
         with store._reader():
             with store._connection(read_only=False) as db:
-                replay = db.execute(
-                    "SELECT wire,result FROM workflow_accepted WHERE key=?", (key,)
-                ).fetchone()
-                if replay is not None:
-                    if replay != (wire, record.raw):
-                        raise StoreError(
-                            "RequestMismatch", "original acceptance key differs"
-                        )
+                if self._replay_acceptance(db, key, wire, result):
                     store._seal()
                     return result
                 candidate = _read_candidate(db, intent.selected)
@@ -574,6 +676,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             )
             store._event("workflow-accept-before-requalify")
             with store._transaction("workflow-accept") as db:
+                if self._replay_acceptance(db, key, wire, result):
+                    return result
                 _check_generation(db, trust.generation)
                 self._check_review(db, guard)
                 if db.execute("SELECT current FROM workflow_branch").fetchone() != (
@@ -587,6 +691,66 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 db.execute(
                     "INSERT INTO workflow_accepted VALUES(?,?,?,?,?)",
                     (key, record.raw, current.record.raw, candidate.identity.raw, wire),
+                )
+                db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
+            return result
+
+    def _accept_composition(
+        self, key: bytes, signed: SignedComposition
+    ) -> VerifiedBasis:
+        store = self._metadata
+        require(
+            store.profile == composed_schema.PROFILE,
+            Code.UNSUPPORTED,
+            "this store profile does not admit composed acceptance",
+        )
+        intent = signed.intent
+        wire = signed.encode()
+        record = RecordId(hashlib.sha256(wire).digest())
+        result = VerifiedBasis(
+            store.repository, BasisKind.ACCEPTED, record, intent.result
+        )
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                if self._replay_acceptance(db, key, wire, result, intent.selected):
+                    store._seal()
+                    return result
+                parent, candidates, trust = _selection(
+                    db, store.repository, intent.selected
+                )
+            if parent != intent.parent:
+                raise StoreError("Stale", "reference branch advanced")
+            trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
+            signer = trust.bundle.admission_key(
+                intent.epoch, intent.author, Permission.ACCEPT
+            )
+            verify_ed25519(signer, intent.signing_bytes(), signed.signature)
+            preview, objects = compose_selection(parent, candidates, store._files.read)
+            require(
+                preview.state is not None and preview.state == intent.result,
+                Code.INTEGRITY,
+                "signed result differs from the exact ready selection",
+            )
+            store._publish(result.state, objects.get, reuse_existing=True)
+            store._event("workflow-compose-before-requalify")
+            with store._transaction("workflow-compose") as db:
+                if self._replay_acceptance(db, key, wire, result, intent.selected):
+                    return result
+                _check_generation(db, trust.generation)
+                if _accepted(db, store.repository) != parent:
+                    raise StoreError("Stale", "reference branch advanced")
+                db.execute(
+                    "INSERT INTO workflow_basis VALUES(?,?)",
+                    (record.raw, result.state.raw),
+                )
+                db.execute(
+                    "INSERT INTO workflow_composed VALUES(?,?,?,?,?)",
+                    (key, record.raw, parent.record.raw, len(intent.selected), wire),
+                )
+                db.executemany(
+                    "INSERT INTO workflow_composed_selection VALUES(?,?)",
+                    [(record.raw, identity.raw) for identity in intent.selected],
                 )
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
             return result

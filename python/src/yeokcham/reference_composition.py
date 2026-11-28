@@ -1,0 +1,143 @@
+"""Compose exact independent candidates in the local reference workflow."""
+
+import hashlib
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from . import content
+from .candidate_reference import SignedCandidate, VerifiedBasis
+from .composition import Node, Path, Tree
+from .errors import Code, require
+from .identities import RecordId, SnapshotId, StoredObjectId
+from .normalization import Fact, Result, normalize
+from .normalization_budget import Limits
+from .public_projection import _assemble
+
+LIMITS = Limits()
+
+
+@dataclass(frozen=True)
+class SelectionPreview:
+    parent: VerifiedBasis
+    selected: tuple[RecordId, ...]
+    normalized: Result
+    state: SnapshotId | None = None
+
+
+def exact_selection(selected: tuple[RecordId, ...]) -> tuple[RecordId, ...]:
+    require(
+        1 <= len(selected) <= LIMITS.selected,
+        Code.RESOURCE_LIMIT,
+        "reference selection size",
+    )
+    require(
+        all(type(item) is RecordId for item in selected)
+        and len(set(selected)) == len(selected),
+        Code.INVALID_CONTENT,
+        "selection requires distinct exact record IDs",
+    )
+    return tuple(sorted(selected, key=lambda item: item.raw))
+
+
+def compose_selection(
+    parent: VerifiedBasis,
+    candidates: tuple[SignedCandidate, ...],
+    read: Callable[[StoredObjectId], bytes | None],
+) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
+    """Read only reachable States of the exact, independently admitted inputs."""
+    selected = exact_selection(tuple(candidate.identity for candidate in candidates))
+    if any(
+        candidate.intent.basis != parent or candidate.intent.previous is not None
+        for candidate in candidates
+    ) or len({candidate.intent.topic for candidate in candidates}) != len(candidates):
+        return SelectionPreview(
+            parent,
+            selected,
+            Result(
+                "ChoiceRequired",
+                reason="select independent Topics directly based on the current State",
+            ),
+        ), {}
+
+    verifier = content.Verifier(
+        read,
+        limits=content.Limits(
+            depth=LIMITS.path_depth, entries=LIMITS.paths, path_bytes=LIMITS.path_bytes
+        ),
+    )
+    remaining = LIMITS.retained_request
+
+    def load(identity: SnapshotId) -> Tree:
+        nonlocal remaining
+        entries = verifier.snapshot(
+            identity,
+            max_file_bytes=LIMITS.retained_path,
+            max_source_bytes=remaining,
+        )
+        nodes = []
+        for path, entry in sorted(entries.items()):
+            if entry.kind == "directory":
+                nodes.append((path, Node()))
+            else:
+                require(
+                    entry.data is not None,
+                    Code.RESOURCE_LIMIT,
+                    "reference selection file byte budget",
+                )
+                assert entry.data is not None
+                remaining -= len(entry.data)
+                nodes.append((path, Node(entry.mode, entry.data)))
+        return tuple(nodes)
+
+    def anchor(role: bytes) -> RecordId:
+        domain = b"yeokcham/reference/selection-anchor/v2\0"
+        return RecordId(
+            hashlib.sha256(
+                domain + role + parent.record.raw + parent.state.raw
+            ).digest()
+        )
+
+    # The reference profile can seed a nonempty State. Express that agreed
+    # common base as local facts so the regular frontier engine verifies it.
+    # The two synthetic IDs never enter an acceptance envelope or the ledger.
+    baseline = load(parent.state)
+    empty, seed = anchor(b"empty"), anchor(b"seed")
+    facts = [
+        Fact(empty, "genesis", ()),
+        Fact(
+            seed,
+            "candidate",
+            baseline,
+            empty,
+            scope=tuple(path for path, _ in baseline if len(path) == 1),
+        ),
+        Fact(parent.record, "accepted", baseline, parents=(empty,), selected=(seed,)),
+    ]
+    facts.extend(
+        Fact(
+            candidate.identity,
+            "candidate",
+            load(candidate.intent.state),
+            parent.record,
+            scope=candidate.intent.scope,
+            change=candidate.intent.topic.raw,
+        )
+        for candidate in candidates
+    )
+    result = normalize(facts, (parent.record,), selected, limits=LIMITS)
+    if result.tree is None:
+        return SelectionPreview(parent, selected, result), {}
+
+    objects: dict[StoredObjectId, bytes] = {}
+    entries: dict[Path, content.Entry] = {}
+    for path, node in result.tree:
+        if node.mode is None:
+            entries[path] = content.Entry("directory")
+        else:
+            ref = content.write_content(
+                (node.data,), objects.__setitem__, expected_size=len(node.data)
+            )
+            entries[path] = content.Entry("file", node.mode, content=ref)
+    state, trees = _assemble(entries)
+    objects.update(trees)
+    return SelectionPreview(parent, selected, result, state), objects

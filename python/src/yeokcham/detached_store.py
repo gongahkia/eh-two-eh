@@ -102,6 +102,7 @@ Write = Literal[
     "workflow-publish",
     "workflow-receive",
     "workflow-accept",
+    "workflow-compose",
     "archive-prepare",
     "archive-upload",
     "archive-complete",
@@ -181,6 +182,11 @@ def _configured(connection: sqlite3.Connection, *, read_only: bool = False) -> N
 def _repository(repository: RepositoryId) -> None:
     if type(repository) is not RepositoryId:
         raise TypeError("RepositoryId required")
+
+
+class UnknownProfile(StoreError):
+    def __init__(self) -> None:
+        super().__init__("InvalidStore", "unknown detached format profile")
 
 
 class DetachedStore:
@@ -332,7 +338,7 @@ class DetachedStore:
             prefix = self._marker_prefix
             raw = os.read(marker, len(prefix) + 66)
             if not raw.startswith(prefix):
-                raise StoreError("InvalidStore", "unknown detached format profile")
+                raise UnknownProfile()
             if raw != prefix + self.repository.hex().encode() + b"\n":
                 raise StoreError("IdentityMismatch", "FORMAT repository mismatch")
             if sync:

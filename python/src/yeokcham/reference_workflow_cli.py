@@ -12,6 +12,7 @@ from .errors import Code, require
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
 from .public_projection import Selection
+from .reference_acceptance import MAX_BYTES, ComposedIntent, SignedComposition
 from .reference_offer_io import read_offer, write_offer
 from .reference_workflow_store import ReferenceWorkflowReader, ReferenceWorkflowStore
 from .signing_provider import ExternalEd25519Signer
@@ -24,9 +25,12 @@ def _keys(command: argparse.ArgumentParser) -> None:
 
 
 def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    commands.add_parser(
-        "workflow-status", help="show the exact currently accepted reference State"
+    status = commands.add_parser(
+        "workflow-status", help="show the accepted State or preview exact selections"
     )
+    status.add_argument("--select", action="append", type=RecordId.from_hex, default=[])
+    status.add_argument("--epoch", type=EpochId.from_hex)
+    status.add_argument("--author", type=bytes.fromhex)
     trust = commands.add_parser(
         "workflow-pin-authority", help="verify and pin a reference authority bundle"
     )
@@ -77,6 +81,11 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         "workflow-accept", help="accept the exact externally signed reference selection"
     )
     accept.add_argument("source", type=Path)
+    accept.add_argument(
+        "--signature",
+        type=Path,
+        help="detached signature when SOURCE is a composed intent",
+    )
     _keys(accept)
 
 
@@ -125,6 +134,37 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("workflow commands require --profile reference-workflow")
     if args.command == "workflow-status":
         with ReferenceWorkflowReader.open(args.store, args.repository) as reader:
+            if args.select:
+                if (args.epoch is None) != (args.author is None):
+                    raise ValueError("signing requires both --epoch and --author")
+                preview = reader.preview_selection(tuple(args.select))
+                reply: dict[str, object] = {
+                    "status": preview.normalized.status,
+                    "parent": preview.parent.record.hex(),
+                    "parent_state": preview.parent.state.hex(),
+                    "selected": [identity.hex() for identity in preview.selected],
+                }
+                if preview.normalized.reason:
+                    reply["reason"] = preview.normalized.reason
+                if preview.normalized.conflicts:
+                    reply["conflicts"] = [
+                        [part.hex() for part in conflict.path]
+                        for conflict in preview.normalized.conflicts
+                    ]
+                if preview.state is not None:
+                    reply["state"] = preview.state.hex()
+                    if args.epoch is not None:
+                        intent = ComposedIntent(
+                            preview.parent,
+                            preview.selected,
+                            preview.state,
+                            args.epoch,
+                            args.author,
+                        )
+                        reply["signing_bytes_hex"] = intent.signing_bytes().hex()
+                return reply
+            if args.epoch is not None or args.author is not None:
+                raise ValueError("signing requires --select")
             basis = reader.accepted()
         return {
             "status": "Accepted",
@@ -166,9 +206,16 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             record = store.receive(read_offer(args.source))
             return {"status": "Received", "record": record.hex()}
         if args.command == "workflow-accept":
-            basis = store.accept(
-                args.key, SignedAcceptance.decode(_small_file(args.source, 1024))
+            raw = _small_file(args.source, MAX_BYTES)
+            signed = (
+                SignedComposition(
+                    ComposedIntent.decode(raw), _small_file(args.signature, 64)
+                )
+                if args.signature is not None
+                else SignedComposition.decode_if_composed(raw)
+                or SignedAcceptance.decode(raw)
             )
+            basis = store.accept(args.key, signed)
             return {
                 "status": "Accepted",
                 "record": basis.record.hex(),
