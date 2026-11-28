@@ -1,0 +1,223 @@
+"""Check ownership and byte preservation across two disposable Btrfs boots."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+from yeokcham.attachment_control import AttachmentToken
+from yeokcham.identities import RepositoryId, WorkspaceId
+from yeokcham.managed_rebind import ReboundRestoreReader, ReboundRestoreStore
+from yeokcham.reference_workflow_store import ReferenceWorkflowStore
+from yeokcham.restore_applying_store import _confirmation
+
+REPOSITORY = RepositoryId(b"r" * 32)
+SPACE = WorkspaceId(b"s" * 16)
+
+
+def _interrupt(fixture: Path, kind: str) -> None:
+    if kind == "restore":
+        store = ReboundRestoreStore.open(fixture / kind, REPOSITORY)
+        event = "restore-action-stage-synced"
+    else:
+        store = ReferenceWorkflowStore.open(fixture / kind, REPOSITORY)
+        event = "attachment-adoption-published"
+
+    def stop(current: str) -> None:
+        if current == event:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    with store:
+        store._metadata.fault = stop
+        if kind == "restore":
+            store.apply_next(SPACE, key=b"restore", expected_serial=2)
+        else:
+            assert isinstance(store, ReferenceWorkflowStore)
+            store.register_workspace(SPACE)
+            store.adopt(
+                SPACE,
+                parent=fixture / "live",
+                leaf=b"existing",
+                staging=fixture / "adopt-stage",
+                key=b"adopt",
+                token=AttachmentToken(SPACE.raw),
+            )
+
+
+def probe(root: Path) -> None:
+    if root == Path("/home") or not root.is_relative_to("/home"):
+        raise ValueError("fixture must be a disposable directory below /home")
+    member = root / "live" / "work" / "tracked"
+    original = root / "live" / "existing" / "original"
+    seal = original.parent / ".yeokcham-v2" / "attachment.cbor"
+    marker = root / "boot-phase"
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    def run(kind, *arguments, rc=0):
+        profile = (
+            "managed-rebind-restore" if kind == "restore" else "reference-workflow"
+        )
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "yeokcham",
+                "--profile",
+                profile,
+                "--store",
+                str(root / kind),
+                "--repository",
+                REPOSITORY.hex(),
+                *map(str, arguments),
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert child.returncode == rc, (arguments, child.stdout, child.stderr)
+        return json.loads(child.stdout or child.stderr)
+
+    def cut(kind):
+        child = subprocess.run(
+            [sys.executable, "-B", __file__, str(root), kind],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert child.returncode == -signal.SIGKILL, (child.stdout, child.stderr)
+
+    adopt = (
+        "attach",
+        SPACE.hex(),
+        "--adopt",
+        "--parent",
+        root / "live",
+        "--leaf",
+        "existing",
+        "--staging",
+        root / "adopt-stage",
+        "--key",
+        "adopt",
+        "--token",
+        SPACE.hex(),
+    )
+    if not marker.exists():
+        root.mkdir(mode=0o700)
+        for name in ("live", "stage", "adopt-stage", "live/existing"):
+            (root / name).mkdir(mode=0o700)
+        run("restore", "init")
+        run(
+            "restore",
+            "attach",
+            SPACE.hex(),
+            "--parent",
+            root / "live",
+            "--staging",
+            root / "stage",
+            "--leaf",
+            "work",
+            "--key",
+            "attach",
+            "--token",
+            SPACE.hex(),
+        )
+        run("restore", "rebind-enroll", SPACE.hex())
+        member.write_bytes(b"target")
+        target = run("restore", "save", SPACE.hex(), "--key", "target")
+        member.write_bytes(b"working")
+        current = run("restore", "save", SPACE.hex(), "--key", "working")
+        preview = run(
+            "restore",
+            "restore-plan",
+            SPACE.hex(),
+            "--key",
+            "restore",
+            "--save",
+            target["save"],
+        )
+        with (
+            ReboundRestoreReader.open(root / "restore", REPOSITORY) as reader,
+            ReboundRestoreStore.open(root / "restore", REPOSITORY) as store,
+        ):
+            staged = reader.inspect_staged(SPACE, b"restore")
+            assert staged is not None
+            prepared = store.prepare_restore(
+                SPACE, key=b"restore", expected_serial=0, plan=staged.identity
+            )
+            store.begin_applying(
+                SPACE,
+                key=b"restore",
+                confirmation=_confirmation(prepared),
+                expected_serial=1,
+            )
+        cut("restore")
+        pending = run("restore", "restore-status", SPACE.hex(), "--key", "restore")
+        assert pending["status"] == "applying" and pending["serial"] == 2
+        slot = (
+            root / "restore" / "staging" / "restore" / pending["operation"] / "0" / "0"
+        )
+        assert member.read_bytes() == b"target" and slot.read_bytes() == b"working"
+        original.write_bytes(b"existing private bytes")
+        run("adopt", "init")
+        cut("adopt")
+        marker.write_text(
+            json.dumps(
+                {
+                    "boot": boot,
+                    "slot": str(slot),
+                    "confirm": preview["confirm"],
+                    "save": current["save"],
+                    "inode": original.stat().st_ino,
+                    "seal": seal.read_bytes().hex(),
+                }
+            )
+        )
+        print("INTERRUPTED_BOOT_FIXTURES_READY", boot, flush=True)
+        return
+
+    saved = json.loads(marker.read_text())
+    assert saved["boot"] != boot, (saved["boot"], boot)
+    slot = Path(saved["slot"])
+    result = run(
+        "restore",
+        "restore",
+        SPACE.hex(),
+        "--key",
+        "restore",
+        "--confirm",
+        saved["confirm"],
+        rc=1,
+    )
+    assert result["status"] == "paused", result
+    refused = run("restore", "rebind-plan", SPACE.hex(), "--key", "blocked", rc=1)
+    assert refused["code"] == "Busy", refused
+    assert run("restore", "history", SPACE.hex())["cursor"] == saved["save"]
+    assert member.read_bytes() == b"target" and slot.read_bytes() == b"working"
+    assert run("adopt", *adopt, rc=1)["code"] == "RecoveryRequired"
+    assert (
+        run("adopt", "save", SPACE.hex(), "--key", "blocked", rc=1)["code"]
+        == "RecoveryRequired"
+    )
+    assert original.read_bytes() == b"existing private bytes"
+    assert (
+        original.stat().st_ino == saved["inode"]
+        and seal.read_bytes().hex() == saved["seal"]
+    )
+    print(
+        "CROSS_BOOT_RESTORE_AND_ADOPTION_FENCED",
+        saved["boot"],
+        boot,
+        result,
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    fixture = Path(sys.argv[1])
+    if len(sys.argv) == 3:
+        _interrupt(fixture, sys.argv[2])
+    else:
+        probe(fixture)
