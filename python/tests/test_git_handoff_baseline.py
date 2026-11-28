@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
-from agent_composition_fixture import EDITS, MERGED, SHARED
+from agent_composition_fixture import WORKLOADS
 
 _ENV = os.environ | {
     "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -265,7 +265,8 @@ def test_local_exact_selection_reaches_peer_before_explicit_acceptance(tmp_path,
 
 
 @pytest.mark.parametrize("tool", ("git", "jj"))
-def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
+@pytest.mark.parametrize("workload", WORKLOADS)
+def test_three_exact_revisions_conflict_and_compose(tmp_path, tool, workload):
     if tool == "jj" and shutil.which("jj") is None:
         pytest.skip("Jujutsu binary unavailable")
     root = tmp_path / tool
@@ -274,7 +275,7 @@ def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
         _git(root, "init", "-q", "-b", "accepted")
     else:
         _jj(root, "git", "init", "--no-colocate")
-    (root / "shared").write_bytes(SHARED)
+    (root / "shared").write_bytes(workload.base)
     if tool == "git":
         _git(root, "add", "shared")
         _git(root, "commit", "-qm", "agreed base")
@@ -286,7 +287,9 @@ def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
 
     revisions = []
     agents = []
-    for role, edit in zip("ABC", EDITS, strict=True):
+    for role, edit in zip(
+        "ABC", (workload.left, workload.right, workload.conflicting), strict=True
+    ):
         work = tmp_path / role
         if tool == "git":
             _git(root, "worktree", "add", "-qb", role, str(work), base)
@@ -311,7 +314,7 @@ def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
         assert conflict.returncode == 1 and b"shared" in conflict.stdout.splitlines()
         assert _git(root, "rev-parse", "accepted").strip().decode() == base
         merged_tree = _git(root, "merge-tree", "--write-tree", a, b).strip().decode()
-        assert _git(root, "show", f"{merged_tree}:shared") == MERGED
+        assert _git(root, "show", f"{merged_tree}:shared") == workload.merged
         preview_seconds = time.monotonic() - started
         combined = (
             _git(
@@ -332,7 +335,7 @@ def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
         assert _git(root, "ls-tree", "--name-only", "accepted").splitlines() == [
             b"shared"
         ]
-        assert (root / "shared").read_bytes() == SHARED
+        assert (root / "shared").read_bytes() == workload.base
     else:
         reviewer = tmp_path / "reviewer"
         _jj(root, "workspace", "add", "--name", "reviewer", "-r", base, str(reviewer))
@@ -342,11 +345,11 @@ def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
         assert len(conflicts) == 1 and conflicts[0].startswith(b"shared ")
         assert _jj_revision(root, "accepted").decode() == base
         _jj(reviewer, "new", "-m", "selected pair", a, b)
-        assert _jj(reviewer, "file", "show", "shared") == MERGED
+        assert _jj(reviewer, "file", "show", "shared") == workload.merged
         preview_seconds = time.monotonic() - started
         _jj(reviewer, "bookmark", "set", "accepted", "-r", "@")
         assert _jj(root, "file", "list", "-r", "accepted").splitlines() == [b"shared"]
-        assert (root / "shared").read_bytes() == SHARED
+        assert (root / "shared").read_bytes() == workload.base
 
     for role, work in agents:
         assert (work / "private").read_bytes() == role.encode() + b" private"

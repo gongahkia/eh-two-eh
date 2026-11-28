@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from agent_composition_fixture import EDITS, MERGED, SHARED
+from agent_composition_fixture import WORKLOADS
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
 from test_reference_workflow import cli, fail_if_called
@@ -24,7 +24,8 @@ from yeokcham.signing_provider import ExternalEd25519Signer
 from yeokcham.snapshot_packet import freeze_snapshot
 
 
-def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
+@pytest.mark.parametrize("workload", WORKLOADS)
+def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, workload):
     root, reviewer, *authors = (
         external_signer(tmp_path / f"{name}.pem")
         for name in ("root", "reviewer", "one", "two", "three")
@@ -34,12 +35,13 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
     epoch = verify_authority_bundle(
         repository=REPO, trusted_root=root.public_key, records=(auth,)
     ).heads[0]
-    snap, objects = state({b"shared": (content.Mode.REGULAR, SHARED)})
+    snap, objects = state({b"shared": (content.Mode.REGULAR, workload.base)})
     basis = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"p" * 32), snap)
     packet = freeze_snapshot(snap, objects.get)
     ids = []
     offers = []
-    for number, (author, data) in enumerate(zip(authors, EDITS, strict=True)):
+    edits = (workload.left, workload.right, workload.conflicting)
+    for number, (author, data) in enumerate(zip(authors, edits, strict=True)):
         with attached(
             tmp_path / f"sender-{number}", store_type=ReferenceWorkflowStore
         ) as (sender, sender_path, work, _):
@@ -134,7 +136,7 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
         preview_seconds = time.monotonic() - started
         assert valid["status"] == "Ready"
         assert preview(ids[1], ids[0], sign=True) == valid
-        exact, _ = state({b"shared": (content.Mode.REGULAR, MERGED)})
+        exact, _ = state({b"shared": (content.Mode.REGULAR, workload.merged)})
         assert valid["state"] == exact.hex()
         assert valid["changes"] == [{"path": "shared", "path_hex": b"shared".hex()}]
         assert valid["selected"] == sorted(item.hex() for item in ids[:2])
@@ -216,7 +218,7 @@ with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as sto
                     current.state
                 )
                 assert list(installed) == [(b"shared",)]
-                assert installed[(b"shared",)].data == MERGED
+                assert installed[(b"shared",)].data == workload.merged
 
     assert cli(repo_path, *accept_args)["record"] == current.record.hex()
     assert (
