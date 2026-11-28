@@ -97,6 +97,7 @@ Write = Literal[
     "restore-keep-switch",
     "restore-keep-done",
     "workflow-authority",
+    "workflow-bootstrap",
     "workflow-seed",
     "workflow-reserve",
     "workflow-publish",

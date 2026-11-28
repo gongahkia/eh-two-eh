@@ -13,7 +13,15 @@ from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
 from .public_projection import Selection
 from .reference_acceptance import MAX_BYTES, ComposedIntent, SignedComposition
-from .reference_offer_io import read_offer, write_offer
+from .reference_https import fetch_artifact
+from .reference_offer_io import (
+    read_bootstrap,
+    read_bootstrap_stream,
+    read_offer,
+    read_offer_stream,
+    write_bootstrap,
+    write_offer,
+)
 from .reference_workflow_store import ReferenceWorkflowReader, ReferenceWorkflowStore
 from .signing_provider import ExternalEd25519Signer
 from .ssh_agent_signer import ssh_agent_signer
@@ -77,11 +85,26 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     )
     offer.add_argument("record", type=RecordId.from_hex)
     offer.add_argument("destination", type=Path)
+    offer.add_argument(
+        "--bootstrap", action="store_true", help="offer the signed initial basis"
+    )
+    offer.add_argument("--author", type=bytes.fromhex)
+    offer.add_argument("--signer-socket", type=Path)
     receive = commands.add_parser(
         "workflow-receive",
-        help="verify and retain a reference offer without applying files",
+        help="verify and retain an exact file or HTTPS artifact",
     )
-    receive.add_argument("source", type=Path)
+    receive.add_argument("source")
+    receive.add_argument(
+        "--record", type=RecordId.from_hex, help="expected exact record"
+    )
+    receive.add_argument(
+        "--root", type=bytes.fromhex, help="independently pinned bootstrap root"
+    )
+    receive.add_argument(
+        "--epoch", type=EpochId.from_hex, help="independently pinned bootstrap epoch"
+    )
+    receive.add_argument("--ca-file", type=Path)
     accept = commands.add_parser(
         "workflow-accept", help="accept the exact externally signed reference selection"
     )
@@ -132,6 +155,45 @@ def _reserve(
         author=args.author,
     )
     return {"status": "Reserved", "signing_bytes_hex": intent.signing_bytes().hex()}
+
+
+def _provider(args: argparse.Namespace) -> ExternalEd25519Signer:
+    if args.signer_socket is not None:
+        return ssh_agent_signer(args.signer_socket, args.author)
+    return ExternalEd25519Signer(args.author, lambda _: _small_file(args.signature, 64))
+
+
+def _receive(
+    store: ReferenceWorkflowStore, args: argparse.Namespace
+) -> dict[str, object]:
+    online = args.source.startswith("https://")
+    if not online and ("://" in args.source or args.ca_file is not None):
+        raise ValueError("use an HTTPS URL for network receipt")
+    if online and args.record is None:
+        raise ValueError("HTTPS receipt requires --record")
+    if args.root is not None or args.epoch is not None:
+        if args.root is None or args.epoch is None or args.record is None:
+            raise ValueError("bootstrap requires --root, --epoch and --record")
+        artifact = (
+            fetch_artifact(args.source, read_bootstrap_stream, ca_file=args.ca_file)
+            if online
+            else read_bootstrap(Path(args.source))
+        )
+        basis = store.receive_bootstrap(
+            artifact, root=args.root, record=args.record, epoch=args.epoch
+        )
+        return {
+            "status": "Bootstrapped",
+            "record": basis.record.hex(),
+            "state": basis.state.hex(),
+        }
+    offer = (
+        fetch_artifact(args.source, read_offer_stream, ca_file=args.ca_file)
+        if online
+        else read_offer(Path(args.source))
+    )
+    record = store.receive(offer, expected=args.record)
+    return {"status": "Received", "record": record.hex()}
 
 
 def run(args: argparse.Namespace) -> dict[str, object]:
@@ -200,25 +262,29 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         if args.command == "workflow-reserve":
             return _reserve(store, args)
         if args.command == "workflow-publish":
-            signer = (
-                ssh_agent_signer(args.signer_socket, args.author)
-                if args.signer_socket is not None
-                else ExternalEd25519Signer(
-                    args.author, lambda _: _small_file(args.signature, 64)
-                )
-            )
-            candidate = store.publish(args.space, args.key, signer)
+            candidate = store.publish(args.space, args.key, _provider(args))
             return {
                 "status": "Published",
                 "record": candidate.identity.hex(),
                 "state": candidate.intent.state.hex(),
             }
         if args.command == "workflow-offer":
-            write_offer(args.destination, store.offer(args.record))
+            if args.bootstrap:
+                if args.author is None or args.signer_socket is None:
+                    raise ValueError(
+                        "bootstrap offer requires --author and --signer-socket"
+                    )
+                signer = ssh_agent_signer(args.signer_socket, args.author)
+                write_bootstrap(
+                    args.destination, store.offer_bootstrap(args.record, signer)
+                )
+            else:
+                if args.author is not None or args.signer_socket is not None:
+                    raise ValueError("offer signer options require --bootstrap")
+                write_offer(args.destination, store.offer(args.record))
             return {"status": "Offered", "record": args.record.hex()}
         if args.command == "workflow-receive":
-            record = store.receive(read_offer(args.source))
-            return {"status": "Received", "record": record.hex()}
+            return _receive(store, args)
         if args.command == "workflow-accept":
             raw = _small_file(args.source, MAX_BYTES)
             signed = (

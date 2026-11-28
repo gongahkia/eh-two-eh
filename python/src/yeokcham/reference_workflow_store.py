@@ -47,6 +47,7 @@ from .private_store import _key
 from .public_projection import Selection, project_public
 from .publication_preview import SavedPublicationPreview
 from .reference_acceptance import SignedComposition
+from .reference_bootstrap import ReferenceBootstrap, bootstrap_intent
 from .reference_composition import SelectionPreview, compose_selection, exact_selection
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot, verify_snapshot_packet
@@ -139,6 +140,27 @@ def _accepted(db: sqlite3.Connection, repository: RepositoryId) -> VerifiedBasis
     assert row is not None
     return VerifiedBasis(
         repository, BasisKind.ACCEPTED, RecordId(row[0]), SnapshotId(row[1])
+    )
+
+
+def _install_basis(db: sqlite3.Connection, basis: VerifiedBasis) -> None:
+    row = db.execute(
+        """
+        SELECT g.record,g.snapshot FROM workflow_branch b
+          JOIN workflow_basis g ON g.record=b.genesis WHERE b.singleton=1
+        """
+    ).fetchone()
+    if row is not None:
+        if row != (basis.record.raw, basis.state.raw):
+            raise StoreError("RequestMismatch", "reference seed differs")
+        return
+    db.execute(
+        "INSERT INTO workflow_basis VALUES(?,?)",
+        (basis.record.raw, basis.state.raw),
+    )
+    db.execute(
+        "INSERT INTO workflow_branch VALUES(1,?,?)",
+        (basis.record.raw, basis.record.raw),
     )
 
 
@@ -293,22 +315,87 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         with store._reader():
             store._publish(basis.state, dict(verified.objects).get, reuse_existing=True)
             with store._transaction("workflow-seed") as db:
-                row = db.execute("SELECT genesis FROM workflow_branch").fetchone()
-                if row is not None:
+                _install_basis(db, basis)
+
+    def offer_bootstrap(
+        self, record: RecordId, signer: ExternalEd25519Signer
+    ) -> ReferenceBootstrap:
+        store = self._metadata
+        require(
+            store.profile in (schema.PROFILE, composed_schema.PROFILE),
+            Code.UNSUPPORTED,
+            "bootstrap requires an ungoverned reference store",
+        )
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                basis = _accepted(db, store.repository)
+                require(
+                    basis.record == record
+                    and db.execute("SELECT genesis FROM workflow_branch").fetchone()
+                    == (record.raw,),
+                    Code.UNAVAILABLE,
+                    "bootstrap must be the exact current initial basis",
+                )
+                trust = self._authority(db)
+            require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
+            assert trust is not None
+            epoch = trust.bundle.heads[0]
+            trust.bundle.admission_key(epoch, signer.public_key, Permission.BRANCH)
+            packet = freeze_snapshot(basis.state, store._files.read)
+        intent = bootstrap_intent(basis, epoch, signer.public_key)
+        signature = signer.sign_exact(intent)
+        with store._reader(), store._connection(read_only=False) as db:
+            _check_generation(db, trust.generation)
+            if _accepted(db, store.repository) != basis:
+                raise StoreError("Stale", "bootstrap basis changed while signing")
+        return ReferenceBootstrap(intent, signature, trust.records, packet)
+
+    def receive_bootstrap(
+        self,
+        offer: ReferenceBootstrap,
+        *,
+        root: bytes,
+        record: RecordId,
+        epoch: EpochId,
+    ) -> VerifiedBasis:
+        store = self._metadata
+        require(
+            store.profile in (schema.PROFILE, composed_schema.PROFILE),
+            Code.UNSUPPORTED,
+            "bootstrap requires an ungoverned reference store",
+        )
+        basis, packet = offer.verify(store.repository, root, record, epoch)
+        normalized = tuple(sorted(offer.authority))
+        proof = codec.encode(list(normalized))
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                old = self._authority(db)
+                if old is not None:
+                    require(
+                        (old.bundle.trusted_root, old.records) == (root, normalized),
+                        Code.INTEGRITY,
+                        "bootstrap authority differs from local pin",
+                    )
+                elif db.execute("SELECT 1 FROM workflow_branch").fetchone() is not None:
+                    raise StoreError(
+                        "RequestMismatch", "existing basis has no authority pin"
+                    )
+            store._publish(basis.state, dict(packet.objects).get, reuse_existing=True)
+            with store._transaction("workflow-bootstrap") as db:
+                _check_generation(db, None if old is None else old.generation)
+                if old is None:
                     if (
-                        row != (basis.record.raw,)
-                        or self._basis(db, BasisKind.ACCEPTED, basis.record) != basis
+                        db.execute("SELECT 1 FROM workflow_branch").fetchone()
+                        is not None
                     ):
-                        raise StoreError("RequestMismatch", "reference seed differs")
-                    return
-                db.execute(
-                    "INSERT INTO workflow_basis VALUES(?,?)",
-                    (basis.record.raw, basis.state.raw),
-                )
-                db.execute(
-                    "INSERT INTO workflow_branch VALUES(1,?,?)",
-                    (basis.record.raw, basis.record.raw),
-                )
+                        raise StoreError(
+                            "Stale", "initial basis changed before bootstrap"
+                        )
+                    db.execute(
+                        "INSERT INTO workflow_authority VALUES(0,?,?)", (root, proof)
+                    )
+                _install_basis(db, basis)
+        return basis
 
     def _basis(
         self, db: sqlite3.Connection, kind: BasisKind, record: RecordId
@@ -522,13 +609,20 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             packet = freeze_snapshot(intent.state, store._files.read)
             return ReferenceOffer(_CAPABILITIES, candidate.encode(), packet)
 
-    def receive(self, offer: ReferenceOffer) -> RecordId:
+    def receive(
+        self, offer: ReferenceOffer, *, expected: RecordId | None = None
+    ) -> RecordId:
         require(
             offer.capabilities == _CAPABILITIES,
             Code.UNSUPPORTED,
             "reference capability profile differs",
         )
         candidate = SignedCandidate.decode(offer.candidate)
+        require(
+            expected is None or candidate.identity == expected,
+            Code.INTEGRITY,
+            "offer differs from the requested record",
+        )
         intent = candidate.intent
         store = self._metadata
         with store._reader():

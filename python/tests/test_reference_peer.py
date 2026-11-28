@@ -1,0 +1,204 @@
+"""Exercise pinned bootstrap and bounded HTTPS receipt on disposable peers."""
+
+import functools
+import http.server
+import signal
+import ssl
+import subprocess
+import sys
+import threading
+
+from ed25519_fixture import authority_epoch, external_signer
+from test_public_projection import state
+from test_reference_workflow import cli
+from test_restore_executor_qualification import REPO, SPACE, attached
+from yeokcham import content
+from yeokcham.authority_bundle import verify_authority_bundle
+from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
+from yeokcham.identities import RecordId
+from yeokcham.public_projection import Selection
+from yeokcham.reference_offer_io import read_bootstrap, write_bootstrap, write_offer
+from yeokcham.reference_workflow_store import ReferenceWorkflowStore
+from yeokcham.snapshot_packet import freeze_snapshot
+
+
+def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(tmp_path):
+    root = external_signer(tmp_path / "root.pem")
+    member = external_signer(tmp_path / "member.pem")
+    signed_epoch = authority_epoch(root, REPO, 0, None, [[member.public_key, 7]])
+    epoch = verify_authority_bundle(
+        repository=REPO, trusted_root=root.public_key, records=(signed_epoch,)
+    ).heads[0]
+    initial, bodies = state({b"readme": (content.Mode.REGULAR, b"agreed basis")})
+    genesis = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"g" * 32), initial)
+    remote = tmp_path / "endpoint"
+    remote.mkdir()
+    with attached(tmp_path / "source", store_type=ReferenceWorkflowStore) as (
+        source,
+        _,
+        work,
+        _,
+    ):
+        source.set_authority(root.public_key, (signed_epoch,))
+        source.seed(genesis, freeze_snapshot(initial, bodies.get))
+        (work / "shared").write_bytes(b"deliberately offered")
+        (work / "private").write_bytes(b"private scratch")
+        saved = source.save_attached(SPACE, b"source")
+        source.reserve(
+            saved.capture,
+            b"public",
+            topic=TopicId(b"t" * 16),
+            previous=None,
+            basis=genesis,
+            selections=(Selection((b"shared",)),),
+            epoch=epoch,
+            author=member.public_key,
+        )
+        candidate = source.publish(SPACE, b"public", member)
+        boot = source.offer_bootstrap(genesis.record, member)
+        write_bootstrap(remote / "bootstrap", boot)
+        write_bootstrap(remote / "bootstrap", boot)
+        assert read_bootstrap(remote / "bootstrap") == boot
+        offer = source.offer(candidate.identity)
+        assert all(b"private scratch" not in raw for _, raw in offer.packet.objects)
+        assert all(b"private scratch" not in raw for _, raw in boot.packet.objects)
+        write_offer(remote / "candidate", offer)
+
+    cert, key = tmp_path / "fixture.crt", tmp_path / "fixture.key"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    handler = functools.partial(
+        http.server.SimpleHTTPRequestHandler, directory=str(remote)
+    )
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        daemon = threading.Thread(target=server.serve_forever, daemon=True)
+        daemon.start()
+        try:
+            recipient = tmp_path / "recipient"
+            cli(recipient, "init")
+            origin = f"https://127.0.0.1:{server.server_port}"
+            pinned = ("--epoch", epoch.hex(), "--record", genesis.record.hex())
+            acquire = ("workflow-receive", origin + "/bootstrap", *pinned)
+            assert (
+                cli(recipient, *acquire, "--root", root.public_key.hex(), rc=1)["code"]
+                == "Unavailable"
+            )
+            assert (
+                cli(
+                    recipient,
+                    *acquire,
+                    "--ca-file",
+                    cert,
+                    "--root",
+                    member.public_key.hex(),
+                    rc=1,
+                )["code"]
+                == "IntegrityFailure"
+            )
+
+            worker = """
+import os, signal, sys
+from pathlib import Path
+from yeokcham.authority_bundle import EpochId
+from yeokcham.identities import RecordId, RepositoryId
+from yeokcham.reference_offer_io import read_bootstrap
+from yeokcham.reference_workflow_store import ReferenceWorkflowStore
+path, artifact, repo, root, record, epoch, cut = sys.argv[1:]
+def interrupt(event):
+    if event == cut:
+        os.kill(os.getpid(), signal.SIGKILL)
+with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as store:
+    store._metadata.fault = interrupt
+    store.receive_bootstrap(read_bootstrap(Path(artifact)), root=bytes.fromhex(root),
+                            record=RecordId.from_hex(record), epoch=EpochId.from_hex(epoch))
+"""
+            for cut, installed in (
+                ("workflow-bootstrap-before-commit", False),
+                ("workflow-bootstrap-committed", True),
+            ):
+                killed = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        worker,
+                        str(recipient),
+                        str(remote / "bootstrap"),
+                        REPO.hex(),
+                        root.public_key.hex(),
+                        genesis.record.hex(),
+                        epoch.hex(),
+                        cut,
+                    ],
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                )
+                assert killed.returncode == -signal.SIGKILL, killed.stderr
+                with (
+                    ReferenceWorkflowStore.open(recipient, REPO) as reopened,
+                    reopened._metadata._connection(read_only=False) as db,
+                ):
+                    for table in ("workflow_branch", "workflow_authority"):
+                        assert db.execute(
+                            f"SELECT count(*) FROM {table}"
+                        ).fetchone() == (int(installed),)
+            assert (
+                cli(
+                    recipient,
+                    *acquire,
+                    "--ca-file",
+                    cert,
+                    "--root",
+                    root.public_key.hex(),
+                )["state"]
+                == initial.hex()
+            )
+            receive = (
+                "workflow-receive",
+                origin + "/candidate",
+                "--ca-file",
+                cert,
+                "--record",
+            )
+            assert (
+                cli(recipient, *receive, genesis.record.hex(), rc=1)["code"]
+                == "IntegrityFailure"
+            )
+            assert (
+                cli(recipient, *receive, candidate.identity.hex())["record"]
+                == candidate.identity.hex()
+            )
+            assert (
+                cli(recipient, *receive, candidate.identity.hex())["record"]
+                == candidate.identity.hex()
+            )
+            assert cli(recipient, "workflow-status")["record"] == genesis.record.hex()
+            assert cli(recipient, "space-list")["spaces"] == []
+        finally:
+            server.shutdown()
+            daemon.join(timeout=10)
