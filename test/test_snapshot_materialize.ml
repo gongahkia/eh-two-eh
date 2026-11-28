@@ -143,7 +143,7 @@ let native_symlink_reads_survive_collection () =
           Gc.set prior_gc;
           Unix.close fd)
         (fun () ->
-          Gc.set { prior_gc with minor_heap_size = 4096 };
+          Gc.set { prior_gc with Gc.minor_heap_size = 4096 };
           for iteration = 0 to 49999 do
             let name, expected = fixtures.(iteration mod Array.length fixtures) in
             if not (String.equal (scan_readlink_at fd name) expected) then
