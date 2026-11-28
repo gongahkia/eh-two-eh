@@ -66,6 +66,36 @@ def test_capture_identity():
         ids.CaptureId(ids.RepositoryId(bytes(32)), 0)
 
 
+def test_snapshot_closure_reuses_content_but_charges_all_paths():
+    ids, codec, ct, errors = api()
+    objects = {}
+    body = b"shared file bytes"
+    ref = ct.write_content((body,), objects.__setitem__, expected_size=len(body))
+    root = ct.encode_tree(
+        ct.File(path, ct.Mode.REGULAR, ref) for path in (b"first", b"second")
+    )
+    root_id = codec.object_id(root)
+    objects[root_id] = root
+    snapshot = ct.encode_snapshot(ids.TreeId(root_id.raw))
+    snapshot_id = codec.object_id(snapshot)
+    objects[snapshot_id] = snapshot
+    identity = ids.SnapshotId(snapshot_id.raw)
+    verifier = ct.Verifier(objects.get)
+
+    with pytest.raises(errors.ContentError, match="source byte budget"):
+        verifier.snapshot(
+            identity, max_file_bytes=0, max_source_bytes=2 * len(body) - 1
+        )
+    entries = verifier.snapshot(
+        identity, max_file_bytes=0, max_source_bytes=2 * len(body)
+    )
+    assert [entry.content for entry in entries.values()] == [ref, ref]
+    assert [entry.data for entry in entries.values()] == [None, None]
+    del objects[ids.StoredObjectId(ref.raw)]
+    with pytest.raises(errors.ContentError, match="missing object"):
+        verifier.snapshot(identity, max_file_bytes=0)
+
+
 @pytest.mark.parametrize(
     "case", MANIFEST["generic_cbor_positive"], ids=lambda x: str(x.get("value"))
 )

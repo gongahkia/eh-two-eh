@@ -396,6 +396,9 @@ class Verifier:
         metadata_only: bool = False,
     ) -> dict[tuple[bytes, ...], Entry]:
         result = {}
+        # Closure checks can reuse an exact content proof within this walk.
+        # Charge source bytes for every occurrence, including shared contents.
+        verified_contents: dict[ContentId, VerifiedContent] = {}
         entries = 0
         path_bytes = 0
 
@@ -463,11 +466,20 @@ class Verifier:
                     content_id = ContentId(target)
                     data = None
                     if not metadata_only:
-                        verified = self._content(
-                            content_id, bound, False, seen, remaining
-                        )
+                        verified = verified_contents.get(content_id)
+                        if verified is None:
+                            verified = self._content(
+                                content_id, bound, False, seen, remaining
+                            )
+                            if bound == 0:
+                                verified_contents[content_id] = verified
                         data = verified.data
                         if remaining is not None:
+                            require(
+                                verified.length <= remaining,
+                                C.RESOURCE_LIMIT,
+                                "source byte budget",
+                            )
                             remaining -= verified.length
                     assert type(mode) is int
                     result[new_path] = Entry("file", Mode(mode), data, content_id)
