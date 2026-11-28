@@ -192,10 +192,7 @@ def probe(root: Path, *, change_preimage: bool = False) -> None:
         assert paused["status"] == "paused"
         assert new.read_bytes() == b"work added after reboot"
         assert slot.read_bytes() == b"later acknowledged bytes"
-        assert (
-            run("rebind-plan", space, "--key", "still-owned", rc=1)["code"]
-            == "Busy"
-        )
+        assert run("rebind-plan", space, "--key", "still-owned", rc=1)["code"] == "Busy"
         print("THIRD_GUEST_BOOT_CHANGED_PREIMAGE_PRESERVED", paused, flush=True)
         return
     cancelled = run(*args)
