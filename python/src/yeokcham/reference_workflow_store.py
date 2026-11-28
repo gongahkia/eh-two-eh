@@ -688,6 +688,17 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def _check_review(self, db: sqlite3.Connection, guard: _ReviewGuard) -> None:
         pass
 
+    def _supports_composition(self) -> bool:
+        return self._metadata.profile == composed_schema.PROFILE
+
+    def _prepare_composition_review(
+        self,
+        preview: SelectionPreview,
+        candidates: tuple[SignedCandidate, ...],
+        trust: _Trust,
+    ) -> _ReviewGuard:
+        return _ReviewGuard()
+
     def _replay_acceptance(
         self,
         db: sqlite3.Connection,
@@ -700,7 +711,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             "SELECT wire,result FROM workflow_accepted WHERE key=?", (key,)
         ).fetchone()
         composed = None
-        if self._metadata.profile == composed_schema.PROFILE:
+        if self._supports_composition():
             composed = db.execute(
                 "SELECT wire,result FROM workflow_composed WHERE key=?", (key,)
             ).fetchone()
@@ -794,7 +805,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     ) -> VerifiedBasis:
         store = self._metadata
         require(
-            store.profile == composed_schema.PROFILE,
+            self._supports_composition(),
             Code.UNSUPPORTED,
             "this store profile does not admit composed acceptance",
         )
@@ -826,12 +837,19 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 Code.INTEGRITY,
                 "signed result differs from the exact ready selection",
             )
+            guard = self._prepare_composition_review(preview, candidates, trust)
+            require(
+                guard.context == intent.review_context,
+                Code.INTEGRITY,
+                "signed composition differs from the current review context",
+            )
             store._publish(result.state, objects.get, reuse_existing=True)
             store._event("workflow-compose-before-requalify")
             with store._transaction("workflow-compose") as db:
                 if self._replay_acceptance(db, key, wire, result, intent.selected):
                     return result
                 _check_generation(db, trust.generation)
+                self._check_review(db, guard)
                 if _accepted(db, store.repository) != parent:
                     raise StoreError("Stale", "reference branch advanced")
                 db.execute(

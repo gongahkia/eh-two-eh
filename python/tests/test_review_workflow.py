@@ -1,5 +1,7 @@
 """Qualify atomic current-review enforcement in a durable reference repository."""
 
+from dataclasses import replace
+
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
@@ -17,10 +19,145 @@ from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId
 from yeokcham.object_files import StoreError
 from yeokcham.public_projection import Selection
+from yeokcham.reference_acceptance import ComposedIntent, SignedComposition
 from yeokcham.review_policy import DecisionKind, PrincipalId
 from yeokcham.review_reference import ReviewRoster, ReviewStatement
 from yeokcham.review_workflow_store import RequiredReview, ReviewWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
+
+
+def test_required_review_binds_entire_composition_and_rechecks_at_commit(tmp_path):
+    root, first, second, reviewer = (
+        external_signer(tmp_path / f"{name}.pem")
+        for name in ("root", "first", "second", "reviewer")
+    )
+    epoch_wire = authority_epoch(
+        root,
+        REPO,
+        0,
+        None,
+        sorted(
+            [[first.public_key, 1], [second.public_key, 1], [reviewer.public_key, 6]]
+        ),
+    )
+    epoch = verify_authority_bundle(
+        repository=REPO, trusted_root=root.public_key, records=(epoch_wire,)
+    ).heads[0]
+    roster = ReviewRoster(
+        REPO,
+        epoch,
+        tuple(
+            sorted(
+                (signer.public_key, PrincipalId(label * 32))
+                for label, signer in zip(
+                    (b"a", b"b", b"r"), (first, second, reviewer), strict=True
+                )
+            )
+        ),
+    )
+    policy = RequiredReview(None, roster, 1)
+    base_id, objects = state({b"readme": (content.Mode.REGULAR, b"public")})
+    base = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"b" * 32), base_id)
+    with attached(tmp_path / "repo", store_type=ReviewWorkflowStore) as (
+        store,
+        path,
+        work,
+        _,
+    ):
+        store.set_authority(root.public_key, (epoch_wire,))
+        store.seed(base, freeze_snapshot(base_id, objects.get))
+        store.set_review_policy(policy, root.sign_exact(policy.signing_bytes()))
+        selected = []
+        for entry, signer in ((b"a", first), (b"b", second)):
+            (work / entry.decode()).write_bytes(entry)
+            saved = store.save_attached(SPACE, entry)
+            store.reserve(
+                saved.capture,
+                entry,
+                topic=TopicId(entry * 16),
+                previous=None,
+                basis=base,
+                selections=(Selection((entry,)),),
+                epoch=epoch,
+                author=signer.public_key,
+            )
+            selected.append(store.publish(SPACE, entry, signer).identity)
+        selection = tuple(sorted(selected, key=lambda record: record.raw))
+        exact, _ = state(
+            {
+                b"readme": (content.Mode.REGULAR, b"public"),
+                b"a": (content.Mode.REGULAR, b"a"),
+                b"b": (content.Mode.REGULAR, b"b"),
+            }
+        )
+        intent = ComposedIntent(
+            base, selection, exact, epoch, reviewer.public_key, policy.identity
+        )
+        signed = SignedComposition(intent, reviewer.sign_exact(intent.signing_bytes()))
+        subject = store.composition_review_subject(selection)
+        assert subject == store.composition_review_subject(tuple(reversed(selection)))
+        assert subject.authors == {PrincipalId(b"a" * 32), PrincipalId(b"b" * 32)}
+
+        def decide(
+            signer,
+            decision=DecisionKind.APPROVE,
+            serial=0,
+            parents=(),
+            *,
+            recipient=store,
+        ):
+            statement = ReviewStatement(
+                roster.identity, signer.public_key, subject, decision, serial, parents
+            )
+            return recipient.record_review(
+                statement,
+                signer.sign_exact(statement.signing_bytes()),
+                selected=selection,
+            )
+
+        alone = ReviewStatement(
+            roster.identity,
+            reviewer.public_key,
+            store.review_subject(selected[0]),
+            DecisionKind.APPROVE,
+            0,
+            (),
+        )
+        store.record_review(alone, reviewer.sign_exact(alone.signing_bytes()))
+        decide(first)
+        decide(second)
+        with pytest.raises(ContentError, match="required exact review is incomplete"):
+            store.accept(b"take", signed)
+        approval = decide(reviewer)
+        missing = replace(intent, review_context=None)
+        with pytest.raises(ContentError, match="current review context"):
+            store.accept(
+                b"take",
+                SignedComposition(
+                    missing, reviewer.sign_exact(missing.signing_bytes())
+                ),
+            )
+        withdrawal = None
+
+        def race(event):
+            nonlocal withdrawal
+            if event == "workflow-compose-before-requalify":
+                with ReviewWorkflowStore.open(path, REPO) as other:
+                    withdrawal = decide(
+                        reviewer, DecisionKind.WITHDRAW, 1, (approval,), recipient=other
+                    )
+
+        store._metadata.fault = race
+        with pytest.raises(StoreError, match="review policy or decisions changed"):
+            store.accept(b"take", signed)
+        assert store.accepted() == base and withdrawal is not None
+        store._metadata.fault = None
+        with pytest.raises(ContentError, match="required exact review is incomplete"):
+            store.accept(b"take", signed)
+        decide(reviewer, serial=2, parents=(withdrawal,))
+        result = store.accept(b"take", signed)
+        assert result.state == exact
+        assert store.accept(b"take", signed) == result
 
 
 def test_acceptance_rechecks_durable_membership_and_withdrawal(tmp_path):

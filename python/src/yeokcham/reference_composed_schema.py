@@ -10,11 +10,7 @@ from .private_schema import schema_rows
 PROFILE = "attached-reference-workflow-v2"
 MARKER = b"YEOKCHAM-PY-PRIVATE\n2\nattached-reference-workflow-v2\n"
 
-DDL = (
-    reference_workflow_schema.DDL.replace(
-        f"'{reference_workflow_schema.PROFILE}'", f"'{PROFILE}'"
-    )
-    + """
+COMPOSITION = """
 CREATE TABLE workflow_composed(
     key BLOB PRIMARY KEY CHECK(length(key) BETWEEN 1 AND 128),
     result BLOB NOT NULL UNIQUE REFERENCES workflow_basis(record),
@@ -53,13 +49,18 @@ WHEN NEW.singleton IS NOT OLD.singleton OR NEW.genesis IS NOT OLD.genesis OR (
     )
 )
 BEGIN SELECT RAISE(ABORT,'branch needs exact accepted parent'); END;
-"""
-    + "".join(
-        f"CREATE TRIGGER {table}_no_{operation.lower()} BEFORE {operation} ON {table}\n"
-        "BEGIN SELECT RAISE(ABORT,'immutable workflow fact'); END;\n"
-        for table in ("workflow_composed", "workflow_composed_selection")
-        for operation in ("UPDATE", "DELETE")
+""" + "".join(
+    f"CREATE TRIGGER {table}_no_{operation.lower()} BEFORE {operation} ON {table}\n"
+    "BEGIN SELECT RAISE(ABORT,'immutable workflow fact'); END;\n"
+    for table in ("workflow_composed", "workflow_composed_selection")
+    for operation in ("UPDATE", "DELETE")
+)
+
+DDL = (
+    reference_workflow_schema.DDL.replace(
+        f"'{reference_workflow_schema.PROFILE}'", f"'{PROFILE}'"
     )
+    + COMPOSITION
 )
 
 

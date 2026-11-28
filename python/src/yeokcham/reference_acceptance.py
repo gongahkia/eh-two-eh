@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from . import codec, content
 from .authority_bundle import EpochId
 from .candidate_reference import BasisKind, VerifiedBasis
-from .errors import Code, require
+from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId, SnapshotId
 from .reference_composition import LIMITS, exact_selection
 
@@ -20,6 +20,7 @@ class ComposedIntent:
     result: SnapshotId
     epoch: EpochId
     author: bytes
+    review_context: RecordId | None = None
 
     def signing_bytes(self) -> bytes:
         require(
@@ -31,35 +32,34 @@ class ComposedIntent:
             Code.INVALID_CONTENT,
             "composed acceptance fields",
         )
-        return _DOMAIN + codec.encode(
-            [
-                2,
-                self.parent.repository.raw,
-                self.parent.record.raw,
-                self.parent.state.raw,
-                [item.raw for item in self.selected],
-                self.result.raw,
-                self.epoch.raw,
-                self.author,
-            ]
-        )
+        fields: list[codec.Value] = [
+            2,
+            self.parent.repository.raw,
+            self.parent.record.raw,
+            self.parent.state.raw,
+            [item.raw for item in self.selected],
+            self.result.raw,
+            self.epoch.raw,
+            self.author,
+        ]
+        if self.review_context is not None:
+            fields.append(self.review_context.raw)
+        return _DOMAIN + codec.encode(fields)
 
     @classmethod
     def decode(cls, wire: bytes) -> "ComposedIntent":
         require(
             wire.startswith(_DOMAIN), Code.UNSUPPORTED, "composed acceptance domain"
         )
-        version, repo, parent, baseline, selected, result, epoch, author = (
-            content.array(
-                codec.decode(
-                    wire[len(_DOMAIN) :],
-                    max_bytes=MAX_BYTES,
-                    max_items=LIMITS.selected + 9,
-                    max_depth=3,
-                ),
-                8,
-            )
+        fields = codec.decode(
+            wire[len(_DOMAIN) :],
+            max_bytes=MAX_BYTES,
+            max_items=LIMITS.selected + 10,
+            max_depth=3,
         )
+        if type(fields) is not list or len(fields) not in (8, 9):
+            raise ContentError(Code.INVALID_ENCODING, "composed acceptance fields")
+        version, repo, parent, baseline, selected, result, epoch, author = fields[:8]
         require(type(selected) is list, Code.INVALID_CONTENT, "composed selectors")
         assert isinstance(selected, list)
         intent = cls(
@@ -73,6 +73,7 @@ class ComposedIntent:
             SnapshotId(content.reference(result)),
             EpochId(content.reference(epoch)),
             content.reference(author),
+            None if len(fields) == 8 else RecordId(content.reference(fields[8])),
         )
         require(
             type(version) is int and version == 2 and intent.signing_bytes() == wire,

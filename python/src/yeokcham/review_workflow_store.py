@@ -7,18 +7,23 @@ from pathlib import Path
 from typing import Self
 
 from . import codec, content
+from . import review_composed_schema as composed_schema
 from . import review_workflow_schema as schema
 from .archive_workflow_store import ArchiveWorkflowStore
 from .archive_workflow_store import _Metadata as _ArchiveMetadata
 from .authority_bundle import EpochId
 from .candidate_reference import SignedCandidate, VerifiedBasis
+from .detached_store import UnknownProfile
 from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId
 from .object_files import StoreError
+from .reference_composition import SelectionPreview, compose_selection
 from .reference_workflow_store import (
+    _accepted,
     _check_generation,
     _read_candidate,
     _ReviewGuard,
+    _selection,
     _Trust,
 )
 from .review_policy import (
@@ -38,6 +43,8 @@ from .signing_provider import verify_ed25519
 
 _POLICY = b"yeokcham/reference/workflow-review/v2\0"
 _REQUEST = b"yeokcham/reference/workflow-review-request/v2\0"
+_COMPOSE_REQUEST = b"yeokcham/reference/workflow-composition-review/v2\0"
+_COMPOSE_RESULT = b"yeokcham/reference/workflow-composition-review-result/v2\0"
 
 
 class _Metadata(_ArchiveMetadata):
@@ -45,6 +52,13 @@ class _Metadata(_ArchiveMetadata):
     _marker_prefix = schema.MARKER
     _expected_schema = staticmethod(schema.expected_schema)
     _install_schema = staticmethod(schema.install)
+
+
+class _ComposedMetadata(_Metadata):
+    profile = composed_schema.PROFILE
+    _marker_prefix = composed_schema.MARKER
+    _expected_schema = staticmethod(composed_schema.expected_schema)
+    _install_schema = staticmethod(composed_schema.install)
 
 
 @dataclass(frozen=True)
@@ -188,21 +202,36 @@ def _verify(policy: RequiredReview, signature: bytes, trust: _Trust) -> None:
     verify_ed25519(trust.bundle.trusted_root, policy.signing_bytes(), signature)
 
 
-def _subject(
-    current: VerifiedBasis, candidate: SignedCandidate, policy: RequiredReview
-) -> ReviewSubject:
+@dataclass(frozen=True)
+class _ReviewTarget:
+    repository: RepositoryId
+    request: RecordId
+    version: RecordId
+    authors: tuple[bytes, ...]
+
+    def subject(self, policy: RequiredReview) -> ReviewSubject:
+        members = dict(policy.roster.devices)
+        require(
+            policy.approvals == 0 or all(key in members for key in self.authors),
+            Code.UNAVAILABLE,
+            "candidate author has no current review principal",
+        )
+        return ReviewSubject(
+            self.request,
+            self.version,
+            policy.identity,
+            frozenset(members[key] for key in self.authors if key in members),
+        )
+
+
+def _direct_target(current: VerifiedBasis, candidate: SignedCandidate) -> _ReviewTarget:
     require(
         candidate.intent.basis == current,
         Code.INTEGRITY,
         "review needs exact current accepted parent",
     )
-    author = dict(policy.roster.devices).get(candidate.intent.author)
-    require(
-        author is not None or policy.approvals == 0,
-        Code.UNAVAILABLE,
-        "candidate author has no current review principal",
-    )
-    return ReviewSubject(
+    return _ReviewTarget(
+        current.repository,
         RecordId(
             hashlib.sha256(
                 _REQUEST
@@ -212,8 +241,38 @@ def _subject(
             ).digest()
         ),
         candidate.identity,
-        policy.identity,
-        frozenset() if author is None else frozenset({author}),
+        (candidate.intent.author,),
+    )
+
+
+def _composed_target(
+    preview: SelectionPreview, candidates: tuple[SignedCandidate, ...]
+) -> _ReviewTarget:
+    state = preview.state
+    require(
+        state is not None and len(preview.selected) >= 2,
+        Code.UNAVAILABLE,
+        "review requires an exact ready composition",
+    )
+    assert state is not None
+    current = preview.parent
+    wire = codec.encode(
+        [
+            current.repository.raw,
+            current.record.raw,
+            current.state.raw,
+            [item.raw for item in preview.selected],
+        ]
+    )
+    request = RecordId(hashlib.sha256(_COMPOSE_REQUEST + wire).digest())
+    version = RecordId(
+        hashlib.sha256(_COMPOSE_RESULT + request.raw + state.raw).digest()
+    )
+    return _ReviewTarget(
+        current.repository,
+        request,
+        version,
+        tuple(candidate.intent.author for candidate in candidates),
     )
 
 
@@ -222,11 +281,19 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
     def initialize(
         cls, path: Path, repository: RepositoryId, *, timeout: float = 1
     ) -> Self:
-        return cls(_Metadata.initialize(path, repository, timeout=timeout))
+        return cls(_ComposedMetadata.initialize(path, repository, timeout=timeout))
 
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
-        return cls(_Metadata.open(path, repository, timeout=timeout))
+        metadata: _Metadata
+        try:
+            metadata = _ComposedMetadata.open(path, repository, timeout=timeout)
+        except UnknownProfile:
+            metadata = _Metadata.open(path, repository, timeout=timeout)
+        return cls(metadata)
+
+    def _supports_composition(self) -> bool:
+        return self._metadata.profile == composed_schema.PROFILE
 
     def set_review_policy(self, policy: RequiredReview, signature: bytes) -> RecordId:
         store = self._metadata
@@ -273,25 +340,64 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
         with store._reader():
             current, trust = self.accepted(), self._trust()
             with store._connection(read_only=False) as db:
-                return _subject(
-                    current, _read_candidate(db, candidate), self._policy(db, trust)
+                return _direct_target(current, _read_candidate(db, candidate)).subject(
+                    self._policy(db, trust)
                 )
 
-    def record_review(self, statement: ReviewStatement, signature: bytes) -> RecordId:
+    def _composition_target(
+        self, selected: tuple[RecordId, ...]
+    ) -> tuple[VerifiedBasis, _ReviewTarget, _Trust]:
+        require(
+            self._supports_composition(),
+            Code.UNSUPPORTED,
+            "composed review profile required",
+        )
+        store = self._metadata
+        with store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            current, candidates, trust = _selection(db, store.repository, selected)
+        preview, _ = compose_selection(current, candidates, store._files.read)
+        return current, _composed_target(preview, candidates), trust
+
+    def composition_review_subject(
+        self, selected: tuple[RecordId, ...]
+    ) -> ReviewSubject:
         store = self._metadata
         with store._reader():
-            current, trust = self.accepted(), self._trust()
+            current, target, trust = self._composition_target(selected)
             with store._connection(read_only=False) as db:
-                candidate = _read_candidate(db, statement.subject.version)
+                _check_generation(db, trust.generation)
+                if _accepted(db, store.repository) != current:
+                    raise StoreError("Stale", "review parent advanced")
+                return target.subject(self._policy(db, trust))
+
+    def record_review(
+        self,
+        statement: ReviewStatement,
+        signature: bytes,
+        *,
+        selected: tuple[RecordId, ...] | None = None,
+    ) -> RecordId:
+        store = self._metadata
+        with store._reader():
+            if selected is None:
+                current, trust = self.accepted(), self._trust()
+                with store._connection(read_only=False) as db:
+                    target = _direct_target(
+                        current, _read_candidate(db, statement.subject.version)
+                    )
+            else:
+                current, target, trust = self._composition_target(selected)
+            with store._connection(read_only=False) as db:
                 policy = self._policy(db, trust)
-                rows = self._decisions(db, statement.subject)
+                subject = target.subject(policy)
+                rows = self._decisions(db, subject)
                 guard = _ReviewGuard(policy.identity, _version(db))
-            subject = _subject(current, candidate, policy)
             fact = verify_review_statement(
                 statement, signature, verified_roster=policy.roster, expected=subject
             )
             if not any(previous[0] == fact.identity.raw for previous in rows):
-                self._assessment(current, candidate, policy, trust, rows, pending=fact)
+                self._assessment(target, policy, trust, rows, pending=fact)
             with store._transaction("workflow-review") as db:
                 _check_generation(db, trust.generation)
                 self._check_review(db, guard)
@@ -343,15 +449,14 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
 
     @staticmethod
     def _assessment(
-        accepted: VerifiedBasis,
-        candidate: SignedCandidate,
+        target: _ReviewTarget,
         policy: RequiredReview,
         trust: _Trust,
         rows: tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...],
         *,
         pending: ReviewDecision | None = None,
     ) -> bool:
-        current = _subject(accepted, candidate, policy)
+        current = target.subject(policy)
         histories = {policy.identity.raw: (policy, current)}
         known_epochs = {epoch.identity for epoch in trust.bundle.epochs}
         decisions = []
@@ -361,7 +466,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                 prior = RequiredReview.parse(wire)
                 require(
                     prior.identity.raw == policy_id
-                    and prior.roster.repository == accepted.repository
+                    and prior.roster.repository == target.repository
                     and prior.roster.epoch in known_epochs,
                     Code.INTEGRITY,
                     "historical review policy identity or epoch",
@@ -369,7 +474,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                 verify_ed25519(trust.bundle.trusted_root, wire, seal)
                 found = histories[policy_id] = (
                     prior,
-                    _subject(accepted, candidate, prior),
+                    target.subject(prior),
                 )
             verified, subject = found
             fact = verify_review_statement(
@@ -396,13 +501,24 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
     def _prepare_review(
         self, current: VerifiedBasis, candidate: SignedCandidate, trust: _Trust
     ) -> _ReviewGuard:
+        return self._required_review(_direct_target(current, candidate), trust)
+
+    def _prepare_composition_review(
+        self,
+        preview: SelectionPreview,
+        candidates: tuple[SignedCandidate, ...],
+        trust: _Trust,
+    ) -> _ReviewGuard:
+        return self._required_review(_composed_target(preview, candidates), trust)
+
+    def _required_review(self, target: _ReviewTarget, trust: _Trust) -> _ReviewGuard:
         with self._metadata._connection(read_only=False) as db:
             policy = self._policy(db, trust)
-            subject = _subject(current, candidate, policy)
+            subject = target.subject(policy)
             rows = self._decisions(db, subject)
             guard = _ReviewGuard(policy.identity, _version(db))
         require(
-            self._assessment(current, candidate, policy, trust, rows),
+            self._assessment(target, policy, trust, rows),
             Code.UNAVAILABLE,
             "required exact review is incomplete",
         )
