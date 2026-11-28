@@ -1,6 +1,9 @@
 module Snapshot = Yeokcham_snapshot
 module Store = Yeokcham_store
 
+external scan_readlink_at : Unix.file_descr -> string -> string
+  = "yeokcham_scan_readlink_at"
+
 let require_ok render = function
   | Ok value -> value
   | Error error -> Alcotest.fail (render error)
@@ -121,6 +124,32 @@ let ignored_path_check_does_not_follow_symlink_ancestors () =
             ~root
           |> require_ok Snapshot.error_to_string))
 
+let native_symlink_reads_survive_collection () =
+  with_directory (fun root ->
+      let fixtures =
+        [|
+          ("short", "target");
+          ("edge", String.make 256 'a');
+          ("long", String.make 1023 'b');
+        |]
+      in
+      Array.iter
+        (fun (name, target) -> Unix.symlink target (Filename.concat root name))
+        fixtures;
+      let fd = Unix.openfile root [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 in
+      let prior_gc = Gc.get () in
+      Fun.protect
+        ~finally:(fun () ->
+          Gc.set prior_gc;
+          Unix.close fd)
+        (fun () ->
+          Gc.set { prior_gc with minor_heap_size = 4096 };
+          for iteration = 0 to 49999 do
+            let name, expected = fixtures.(iteration mod Array.length fixtures) in
+            if not (String.equal (scan_readlink_at fd name) expected) then
+              Alcotest.failf "symlink %s changed at read %d" name iteration
+          done))
+
 let () =
   Alcotest.run "Snapshot materialisation"
     [
@@ -132,5 +161,10 @@ let () =
             `Quick replacement_refuses_preserved_names_and_symlink_roots;
           Alcotest.test_case "ignore check respects filesystem boundaries"
             `Quick ignored_path_check_does_not_follow_symlink_ancestors;
+        ] );
+      ( "native scan",
+        [
+          Alcotest.test_case "symlink bytes survive minor collection" `Quick
+            native_symlink_reads_survive_collection;
         ] );
     ]
