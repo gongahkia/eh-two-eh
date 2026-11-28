@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -95,7 +96,7 @@ CAMLprim value yeokcham_scan_fingerprint(value fd) {
 
 CAMLprim value yeokcham_scan_readlink_at(value parent, value name) {
   CAMLparam2(parent, name);
-  CAMLlocal1(buffer);
+  CAMLlocal2(buffer, result);
   caml_unix_check_path(name, "readlinkat");
   mlsize_t capacity = 256;
   for (;;) {
@@ -103,8 +104,12 @@ CAMLprim value yeokcham_scan_readlink_at(value parent, value name) {
     ssize_t count = readlinkat(Int_val(parent), String_val(name),
                               (char *)Bytes_val(buffer), capacity);
     if (count < 0) caml_uerror("readlinkat", name);
-    if ((mlsize_t)count < capacity)
-      CAMLreturn(caml_alloc_initialized_string(count, String_val(buffer)));
+    if ((mlsize_t)count < capacity) {
+      result = caml_alloc_string(count);
+      /* A GC during allocation may move the rooted source. */
+      memcpy(Bytes_val(result), String_val(buffer), count);
+      CAMLreturn(result);
+    }
     if (capacity > Bsize_wsize(Max_wosize) / 2) caml_failwith("symlink target too large");
     capacity *= 2;
   }
