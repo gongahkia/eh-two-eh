@@ -4,6 +4,7 @@ import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO
@@ -230,16 +231,32 @@ def write_incremental(
                 _fd(existing) as root,
                 _fd(os.open("objects", _DIR, dir_fd=root)) as objects,
             ):
+                with os.scandir(root) as entries:
+                    require(
+                        {entry.name for entry in islice(entries, 3)}
+                        == {"history", "objects"},
+                        Code.INTEGRITY,
+                        "existing incremental offer contains unexpected entries",
+                    )
+                count = 0
 
                 def check(identity: StoredObjectId, raw: bytes) -> None:
+                    nonlocal count
                     with _file(objects, identity.hex(), codec.MAX_OBJECT) as stream:
                         require(
                             stream.read(len(raw) + 1) == raw,
                             Code.INTEGRITY,
                             "existing incremental offer differs",
                         )
+                    count += 1
 
                 header = store.offer_incremental(record, signer, check)
+                with os.scandir(objects) as entries:
+                    require(
+                        sum(1 for _ in islice(entries, count + 1)) == count,
+                        Code.INTEGRITY,
+                        "existing incremental offer contains unexpected objects",
+                    )
                 with _file(root, "history", MAX_INCREMENTAL_METADATA) as stream:
                     require(
                         header == _read_header(stream),

@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 
+import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
 from test_reference_workflow import cli
@@ -11,6 +12,7 @@ from test_restore_executor_qualification import REPO
 from yeokcham import content
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, VerifiedBasis
+from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId, StoredObjectId
 from yeokcham.reference_incremental_io import write_incremental
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
@@ -31,6 +33,12 @@ def test_incremental_history_refuses_tampering_and_reuses_sealed_objects(tmp_pat
         source.seed(basis, freeze_snapshot(start, objects.get))
         write_incremental(bundle, source, basis.record, member)
         write_incremental(bundle, source, basis.record, member)
+        extra = bundle / "objects" / "unrelated"
+        extra.write_bytes(b"preserve")
+        with pytest.raises(ContentError, match="unexpected objects"):
+            write_incremental(bundle, source, basis.record, member)
+        assert extra.read_bytes() == b"preserve"
+        extra.unlink()
     recipient = tmp_path / "peer"
     cli(recipient, "init")
     pins = (root.public_key.hex(), basis.record.hex(), epoch.hex())
