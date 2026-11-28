@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from test_public_projection import state
 from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE
+from yeokcham import content
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 
 
@@ -148,6 +150,27 @@ def test_adoption_replays_publication_and_preserves_directory_identity(tmp_path)
     assert original.read_bytes() == b"edited after activation"
     other = new_adoption(tmp_path, work, "other")
     assert cli(other.store, *other.args(), rc=1)["code"] == "RecoveryRequired"
+
+    pending_root = parent / "unclaimed"
+    pending_root.mkdir(mode=0o700)
+    pending = new_adoption(tmp_path, pending_root, "pending")
+    snapshot, objects = state(
+        {b"retained": (content.Mode.REGULAR, b"pending private Save")}
+    )
+    with ReferenceWorkflowStore.open(pending.store, REPO) as store:
+        preimage = store.register_workspace(SPACE)
+
+        def cut(event):
+            if event == "pending-committed":
+                raise RuntimeError("pending Save")
+
+        store._metadata.fault = cut
+        with pytest.raises(RuntimeError, match="pending Save"):
+            store._metadata.append_capture(
+                SPACE, snapshot, objects.get, expected=preimage, key=b"private"
+            )
+    assert cli(pending.store, *pending.args(), rc=1)["code"] == "RequestMismatch"
+    assert list(pending_root.iterdir()) == []
 
 
 @pytest.mark.parametrize("placement", ["same-root", "nested-race", "child-first"])

@@ -144,10 +144,17 @@ def adopt(
         obs._components(os.fsencode(parent) + b"/" + leaf)
         with metadata._connection(read_only=False) as db:
             evidence = metadata._claim_evidence(db, space)
-            preimage = metadata._state(db, space)
-        if evidence is None:
-            if preimage != SpaceState(space, 0, None, 0):
+            if evidence is None and (
+                metadata._state(db, space) != SpaceState(space, 0, None, 0)
+                or db.execute(
+                    """SELECT 1 FROM save_request WHERE space=?
+                       UNION ALL SELECT 1 FROM workflow_checkout WHERE space=? LIMIT 1""",
+                    (space.raw, space.raw),
+                ).fetchone()
+                is not None
+            ):
                 raise StoreError("RequestMismatch", "adoption requires a fresh Space")
+        if evidence is None:
             boot = native.boot_id()
             protected = metadata._protected_directories()
             target = _capture_parent(parent_parts, boot, protected)

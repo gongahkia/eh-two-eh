@@ -686,8 +686,13 @@ def _write(
     match args.command:
         case "attach":
             if args.adopt:
-                if not isinstance(store, ReferenceWorkflowStore):
-                    raise ValueError("adoption requires a peer workflow profile")
+                if (
+                    not isinstance(store, ReferenceWorkflowStore)
+                    or not store._supports_peer_history()
+                ):
+                    raise ContentError(
+                        Code.UNSUPPORTED, "adoption requires a peer workflow profile"
+                    )
                 store.register_workspace(space)
                 receipt = store.adopt(
                     space,
