@@ -684,7 +684,12 @@ class DetachedStore:
             ) from error
 
     def _publish(
-        self, snapshot: SnapshotId, resolver: Resolver, *, reuse_existing: bool = False
+        self,
+        snapshot: SnapshotId,
+        resolver: Resolver,
+        *,
+        reuse_existing: bool = False,
+        observed_objects: tuple[StoredObjectId, ...] | None = None,
     ) -> None:
         published: set[StoredObjectId] = set()
         retained = False
@@ -711,7 +716,16 @@ class DetachedStore:
                 published.add(identity)
             return raw
 
-        content.Verifier(get).snapshot(snapshot, max_file_bytes=0)
+        if observed_objects is None:
+            content.Verifier(get).snapshot(snapshot, max_file_bytes=0)
+        else:
+            # Native observation has already verified its complete private spool.
+            for identity in observed_objects:
+                if get(identity) is None:
+                    raise ContentError(
+                        Code.UNAVAILABLE,
+                        f"verified observation object missing {identity.hex()}",
+                    )
         if retained:
             self._files.sync_existing_directory()
         self._verify(snapshot)
@@ -775,6 +789,7 @@ class DetachedStore:
         expected: SpaceState,
         key: bytes,
         reuse_existing: bool = False,
+        observed_objects: tuple[StoredObjectId, ...] | None = None,
     ) -> CaptureResult:
         parent = None if expected.cursor is None else expected.cursor.sequence
         digest = _arguments(space, expected.version, parent, snapshot)
@@ -795,7 +810,12 @@ class DetachedStore:
             if request.result is not None:
                 self._verify(snapshot)
                 return request.result
-        self._publish(snapshot, resolver, reuse_existing=reuse_existing)
+        self._publish(
+            snapshot,
+            resolver,
+            reuse_existing=reuse_existing,
+            observed_objects=observed_objects,
+        )
         self._event("objects-durable")
         with self._transaction("completion") as connection:
             request = self._request(connection, space, key)

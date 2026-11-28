@@ -192,6 +192,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                         expected=expected,
                         key=key,
                         reuse_existing=True,
+                        observed_objects=observed.objects,
                     )
             except ObservationBlocked as error:
                 refusal = error.refusal
@@ -349,6 +350,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                 expected=expected,
                 key=key,
                 reuse_existing=True,
+                observed_objects=observed.objects,
             ).capture
 
     def reconcile_managed(

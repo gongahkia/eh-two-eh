@@ -217,11 +217,11 @@ def test_unverified_state_pauses_and_retries_after_read_recovers(
     store, path, _, _ = tracked
     store.start_operation(SPACE, key=KEY)
 
-    def unavailable(_identity):
+    def unavailable(_fd, **_bounds):
         raise failure
 
     with monkeypatch.context() as patch:
-        patch.setattr(store._metadata._files, "read", unavailable)
+        patch.setattr(store._metadata._files, "_read_frame", unavailable)
         paused = store.retry_operation(SPACE, key=KEY, expected_serial=0)
     assert paused.progress.reason is PauseReason.STATE_UNVERIFIED
     with RestoreOperationReader.open(path, REPO) as reader:

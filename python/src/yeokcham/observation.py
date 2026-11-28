@@ -119,6 +119,7 @@ class ObservedDirectory:
     snapshot: SnapshotId
     evidence: ObservationEvidence
     resolve: Resolver
+    objects: tuple[StoredObjectId, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -812,7 +813,7 @@ def _observe_bound(
                         spool_lifetime.enter_context(attempt.pop_all())
                         break
             result: ObservedDirectory | ObservationRefused = ObservedDirectory(
-                snapshot, evidence, detached.get
+                snapshot, evidence, detached.get, tuple(detached.offsets)
             )
         except _Refusal as error:
             result = ObservationRefused(error.code, error.path, attempts, str(error))
