@@ -21,6 +21,7 @@ from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId
 from yeokcham.public_projection import Selection
 from yeokcham.reference_history_io import write_history
+from yeokcham.reference_incremental_io import write_incremental
 from yeokcham.reference_offer_io import (
     read_bootstrap,
     read_bootstrap_stream,
@@ -89,6 +90,7 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
         history = source.offer_history(accepted.record, member)
         assert all(b"private scratch" not in raw for _, raw in history.packet.objects)
         write_history(remote / "history", history)
+        write_incremental(remote / "incremental", source, accepted.record, member)
 
     cert, key = tmp_path / "fixture.crt", tmp_path / "fixture.key"
     subprocess.run(
@@ -118,9 +120,12 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
     context.load_cert_chain(cert, key)
     stalled = threading.Event()
     release = threading.Event()
+    object_requests = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def do_GET(self):
+            if self.path.startswith("/incremental/objects/"):
+                object_requests.append(self.path)
             if self.path == "/stalled":
                 stalled.set()
                 release.wait(timeout=5)
@@ -267,6 +272,24 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
                 == accepted.record.hex()
             )
             assert cli(clone, "space-list")["spaces"] == []
+            incremental = tmp_path / "incremental-clone"
+            cli(incremental, "init")
+            mode = (
+                "workflow-receive",
+                origin + "/incremental",
+                "--incremental",
+                *clone_args[2:],
+                accepted.record.hex(),
+            )
+            assert cli(incremental, *mode)["record"] == accepted.record.hex()
+            assert set(object_requests) == {
+                f"/incremental/objects/{identity.hex()}"
+                for identity, _ in history.packet.objects
+            }
+            assert len(object_requests) == len(history.packet.objects)
+            object_requests.clear()
+            assert cli(incremental, *mode)["record"] == accepted.record.hex()
+            assert object_requests == []
             assert (
                 cli(recipient, *clone_args, accepted.record.hex())["record"]
                 == genesis.record.hex()
