@@ -117,14 +117,12 @@ representative projects, matched collection and operator measurement.
 
 ## Remaining production scope
 
-The reference wire can bootstrap the public initial basis and transfer
-individual candidates. Production clone of an established repository and
-reconciliation need canonical public control layouts and authenticated
-accepted-history exchange, including proof closure and preservation of
-divergent heads. The registry and public record domains are unchanged.
-Native clone materialization, production network operations and
-interoperability remain separate qualification. M8 packaging and
-migration are deferred.
+The original milestone qualified bootstrap and individual candidate
+transfer. A later milestone adds authenticated accepted-history clone,
+detached materialization and reconciliation for the reference profile.
+The canonical public registry, governed exchange and broader operational
+qualification remain open. M8 packaging and migration are deferred.
+[Established history and reconciliation](REFERENCE_ACCEPTED_HISTORY.md)
 
 ## Regression
 
