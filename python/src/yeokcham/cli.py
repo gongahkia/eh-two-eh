@@ -41,8 +41,6 @@ from .managed_rebind import (
     ManagedRebindReader,
     ManagedRebindStore,
     RebindPlanId,
-    ReboundRestoreReader,
-    ReboundRestoreStore,
     managed_store_types,
 )
 from .managed_service import ManagedRepository, status_fields, supervise
@@ -827,14 +825,11 @@ def _managed_command(args: argparse.Namespace) -> JsonLine:
 
 
 def _rebind_command(args: argparse.Namespace) -> JsonLine:
-    reader_type: type[ManagedRebindReader]
-    writer_type: type[ManagedRebindStore]
-    if args.profile == "managed-rebind-restore":
-        reader_type, writer_type = ReboundRestoreReader, ReboundRestoreStore
-    elif args.profile == "managed-rebind":
-        reader_type, writer_type = ManagedRebindReader, ManagedRebindStore
-    else:
+    if args.profile in ("local", "managed"):
         raise ValueError("rebind requires a managed rebind profile")
+    writer_type, reader_type = managed_store_types(args.profile)
+    assert issubclass(writer_type, ManagedRebindStore)
+    assert issubclass(reader_type, ManagedRebindReader)
     if args.command == "rebind-status":
         with reader_type.open(args.store, args.repository) as reader:
             state = reader.inspect_rebind(args.space)
