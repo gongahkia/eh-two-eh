@@ -720,6 +720,30 @@ class DetachedStore:
     ) -> None:
         pass
 
+    @staticmethod
+    def _insert_pending(
+        connection: sqlite3.Connection,
+        expected: SpaceState,
+        key: bytes,
+        snapshot: SnapshotId,
+    ) -> None:
+        space = expected.workspace
+        parent = None if expected.cursor is None else expected.cursor.sequence
+        connection.execute(
+            "INSERT INTO save_request VALUES(?,?,?,?,?,?,'pending',NULL,NULL,NULL)",
+            (
+                space.raw,
+                key,
+                _arguments(space, expected.version, parent, snapshot),
+                expected.version,
+                parent,
+                snapshot.raw,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO root VALUES(?,?,?)", (space.raw, key, snapshot.raw)
+        )
+
     def append_capture(
         self,
         space: WorkspaceId,
@@ -764,20 +788,7 @@ class DetachedStore:
                 if self._state(connection, space) != expected:
                     raise StoreError("Stale", "Space preimage changed")
             if request is None:
-                connection.execute(
-                    "INSERT INTO save_request VALUES(?,?,?,?,?,?,'pending',NULL,NULL,NULL)",
-                    (
-                        space.raw,
-                        key,
-                        digest,
-                        expected.version,
-                        parent,
-                        snapshot.raw,
-                    ),
-                )
-                connection.execute(
-                    "INSERT INTO root VALUES(?,?,?)", (space.raw, key, snapshot.raw)
-                )
+                self._insert_pending(connection, expected, key, snapshot)
         if request is not None:
             self._seal()
             if request.result is not None:

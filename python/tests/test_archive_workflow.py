@@ -18,13 +18,44 @@ from yeokcham.archive_crypto import (
     ArchiveScope,
     seal_archive_blob,
 )
-from yeokcham.archive_install import install_archive_history
+from yeokcham.archive_install import _read_image, install_archive_history
 from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
 from yeokcham.detached_store import DetachedStore
 from yeokcham.errors import ContentError
 from yeokcham.object_files import StoreError
 from yeokcham.snapshot_packet import freeze_snapshot
+
+
+def test_archive_install_refuses_pending_state_outside_verified_coverage(tmp_path):
+    signer = external_signer(tmp_path / "receipt.pem")
+    scope = ArchiveScope(
+        AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
+    )
+    with attached(tmp_path / "repo", store_type=ArchiveWorkflowStore) as (
+        store,
+        _,
+        work,
+        _,
+    ):
+        member = work / "member"
+        member.write_bytes(b"completed state")
+        store.save_attached(SPACE, b"completed")
+        member.write_bytes(b"still private and pending")
+
+        def cut(event):
+            if event == "pending-committed":
+                raise RuntimeError("interrupted")
+
+        store._metadata.fault = cut
+        with pytest.raises(RuntimeError, match="interrupted"):
+            store.save_attached(SPACE, b"pending")
+        store._metadata.fault = None
+        archive = store.prepare_archive(b"archive", scope, signer.public_key)
+        image = store.read_archive_image(b"archive")
+        with pytest.raises(ContentError, match="outside verified archive coverage"):
+            _read_image(image, REPO, archive.history)
+        assert member.read_bytes() == b"still private and pending"
 
 
 def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_path):
@@ -43,9 +74,22 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
         member = work / "member"
         member.write_bytes(b"earlier Save")
         first = store.save_attached(SPACE, b"first")
+
+        def retain_pending(key):
+            def cut(event):
+                if event == "pending-committed":
+                    raise OSError("Save interrupted after Pending")
+
+            store._metadata.fault = cut
+            with pytest.raises(StoreError, match="UncertainCommit"):
+                store.save_attached(SPACE, key)
+            store._metadata.fault = None
+
+        retain_pending(b"stale")
         member.write_bytes(b"only in the finished backup")
         old = store.save_attached(SPACE, b"old")
         unchanged = store.save_attached(SPACE, b"same bytes")
+        retain_pending(b"eligible")
 
         def interrupt(event):
             if event == "archive-image-copied":
@@ -188,3 +232,18 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
         assert old_tree[(b"member",)].data == b"only in the finished backup"
         assert fresh.inspect_request(SPACE, b"old").result == old
         assert fresh.inspect_request(SPACE, b"same bytes").result == unchanged
+        stale = fresh.inspect_request(SPACE, b"stale")
+        pending = fresh.inspect_request(SPACE, b"eligible")
+        assert stale.state == pending.state == "pending"
+        assert stale.snapshot == first.snapshot and not stale.eligible
+        assert pending.snapshot == old.snapshot and pending.eligible
+        assert stale.closure == pending.closure == "verified"
+    with DetachedStore.open(destination, REPO) as fresh:
+        resumed = fresh.append_capture(
+            SPACE,
+            old.snapshot,
+            lambda _: None,
+            expected=fresh.workspace(SPACE),
+            key=b"eligible",
+        )
+        assert resumed == unchanged

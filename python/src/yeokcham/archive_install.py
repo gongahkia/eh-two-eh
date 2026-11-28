@@ -18,7 +18,7 @@ from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError, check_runtime, checked_path
 from .observation import _binding, _components, _fd, _recheck_binding
 from .private_schema import APPLICATION_ID, schema_rows
-from .private_store import _arguments
+from .private_store import CaptureResult, _arguments
 
 
 @dataclass(frozen=True)
@@ -26,9 +26,7 @@ class _SaveRequest:
     before: SpaceState
     key: bytes
     snapshot: SnapshotId
-    sequence: int
-    after_version: int
-    changed: bool
+    result: CaptureResult | None
 
 
 @dataclass(frozen=True)
@@ -42,6 +40,7 @@ def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
     requests = []
     saves = []
     save_rows = []
+    covered = {item.state for item in expected.saves}
     rows = db.execute(
         "SELECT id,version,cursor,next_seq FROM space ORDER BY id LIMIT 4097"
     ).fetchall()
@@ -71,29 +70,41 @@ def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
         ):
             snapshot = SnapshotId(snapshot)
             parent_seq = None if state.cursor is None else state.cursor.sequence
+            require(
+                (before, parent) == (state.version, parent_seq)
+                and digest == _arguments(space, state.version, parent_seq, snapshot),
+                Code.UNSUPPORTED,
+                "archive Save request has a nonlinear preimage",
+            )
+            if phase == "pending":
+                require(
+                    snapshot in covered,
+                    Code.UNSUPPORTED,
+                    "pending Save State is outside verified archive coverage",
+                )
+                requests.append(_SaveRequest(state, key, snapshot, None))
+                continue
             advances = current != snapshot
             sequence = state.next_sequence if advances else parent_seq
             require(
                 phase == "completed"
                 and sequence is not None
-                and (before, parent, changed, seq, result)
-                == (
-                    state.version,
-                    parent_seq,
-                    int(advances),
-                    sequence,
-                    state.version + int(advances),
-                )
-                and digest == _arguments(space, state.version, parent_seq, snapshot),
+                and (changed, seq, result)
+                == (int(advances), sequence, state.version + int(advances)),
                 Code.UNSUPPORTED,
-                "archive contains a pending or nonlinear Save request",
+                "archive contains a nonlinear Save request",
             )
             assert sequence is not None
+            capture = CaptureId(space, sequence)
             requests.append(
-                _SaveRequest(state, key, snapshot, sequence, result, advances)
+                _SaveRequest(
+                    state,
+                    key,
+                    snapshot,
+                    CaptureResult(capture, snapshot, result, advances),
+                )
             )
             if advances:
-                capture = CaptureId(space, sequence)
                 saves.append(ArchivedSave(capture, snapshot))
                 save_rows.append((raw, sequence, parent_seq, snapshot.raw, key))
                 current = snapshot
@@ -251,6 +262,12 @@ def install_archive_history(
                 for space in history.states:
                     store.register_workspace(space.workspace)
                 for item in history.requests:
+                    if item.result is None:
+                        with store._transaction("pending") as db:
+                            store._insert_pending(
+                                db, item.before, item.key, item.snapshot
+                            )
+                        continue
                     result = store.append_capture(
                         item.before.workspace,
                         item.snapshot,
@@ -259,8 +276,7 @@ def install_archive_history(
                         key=item.key,
                     )
                     require(
-                        (result.capture.sequence, result.version, result.changed)
-                        == (item.sequence, item.after_version, item.changed),
+                        result == item.result,
                         Code.INTEGRITY,
                         "installed Save receipt differs",
                     )
