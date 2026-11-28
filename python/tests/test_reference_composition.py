@@ -3,7 +3,9 @@
 import signal
 import subprocess
 import sys
+import time
 
+from agent_composition_fixture import EDITS, MERGED, SHARED
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
 from test_reference_workflow import cli
@@ -12,8 +14,8 @@ from yeokcham import content
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
 from yeokcham.identities import RecordId
-from yeokcham.public_projection import Selection
 from yeokcham.reference_acceptance import ComposedIntent, SignedComposition
+from yeokcham.reference_offer_io import read_offer
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore, _Metadata
 from yeokcham.snapshot_packet import freeze_snapshot
 
@@ -28,45 +30,69 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
     epoch = verify_authority_bundle(
         repository=REPO, trusted_root=root.public_key, records=(auth,)
     ).heads[0]
-    snap, objects = state({b"shared": (content.Mode.REGULAR, b"left=0\nright=0\n")})
+    snap, objects = state({b"shared": (content.Mode.REGULAR, SHARED)})
     basis = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"p" * 32), snap)
     packet = freeze_snapshot(snap, objects.get)
     ids = []
     offers = []
-    for number, (author, data) in enumerate(
-        zip(
-            authors,
-            (b"left=1\nright=0\n", b"left=0\nright=2\n", b"left=3\nright=0\n"),
-            strict=True,
-        )
-    ):
+    for number, (author, data) in enumerate(zip(authors, EDITS, strict=True)):
         with attached(
             tmp_path / f"sender-{number}", store_type=ReferenceWorkflowStore
-        ) as (sender, _, work, _):
+        ) as (sender, sender_path, work, _):
             sender.set_authority(root.public_key, (auth,))
             sender.seed(basis, packet)
             (work / "shared").write_bytes(data)
             secret = f"private payload of Space {number}".encode()
             (work / "private").write_bytes(secret)
-            saved = sender.save_attached(SPACE, b"work")
-            key = b"publish"
-            sender.reserve(
-                saved.capture,
+            saved = cli(sender_path, "save", SPACE.hex(), "--key", "save")
+            key = "publish"
+            intent = cli(
+                sender_path,
+                "workflow-reserve",
+                SPACE.hex(),
+                "--key",
                 key,
-                topic=TopicId(bytes([number + 1]) * 16),
-                previous=None,
-                basis=basis,
-                selections=(Selection((b"shared",)),),
-                epoch=epoch,
-                author=author.public_key,
+                "--save",
+                saved["save"],
+                "--topic",
+                TopicId(bytes([number + 1]) * 16).hex(),
+                "--basis",
+                basis.record.hex(),
+                "--basis-state",
+                basis.state.hex(),
+                "--epoch",
+                epoch.hex(),
+                "--author",
+                author.public_key.hex(),
+                "--choose",
+                "shared",
             )
-            candidate = sender.publish(SPACE, key, author)
-            offer = sender.offer(candidate.identity)
+            signature = tmp_path / f"signature-{number}"
+            signature.write_bytes(
+                author.sign_exact(bytes.fromhex(intent["signing_bytes_hex"]))
+            )
+            candidate = cli(
+                sender_path,
+                "workflow-publish",
+                SPACE.hex(),
+                "--key",
+                key,
+                "--author",
+                author.public_key.hex(),
+                "--signature",
+                signature,
+            )
+            path = tmp_path / f"offer-{number}"
+            assert (
+                cli(sender_path, "workflow-offer", candidate["record"], path)["status"]
+                == "Offered"
+            )
+            offer = read_offer(path)
             assert all(secret not in raw for _, raw in offer.packet.objects)
             assert (work / "private").read_bytes() == secret
             assert sender.accepted() == basis
-            ids.append(candidate.identity)
-            offers.append(offer)
+            ids.append(RecordId.from_hex(candidate["record"]))
+            offers.append(path)
 
     with attached(tmp_path / "recipient", store_type=ReferenceWorkflowStore) as (
         recipient,
@@ -77,8 +103,10 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
         recipient.set_authority(root.public_key, (auth,))
         recipient.seed(basis, packet)
         (work / "private").write_bytes(b"receiver's later private work")
-        for offered in offers:
-            recipient.receive(offered)
+        for offered, identity in zip(offers, ids, strict=True):
+            assert (
+                cli(repo_path, "workflow-receive", offered)["record"] == identity.hex()
+            )
 
         def preview(*items, sign=False):
             return cli(
@@ -92,16 +120,19 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
                 ),
             )
 
+        started = time.monotonic()
         conflict = preview(ids[0], ids[2], sign=True)
         assert conflict["status"] == "Conflicted"
         assert conflict["conflicts"] == [[b"shared".hex()]]
         assert "signing_bytes_hex" not in conflict
         assert recipient.accepted() == basis
         valid = preview(ids[0], ids[1], sign=True)
+        preview_seconds = time.monotonic() - started
         assert valid["status"] == "Ready"
         assert preview(ids[1], ids[0], sign=True) == valid
-        exact, _ = state({b"shared": (content.Mode.REGULAR, b"left=1\nright=2\n")})
+        exact, _ = state({b"shared": (content.Mode.REGULAR, MERGED)})
         assert valid["state"] == exact.hex()
+        assert valid["changes"] == [{"path": "shared", "path_hex": b"shared".hex()}]
         assert valid["selected"] == sorted(item.hex() for item in ids[:2])
         assert ids[2].hex() not in valid["selected"]
         intent = bytes.fromhex(valid["signing_bytes_hex"])
@@ -172,7 +203,7 @@ with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as sto
                     current.state
                 )
                 assert list(installed) == [(b"shared",)]
-                assert installed[(b"shared",)].data == b"left=1\nright=2\n"
+                assert installed[(b"shared",)].data == MERGED
 
     assert cli(repo_path, *accept_args)["record"] == current.record.hex()
     assert (
@@ -181,6 +212,7 @@ with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as sto
     )
     assert (work / "private").read_bytes() == b"receiver's later private work"
     assert not (work / "shared").exists()
+    print(f"Yeokcham previews including CLI and validation: {preview_seconds:.3f}s")
 
 
 def test_predecessor_reference_profile_is_still_admitted(tmp_path):

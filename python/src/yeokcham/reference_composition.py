@@ -22,6 +22,7 @@ class SelectionPreview:
     selected: tuple[RecordId, ...]
     normalized: Result
     state: SnapshotId | None = None
+    changes: tuple[Path, ...] = ()
 
 
 def exact_selection(selected: tuple[RecordId, ...]) -> tuple[RecordId, ...]:
@@ -140,4 +141,11 @@ def compose_selection(
             entries[path] = content.Entry("file", node.mode, content=ref)
     state, trees = _assemble(entries)
     objects.update(trees)
-    return SelectionPreview(parent, selected, result, state), objects
+    base = dict(baseline)
+    final = dict(result.tree)
+    changed = tuple(
+        path
+        for path in sorted(base.keys() | final.keys())
+        if base.get(path) != final.get(path)
+    )
+    return SelectionPreview(parent, selected, result, state, changed), objects

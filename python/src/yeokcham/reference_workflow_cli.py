@@ -153,6 +153,11 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     ]
                 if preview.state is not None:
                     reply["state"] = preview.state.hex()
+                    reply["changes"] = [
+                        {"path": os.fsdecode(raw), "path_hex": raw.hex()}
+                        for path in preview.changes
+                        for raw in (b"/".join(path),)
+                    ]
                     if args.epoch is not None:
                         intent = ComposedIntent(
                             preview.parent,
