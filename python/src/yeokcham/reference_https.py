@@ -1,16 +1,21 @@
 """Download one exact reference artifact over operator-configured HTTPS."""
 
 import http.client
+import socket
 import ssl
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryFile
+from threading import Timer
 from time import monotonic
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
 from .errors import Code, ContentError, require
 from .reference_offer_io import MAX_TRANSFER
+
+_TRANSFER_TIMEOUT = 120
 
 
 def fetch_artifact[T](
@@ -39,7 +44,22 @@ def fetch_artifact[T](
     connection = http.client.HTTPSConnection(
         parts.hostname, parts.port, context=context, timeout=10
     )
+    timer = None
     try:
+        connection.connect()
+        transport = connection.sock
+        assert transport is not None
+
+        def expire() -> None:
+            with suppress(OSError):
+                transport.shutdown(socket.SHUT_RDWR)
+
+        # Clip slow response headers as well as a slow body. The response
+        # may take ownership of the socket after reading a Connection: close.
+        deadline = monotonic() + _TRANSFER_TIMEOUT
+        timer = Timer(_TRANSFER_TIMEOUT, expire)
+        timer.daemon = True
+        timer.start()
         connection.request(
             "GET", parts.path or "/", headers={"Accept-Encoding": "identity"}
         )
@@ -68,7 +88,6 @@ def fetch_artifact[T](
                 Code.RESOURCE_LIMIT,
                 "HTTPS artifact size",
             )
-            deadline = monotonic() + 120
             with TemporaryFile("w+b") as spool:
                 while remaining:
                     require(
@@ -89,4 +108,6 @@ def fetch_artifact[T](
             Code.UNAVAILABLE, "HTTPS artifact transfer unavailable"
         ) from error
     finally:
+        if timer is not None:
+            timer.cancel()
         connection.close()

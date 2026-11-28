@@ -8,21 +8,30 @@ import subprocess
 import sys
 import threading
 
+import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
 from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE, attached
-from yeokcham import content
+from yeokcham import content, reference_https
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
+from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId
 from yeokcham.public_projection import Selection
-from yeokcham.reference_offer_io import read_bootstrap, write_bootstrap, write_offer
+from yeokcham.reference_offer_io import (
+    read_bootstrap,
+    read_bootstrap_stream,
+    write_bootstrap,
+    write_offer,
+)
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
 
 
-def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(tmp_path):
+def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
+    tmp_path, monkeypatch
+):
     root = external_signer(tmp_path / "root.pem")
     member = external_signer(tmp_path / "member.pem")
     signed_epoch = authority_epoch(root, REPO, 0, None, [[member.public_key, 7]])
@@ -90,9 +99,18 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(tmp_path):
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
-    handler = functools.partial(
-        http.server.SimpleHTTPRequestHandler, directory=str(remote)
-    )
+    stalled = threading.Event()
+    release = threading.Event()
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/stalled":
+                stalled.set()
+                release.wait(timeout=5)
+                return
+            super().do_GET()
+
+    handler = functools.partial(Handler, directory=str(remote))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         daemon = threading.Thread(target=server.serve_forever, daemon=True)
@@ -101,6 +119,16 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(tmp_path):
             recipient = tmp_path / "recipient"
             cli(recipient, "init")
             origin = f"https://127.0.0.1:{server.server_port}"
+            with monkeypatch.context() as short_deadline:
+                short_deadline.setattr(reference_https, "_TRANSFER_TIMEOUT", 0.5)
+                with pytest.raises(
+                    ContentError, match="HTTPS artifact transfer unavailable"
+                ):
+                    reference_https.fetch_artifact(
+                        origin + "/stalled", read_bootstrap_stream, ca_file=cert
+                    )
+                assert stalled.is_set() and not release.is_set()
+                release.set()
             pinned = ("--epoch", epoch.hex(), "--record", genesis.record.hex())
             acquire = ("workflow-receive", origin + "/bootstrap", *pinned)
             assert (
