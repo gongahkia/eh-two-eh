@@ -42,6 +42,40 @@ class AcceptanceIntent:
             fields.append(self.review_context.raw)
         return _DOMAIN + codec.encode(fields)
 
+    @classmethod
+    def decode(cls, wire: bytes) -> "AcceptanceIntent":
+        require(
+            wire.startswith(_DOMAIN), Code.UNSUPPORTED, "reference acceptance domain"
+        )
+        fields = codec.decode(
+            wire[len(_DOMAIN) :], max_bytes=1024, max_items=10, max_depth=2
+        )
+        if type(fields) is not list or len(fields) not in (8, 9):
+            raise ContentError(Code.INVALID_ENCODING, "reference acceptance fields")
+        version, repository, parent, baseline, selected, result, epoch, author = fields[
+            :8
+        ]
+        basis = VerifiedBasis(
+            RepositoryId(content.reference(repository)),
+            BasisKind.ACCEPTED,
+            RecordId(content.reference(parent)),
+            SnapshotId(content.reference(baseline)),
+        )
+        intent = cls(
+            basis,
+            RecordId(content.reference(selected)),
+            SnapshotId(content.reference(result)),
+            EpochId(content.reference(epoch)),
+            content.reference(author),
+            None if len(fields) == 8 else RecordId(content.reference(fields[8])),
+        )
+        require(
+            type(version) is int and version == 2 and intent.signing_bytes() == wire,
+            Code.NONCANONICAL,
+            "reference acceptance bytes",
+        )
+        return intent
+
 
 @dataclass(frozen=True)
 class SignedAcceptance:
@@ -67,37 +101,7 @@ class SignedAcceptance:
             or len(signature) != 64
         ):
             raise ContentError(Code.INVALID_ENCODING, "acceptance envelope fields")
-        require(
-            wire.startswith(_DOMAIN), Code.UNSUPPORTED, "reference acceptance domain"
-        )
-        fields = codec.decode(
-            wire[len(_DOMAIN) :], max_bytes=1024, max_items=10, max_depth=2
-        )
-        if type(fields) is not list or len(fields) not in (8, 9):
-            raise ContentError(Code.INVALID_ENCODING, "reference acceptance fields")
-        version, repository, parent, baseline, selected, result, epoch, author = fields[
-            :8
-        ]
-        basis = VerifiedBasis(
-            RepositoryId(content.reference(repository)),
-            BasisKind.ACCEPTED,
-            RecordId(content.reference(parent)),
-            SnapshotId(content.reference(baseline)),
-        )
-        intent = AcceptanceIntent(
-            basis,
-            RecordId(content.reference(selected)),
-            SnapshotId(content.reference(result)),
-            EpochId(content.reference(epoch)),
-            content.reference(author),
-            None if len(fields) == 8 else RecordId(content.reference(fields[8])),
-        )
-        require(
-            type(version) is int and version == 2 and intent.signing_bytes() == wire,
-            Code.NONCANONICAL,
-            "reference acceptance bytes",
-        )
-        return cls(intent, signature)
+        return cls(AcceptanceIntent.decode(wire), signature)
 
 
 def _intent(

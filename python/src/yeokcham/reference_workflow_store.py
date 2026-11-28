@@ -9,7 +9,8 @@ from typing import Self
 from . import codec
 from . import reference_composed_schema as composed_schema
 from . import reference_workflow_schema as schema
-from .acceptance_reference import SignedAcceptance, verify_acceptance
+from .acceptance_reference import AcceptanceIntent, SignedAcceptance, verify_acceptance
+from .acceptance_reference import _intent as _direct_intent
 from .authority_bundle import (
     AuthorityBundle,
     EpochId,
@@ -46,7 +47,7 @@ from .object_files import StoreError
 from .private_store import _key
 from .public_projection import Selection, project_public
 from .publication_preview import SavedPublicationPreview
-from .reference_acceptance import SignedComposition
+from .reference_acceptance import ComposedIntent, SignedComposition
 from .reference_bootstrap import ReferenceBootstrap, bootstrap_intent
 from .reference_composition import SelectionPreview, compose_selection, exact_selection
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
@@ -699,14 +700,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     ) -> _ReviewGuard:
         return _ReviewGuard()
 
-    def _replay_acceptance(
-        self,
-        db: sqlite3.Connection,
-        key: bytes,
-        wire: bytes,
-        result: VerifiedBasis,
-        selected: tuple[RecordId, ...] = (),
-    ) -> bool:
+    def _acceptance_rows(
+        self, db: sqlite3.Connection, key: bytes
+    ) -> tuple[tuple[bytes, bytes] | None, tuple[bytes, bytes] | None]:
         direct = db.execute(
             "SELECT wire,result FROM workflow_accepted WHERE key=?", (key,)
         ).fetchone()
@@ -715,6 +711,17 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             composed = db.execute(
                 "SELECT wire,result FROM workflow_composed WHERE key=?", (key,)
             ).fetchone()
+        return direct, composed
+
+    def _replay_acceptance(
+        self,
+        db: sqlite3.Connection,
+        key: bytes,
+        wire: bytes,
+        result: VerifiedBasis,
+        selected: tuple[RecordId, ...] = (),
+    ) -> bool:
+        direct, composed = self._acceptance_rows(db, key)
         if direct is None and composed is None:
             return False
         if (direct, composed) != (
@@ -736,6 +743,104 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         if self._basis(db, BasisKind.ACCEPTED, result.record) != result:
             raise StoreError("InvalidStore", "accepted receipt State differs")
         return True
+
+    def accept_intent(
+        self,
+        key: bytes,
+        intent: AcceptanceIntent | ComposedIntent,
+        signer: ExternalEd25519Signer,
+    ) -> VerifiedBasis:
+        """Qualify exact intent before signing and repeat the checks at commit."""
+        _key(key)
+        require(
+            signer.public_key == intent.author,
+            Code.INTEGRITY,
+            "acceptance signer differs",
+        )
+        store = self._metadata
+        lock = "workflow-sign-accept-" + hashlib.sha256(key).hexdigest()
+        with store._files.locked(lock, exclusive=True):
+            with store._reader():
+                with store._connection(read_only=False) as db:
+                    db.execute("BEGIN")
+                    direct, composed = self._acceptance_rows(db, key)
+                    if direct is not None and composed is not None:
+                        raise StoreError("InvalidStore", "duplicate acceptance key")
+                if direct is not None or composed is not None:
+                    prior = (
+                        SignedAcceptance.decode(direct[0])
+                        if direct is not None
+                        else SignedComposition.decode_if_composed(composed[0])
+                        if composed is not None
+                        else None
+                    )
+                    if prior is None or prior.intent != intent:
+                        raise StoreError(
+                            "RequestMismatch", "original acceptance key differs"
+                        )
+                    return self.accept(key, prior)
+                self._qualify_intent(intent)
+            signature = signer.sign_exact(intent.signing_bytes())
+            signed = (
+                SignedComposition(intent, signature)
+                if isinstance(intent, ComposedIntent)
+                else SignedAcceptance(intent, signature)
+            )
+            return self.accept(key, signed)
+
+    def _qualify_intent(self, intent: AcceptanceIntent | ComposedIntent) -> None:
+        store = self._metadata
+        identities = (
+            intent.selected
+            if isinstance(intent, ComposedIntent)
+            else (intent.selected,)
+        )
+        with store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            parent, candidates, trust = _selection(db, store.repository, identities)
+        if parent != intent.parent:
+            raise StoreError("Stale", "reference branch advanced")
+        trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
+        trust.bundle.admission_key(intent.epoch, intent.author, Permission.ACCEPT)
+        if isinstance(intent, ComposedIntent):
+            require(
+                self._supports_composition(),
+                Code.UNSUPPORTED,
+                "composed acceptance profile required",
+            )
+            preview, _ = compose_selection(parent, candidates, store._files.read)
+            require(
+                preview.state == intent.result,
+                Code.INTEGRITY,
+                "signing intent differs from the exact ready selection",
+            )
+            guard = self._prepare_composition_review(preview, candidates, trust)
+            require(
+                guard.context == intent.review_context,
+                Code.INTEGRITY,
+                "signing intent differs from the current review context",
+            )
+            return
+        candidate = candidates[0]
+        selected = VerifiedCandidate(
+            candidate.identity,
+            candidate.intent,
+            freeze_snapshot(candidate.intent.state, store._files.read),
+        )
+        guard = self._prepare_review(parent, candidate, trust)
+        require(
+            intent
+            == _direct_intent(
+                parent,
+                selected,
+                trust.bundle,
+                intent.epoch,
+                intent.author,
+                guard.context,
+            ),
+            Code.INTEGRITY,
+            "signing intent differs from the exact candidate or current review context",
+        )
 
     def accept(
         self, key: bytes, signed: SignedAcceptance | SignedComposition

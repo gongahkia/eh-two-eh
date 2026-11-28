@@ -4,19 +4,23 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
+import pytest
 from agent_composition_fixture import EDITS, MERGED, SHARED
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
-from test_reference_workflow import cli
+from test_reference_workflow import cli, fail_if_called
 from test_restore_executor_qualification import REPO, SPACE, attached
 from yeokcham import content
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
+from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId
 from yeokcham.reference_acceptance import ComposedIntent, SignedComposition
 from yeokcham.reference_offer_io import read_offer
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore, _Metadata
+from yeokcham.signing_provider import ExternalEd25519Signer
 from yeokcham.snapshot_packet import freeze_snapshot
 
 
@@ -153,6 +157,12 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path):
         signed = SignedComposition(
             ComposedIntent.decode(intent), signature_file.read_bytes()
         )
+        with pytest.raises(ContentError, match="signing intent differs"):
+            recipient.accept_intent(
+                b"accept",
+                replace(signed.intent, result=basis.state),
+                ExternalEd25519Signer(reviewer.public_key, fail_if_called),
+            )
         signed_file = tmp_path / "signed"
         signed_file.write_bytes(signed.encode())
 
@@ -162,13 +172,16 @@ from pathlib import Path
 from yeokcham.identities import RepositoryId
 from yeokcham.reference_acceptance import SignedComposition
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
+from yeokcham.signing_provider import ExternalEd25519Signer
 base, repo, source, cut = sys.argv[1:]
 def fault(event):
     if event == cut:
         os.kill(os.getpid(), signal.SIGKILL)
 with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as store:
     store._metadata.fault = fault
-    store.accept(b"accept", SignedComposition.decode_if_composed(Path(source).read_bytes()))
+    signed = SignedComposition.decode_if_composed(Path(source).read_bytes())
+    store.accept_intent(b"accept", signed.intent, ExternalEd25519Signer(
+        signed.intent.author, lambda _: signed.signature))
 """
     for cut in ("workflow-compose-before-commit", "workflow-compose-committed"):
         killed = subprocess.run(
@@ -206,6 +219,18 @@ with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as sto
                 assert installed[(b"shared",)].data == MERGED
 
     assert cli(repo_path, *accept_args)["record"] == current.record.hex()
+    assert (
+        cli(
+            repo_path,
+            "workflow-accept",
+            intent_file,
+            "--key",
+            "accept",
+            "--signer-socket",
+            tmp_path / "unavailable-signing-socket",
+        )["record"]
+        == current.record.hex()
+    )
     assert (
         cli(repo_path, "workflow-accept", signed_file, "--key", "other", rc=1)["code"]
         == "Stale"

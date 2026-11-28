@@ -47,6 +47,10 @@ class ComposedIntent:
         return _DOMAIN + codec.encode(fields)
 
     @classmethod
+    def decode_if_composed(cls, wire: bytes) -> "ComposedIntent | None":
+        return cls.decode(wire) if wire.startswith(_DOMAIN) else None
+
+    @classmethod
     def decode(cls, wire: bytes) -> "ComposedIntent":
         require(
             wire.startswith(_DOMAIN), Code.UNSUPPORTED, "composed acceptance domain"

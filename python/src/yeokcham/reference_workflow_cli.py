@@ -117,11 +117,13 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         "workflow-accept", help="accept the exact externally signed reference selection"
     )
     accept.add_argument("source", type=Path)
-    accept.add_argument(
+    provider = accept.add_mutually_exclusive_group()
+    provider.add_argument(
         "--signature",
         type=Path,
-        help="detached signature when SOURCE is a composed intent",
+        help="detached signature when SOURCE is an unsigned intent",
     )
+    provider.add_argument("--signer-socket", type=Path)
     _keys(accept)
     policy = commands.add_parser(
         "workflow-policy", help="install a signed review policy"
@@ -378,12 +380,22 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             return _receive(store, args)
         if args.command == "workflow-accept":
             raw = _small_file(args.source, MAX_BYTES)
-            if args.signature is not None:
-                raw = codec.encode([raw, _small_file(args.signature, 64)])
-            signed = SignedComposition.decode_if_composed(
-                raw
-            ) or SignedAcceptance.decode(raw)
-            basis = store.accept(args.key, signed)
+            if args.signer_socket is not None:
+                parsed = ComposedIntent.decode_if_composed(
+                    raw
+                ) or AcceptanceIntent.decode(raw)
+                basis = store.accept_intent(
+                    args.key,
+                    parsed,
+                    ssh_agent_signer(args.signer_socket, parsed.author),
+                )
+            else:
+                if args.signature is not None:
+                    raw = codec.encode([raw, _small_file(args.signature, 64)])
+                signed = SignedComposition.decode_if_composed(
+                    raw
+                ) or SignedAcceptance.decode(raw)
+                basis = store.accept(args.key, signed)
             return {
                 "status": "Accepted",
                 "record": basis.record.hex(),
