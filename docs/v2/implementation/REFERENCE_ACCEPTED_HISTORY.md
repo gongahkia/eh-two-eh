@@ -76,9 +76,9 @@ and local request receipts stay at their original peers.
 An artifact is bounded by 256 control records, a 2 MiB framed header,
 32,768 stored objects and 128 MiB of object data. Verification also bounds
 tree walks. Divergent reconciliation uses the D4 path-frontier and line-hunk
-budgets. Incremental transfer for larger histories, live hosting, managed
-attachment of a checked-out directory, and governed exchange with portable
-review proofs remain separate work.
+budgets. A later milestone adds [incremental transfer, governed exchange,
+and managed checkout](REFERENCE_INCREMENTAL_GOVERNED_CLONE.md) through the
+same CLI. Live hosting remains separate work.
 
 ## Qualification
 

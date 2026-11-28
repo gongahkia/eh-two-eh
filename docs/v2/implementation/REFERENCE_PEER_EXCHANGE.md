@@ -120,9 +120,10 @@ representative projects, matched collection and operator measurement.
 The original milestone qualified bootstrap and individual candidate
 transfer. A later milestone adds authenticated accepted-history clone,
 detached materialization and reconciliation for the reference profile.
-The canonical public registry, governed exchange and broader operational
+Subsequent reference profiles add incremental transfer, governed history
+and managed checkout. The canonical public registry and broader operational
 qualification remain open. M8 packaging and migration are deferred.
-[Established history and reconciliation](REFERENCE_ACCEPTED_HISTORY.md)
+[Established history and reconciliation](REFERENCE_ACCEPTED_HISTORY.md) · [Incremental exchange and managed clone](REFERENCE_INCREMENTAL_GOVERNED_CLONE.md)
 
 ## Regression
 

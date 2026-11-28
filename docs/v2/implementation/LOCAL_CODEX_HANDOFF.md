@@ -10,14 +10,20 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+Reference peers can exchange larger accepted histories by fetching only
+missing content-addressed objects. Fresh governed stores verify portable
+review cuts and the independently pinned policy chain. `attach --record`
+creates a managed checkout at an absent destination with the accepted
+State as Save 0. [Incremental exchange and managed clone](REFERENCE_INCREMENTAL_GOVERNED_CLONE.md)
+
 Operator-managed reference peers can clone established accepted history
 from a file or HTTPS using an independently pinned checkpoint. The same
 receive operation retains divergent accepted heads without switching the
 local selection. Explicit reconciliation uses the existing status and
 accept operations. A peer that is only behind selects the verified head
 with a signed local receipt. Copy-out can materialize an exact accepted
-record into a fresh detached directory. The public registry, governed
-exchange and M8 remain gated. [Accepted history and reconciliation](REFERENCE_ACCEPTED_HISTORY.md)
+record into a fresh detached directory. The public registry and M8 remain
+gated. [Accepted history and reconciliation](REFERENCE_ACCEPTED_HISTORY.md)
 
 Operator-managed reference peers can verify a pinned initial basis and
 receive exact candidates over HTTPS or offline. Publication and acceptance
@@ -157,6 +163,6 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. Keep historical profiles and stores separate. Continue M3 with bare-metal qualification, cross-boot Recovery after moves, ignore visibility changes and distinct-content Save latency. Continue M4 with canonical public records and further custody qualification. M5 still needs portable review proofs, larger history transfer and operational qualification across real peers. Use the qualified clone and reconciliation workflows for the full M6 comparison. Continue M7 with broader review, production recovery-key provisioning, whole-repository installation and verified reclamation. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
+4. Keep historical profiles and stores separate. Continue M3 with bare-metal qualification, cross-boot Recovery after moves, ignore visibility changes and distinct-content Save latency. Continue M4 with canonical public records and further custody qualification. M5 still needs governed reconciliation, control transfer negotiation and operational qualification across real peers. Use the qualified clone and reconciliation workflows for the full M6 comparison. Continue M7 with broader review, production recovery-key provisioning, whole-repository installation and verified reclamation. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
