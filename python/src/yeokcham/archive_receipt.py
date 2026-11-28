@@ -1,19 +1,22 @@
 """Verify isolated archive completion receipts before authenticated readback."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import codec
 from .archive_coverage import (
     ArchiveHistory,
     CiphertextId,
     VerifiedHistoryCoverage,
+    _verified_objects,
     verify_history_coverage,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
+from .archive_recovery_key import recover_epoch_key
 from .errors import Code, require
-from .identities import RepositoryId
+from .identities import CaptureId, RepositoryId
 from .signing_provider import verify_ed25519
+from .snapshot_packet import SnapshotPacket, freeze_snapshot
 
 _DOMAIN = b"yeokcham/reference/archive-completion/v2\0"
 
@@ -70,3 +73,41 @@ def verify_completed_history_coverage(
         encrypted_manifest=encrypted_manifest,
         read=read,
     )
+
+
+def recover_archived_save(
+    *,
+    capture: CaptureId,
+    expected_completion: ArchiveCompletion,
+    trusted_receipt_key: bytes,
+    signature: bytes,
+    recovery_key: bytes,
+    wrapped_key: bytes,
+    expected: ArchiveHistory,
+    encrypted_manifest: bytes,
+    read: Callable[[CiphertextId], bytes | None],
+) -> SnapshotPacket:
+    """Recover one exact Save using a pinned receipt and a separately held key."""
+    verify_ed25519(trusted_receipt_key, expected_completion.signing_bytes(), signature)
+    scope = expected_completion.scope
+    key = recover_epoch_key(
+        replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, wrapped_key
+    )
+    coverage, objects = _verified_objects(
+        scope=scope,
+        key=key,
+        expected=expected,
+        acknowledged_manifest=expected_completion.manifest,
+        encrypted_manifest=encrypted_manifest,
+        read=read,
+    )
+    selected = next(
+        (saved for saved in coverage.history.saves if saved.capture == capture), None
+    )
+    require(
+        selected is not None,
+        Code.UNAVAILABLE,
+        "exact Save absent from completed archive",
+    )
+    assert selected is not None
+    return freeze_snapshot(selected.state, objects.get)

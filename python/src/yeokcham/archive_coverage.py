@@ -101,6 +101,26 @@ def verify_history_coverage(
     read: Callable[[CiphertextId], bytes | None],
 ) -> VerifiedHistoryCoverage:
     """Check exact metadata and all retained Save objects before reporting coverage."""
+    coverage, _ = _verified_objects(
+        scope=scope,
+        key=key,
+        expected=expected,
+        acknowledged_manifest=acknowledged_manifest,
+        encrypted_manifest=encrypted_manifest,
+        read=read,
+    )
+    return coverage
+
+
+def _verified_objects(
+    *,
+    scope: ArchiveScope,
+    key: bytes,
+    expected: ArchiveHistory,
+    acknowledged_manifest: CiphertextId,
+    encrypted_manifest: bytes,
+    read: Callable[[CiphertextId], bytes | None],
+) -> tuple[VerifiedHistoryCoverage, dict[StoredObjectId, bytes]]:
     if (
         type(scope) is not ArchiveScope
         or scope.kind is not ArchiveBlobKind.MANIFEST
@@ -196,4 +216,6 @@ def verify_history_coverage(
         Code.INVALID_CONTENT,
         "archive inventory contains unrelated objects",
     )
-    return VerifiedHistoryCoverage(acknowledged_manifest, history, len(verified))
+    return VerifiedHistoryCoverage(
+        acknowledged_manifest, history, len(verified)
+    ), verified

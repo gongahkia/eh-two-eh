@@ -51,7 +51,7 @@ def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path
     scope = ArchiveScope(
         AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
     )
-    key = bytes(range(32))
+    key = os.urandom(32)
     encrypted = {}
 
     def add(kind, data):
@@ -170,7 +170,7 @@ def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path
 
     transfer = tmp_path / "recipient"
     transfer.mkdir()
-    recovery_key = bytes(range(32, 64))
+    recovery_key = os.urandom(32)
     (transfer / "wrapped").write_bytes(
         wrap_epoch_key(
             replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, key
@@ -204,13 +204,11 @@ def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path
             "-c",
             """
 import sys
-from dataclasses import replace
 from pathlib import Path
-from yeokcham import codec
+from yeokcham import codec, content
 from yeokcham.archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId, MetadataDigest
 from yeokcham.archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
-from yeokcham.archive_receipt import ArchiveCompletion, verify_completed_history_coverage
-from yeokcham.archive_recovery_key import recover_epoch_key
+from yeokcham.archive_receipt import ArchiveCompletion, recover_archived_save
 from yeokcham.identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 
 account, repo, epoch, generation, manifest, signer, signature, digest, rows = codec.decode(
@@ -218,21 +216,22 @@ account, repo, epoch, generation, manifest, signer, signature, digest, rows = co
 )
 scope = ArchiveScope(AccountId(account), RepositoryId(repo), ArchiveEpochId(epoch),
                      ArchiveBlobKind.MANIFEST)
-key = recover_epoch_key(
-    replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY),
-    sys.stdin.buffer.read(), Path("wrapped").read_bytes(),
-)
 history = ArchiveHistory(MetadataDigest(digest), tuple(
     ArchivedSave(CaptureId(WorkspaceId(space), seq), SnapshotId(snapshot))
     for space, seq, snapshot in rows
 ))
-verified = verify_completed_history_coverage(
+packet = recover_archived_save(
+    capture=history.saves[0].capture,
     expected_completion=ArchiveCompletion(scope, generation, CiphertextId(manifest)),
-    trusted_receipt_key=signer, signature=signature, key=key, expected=history,
+    trusted_receipt_key=signer, signature=signature, expected=history,
+    recovery_key=sys.stdin.buffer.read(), wrapped_key=Path("wrapped").read_bytes(),
     encrypted_manifest=Path("manifest").read_bytes(),
     read=lambda identity: Path(identity.hex()).read_bytes(),
 )
-print(len(verified.history.saves), verified.objects)
+assert packet.state == history.saves[0].state
+tree = content.Verifier(dict(packet.objects).get).snapshot(packet.state)
+assert set(tree) == {(b"private",)}
+sys.stdout.buffer.write(tree[(b"private",)].data)
 """,
         ],
         cwd=transfer,
@@ -243,4 +242,4 @@ print(len(verified.history.saves), verified.objects)
         timeout=20,
     )
     assert reopened.returncode == 0, reopened.stderr
-    assert reopened.stdout == f"2 {len(objects)}\n".encode()
+    assert reopened.stdout == b"only in the old Save"
