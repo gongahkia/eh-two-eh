@@ -16,7 +16,7 @@ from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
-from .observation import DEFAULT_LIMITS, ObservationLimits, RawPath
+from .observation import DEFAULT_LIMITS, ObservationEvidence, ObservationLimits, RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
 from .restore_ignore import check_fixed_preimage, check_fixed_scope, retained_rules
 from .restore_operation_progress import (
@@ -279,6 +279,7 @@ def _survey_plan(
     *,
     existing: StagedRestore | None = None,
     sync: bool = False,
+    historical_inputs: StageInputs | None = None,
 ) -> StagedRestore:
     staged = private.survey(leaf, generation)
     if sync:
@@ -295,13 +296,26 @@ def _survey_plan(
     ) as live:
         observed = surveyed(live)
         check_fixed_preimage(inputs.ignore_rules, scope.paths, observed.evidence)
+        proof_stage = staged
+        proof_generation = generation
+        if historical_inputs is not None:
+            assert existing is not None
+            proof_generation = existing.stage
+            observed = replace(
+                observed,
+                evidence=_proof_scope(observed.evidence, generation, proof_generation),
+            )
+            proof_stage = replace(
+                staged,
+                evidence=_proof_scope(staged.evidence, generation, proof_generation),
+            )
         result = build_plan(
-            inputs,
+            historical_inputs or inputs,
             nonce,
             observed,
             scope.working,
-            staged,
-            generation,
+            proof_stage,
+            proof_generation,
             scope.paths,
             scope.affected,
             historical=existing,
@@ -318,13 +332,44 @@ def _survey_plan(
     return result
 
 
+def _proof_scope(
+    evidence: ObservationEvidence, actual: NativeKey, original: NativeKey
+) -> ObservationEvidence:
+    def key(native_key: NativeKey | None) -> NativeKey:
+        if native_key is None or native_key.scope != actual.scope:
+            raise ContentError(
+                Code.INTEGRITY, "restore projection native scope differs"
+            )
+        return replace(
+            native_key,
+            boot=original.boot,
+            mount=original.mount,
+            major=original.major,
+            minor=original.minor,
+        )
+
+    return replace(
+        evidence,
+        root_key=key(evidence.root_key),
+        entries=tuple(replace(entry, key=key(entry.key)) for entry in evidence.entries),
+    )
+
+
 def _verify(
     metadata: _AttachmentMetadata,
     inputs: StageInputs,
     staged: StagedRestore,
     *,
     publish: bool = False,
+    cancellation_projection: tuple[StageInputs, NativeKey] | None = None,
 ) -> None:
+    historical = None
+    generation = staged.stage
+    if cancellation_projection is not None:
+        if publish:
+            raise ValueError("a historical projection only verifies cancellation")
+        historical = inputs
+        inputs, generation = cancellation_projection
     scope = _scope(metadata, inputs)
     private = _private(metadata, inputs)
     leaf = private.locate(staged.nonce)
@@ -349,10 +394,11 @@ def _verify(
         scope,
         private,
         b"0",
-        staged.stage,
+        generation,
         staged.nonce,
         existing=staged,
         sync=publish,
+        historical_inputs=historical,
     )
 
 

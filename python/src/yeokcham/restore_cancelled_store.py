@@ -30,7 +30,7 @@ from .restore_prepared_store import (
     _private_stage,
     _verify,
 )
-from .restore_staged_plan import StagedPlanId
+from .restore_staged_plan import StagedPlanId, StageInputs
 
 _AFTER_CONFIRMATION = {
     OperationPhase.APPLYING: OperationAction.APPLY_PAUSE,
@@ -108,15 +108,19 @@ def _verify_unmoved(
     metadata: _AttachmentMetadata,
     context: _Application,
     other_roots: tuple[SnapshotId, ...],
+    projection: tuple[StageInputs, NativeKey] | None = None,
 ) -> None:
     _check_reserved(context.state, context.inputs, context.prepared)
     for root in other_roots:
         metadata._verify(root)
     staged = context.prepared.staged
-    _verify(metadata, context.inputs, staged)
+    _verify(metadata, context.inputs, staged, cancellation_projection=projection)
     # ordinary observation excludes a root .git entry, even in a private stage
     with _native_errors():
-        private = _private_stage(metadata, context.inputs)
+        inputs, generation = (
+            (context.inputs, staged.stage) if projection is None else projection
+        )
+        private = _private_stage(metadata, inputs)
         if private.locate(staged.nonce) != b"0":
             raise StoreError("RecoveryRequired", "ambiguous cancellation stage")
         slots = {
@@ -126,7 +130,7 @@ def _verify_unmoved(
         }
         with (
             private._owner() as owner,
-            private._generation(owner, b"0", staged.stage) as stage,
+            private._generation(owner, b"0", generation) as stage,
         ):
             _members(stage, slots)
 
@@ -187,6 +191,11 @@ class RestoreCancelledStore(RestoreCompletedStore):
     ) -> RestoreOperation:
         """Requalify a paused Prepared restore without performing file moves."""
         return self._cancel(space, key, expected_serial, resume=True).operation
+
+    def _cancellation_projection(
+        self, context: _Application
+    ) -> tuple[StageInputs, NativeKey] | None:
+        return None
 
     def _cancel(
         self, space: WorkspaceId, key: bytes, expected_serial: int, *, resume: bool
@@ -273,7 +282,12 @@ class RestoreCancelledStore(RestoreCompletedStore):
                     OperationPhase.PREPARED if resume else OperationPhase.CANCELLED,
                 )
                 try:
-                    _verify_unmoved(metadata, context, other_roots)
+                    _verify_unmoved(
+                        metadata,
+                        context,
+                        other_roots,
+                        self._cancellation_projection(context),
+                    )
                 except (StoreError, ContentError, OSError) as error:
                     if resume:
                         raise

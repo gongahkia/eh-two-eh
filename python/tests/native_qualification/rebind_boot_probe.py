@@ -13,7 +13,7 @@ SPACE = WorkspaceId(b"B" * 16)
 REPOSITORY = RepositoryId(b"c" * 32)
 
 
-def probe(root: Path) -> None:
+def probe(root: Path, *, change_preimage: bool = False) -> None:
     if (
         not root.is_absolute()
         or not root.is_relative_to("/home")
@@ -163,7 +163,8 @@ def probe(root: Path) -> None:
         return
 
     assert previous["phase"] == 2
-    assert run("restore-status", space, "--key", "prepared")["status"] == "prepared"
+    prepared = run("restore-status", space, "--key", "prepared")
+    assert prepared["status"] == "prepared"
     refused = run("rebind-plan", space, "--key", "blocked-by-prepared", rc=1)
     assert "Prepared restore" in refused["error"], refused
     assert (
@@ -174,9 +175,51 @@ def probe(root: Path) -> None:
     print(
         "THIRD_GUEST_BOOT_PREPARED_FENCED", previous["boot"], boot, refused, flush=True
     )
+    slot = store / "staging" / "restore" / prepared["operation"] / "0" / "0"
+    assert slot.read_bytes() == b"later acknowledged bytes"
+    args = (
+        "restore-cancel",
+        space,
+        "--key",
+        "prepared",
+        "--serial",
+        prepared["serial"],
+    )
+    if change_preimage:
+        new = member.with_name("unexpected")
+        new.write_bytes(b"work added after reboot")
+        paused = run(*args, rc=1)
+        assert paused["status"] == "paused"
+        assert new.read_bytes() == b"work added after reboot"
+        assert slot.read_bytes() == b"later acknowledged bytes"
+        assert (
+            run("rebind-plan", space, "--key", "still-owned", rc=1)["code"]
+            == "Busy"
+        )
+        print("THIRD_GUEST_BOOT_CHANGED_PREIMAGE_PRESERVED", paused, flush=True)
+        return
+    cancelled = run(*args)
+    assert cancelled["status"] == "cancelled"
+    assert run(*args) == cancelled
+    assert member.read_bytes() == b"original acknowledged bytes"
+    assert slot.read_bytes() == b"later acknowledged bytes"
+    plan = run("rebind-plan", space, "--key", "after-cancellation")
+    assert plan["generation"] == 2
+    run(
+        "rebind-confirm",
+        space,
+        "--key",
+        "after-cancellation",
+        "--confirm",
+        plan["confirm"],
+    )
+    assert run("rebind-status", space)["placement"] == "MatchingDestination"
+    print("THIRD_GUEST_BOOT_PREPARED_CANCELLED", cancelled, flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
-    probe(parser.parse_args().fixture)
+    parser.add_argument("--change-preimage", action="store_true")
+    args = parser.parse_args()
+    probe(args.fixture, change_preimage=args.change_preimage)

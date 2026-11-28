@@ -23,6 +23,9 @@ from .managed_capture import (
 )
 from .object_files import StoreError, private_stat
 from .private_store import _key
+from .restore_applying_store import _Application
+from .restore_prepared_store import _private_stage
+from .restore_staged_plan import StageInputs
 
 Scope = tuple[bytes, bytes, int, int]
 Volume = tuple[bytes, bytes]
@@ -74,27 +77,32 @@ class _WriterMetadata(_ManagedWriterMetadata):
             )
 
 
+def _project_key(key: NativeKey, scope: Scope) -> NativeKey:
+    boot, mount, major, minor = scope
+    return replace(key, boot=boot, mount=mount, major=major, minor=minor)
+
+
 def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
     # Use a derived native view only for observation. The original controls
     # and marker remain the authority and retain their historical identities.
     seal = evidence.seal
     assert seal is not None
-    boot, mount, major, minor = scope
-
-    def bound(key: NativeKey) -> NativeKey:
-        return replace(key, boot=boot, mount=mount, major=major, minor=minor)
-
     claim = evidence.claim
-    parent = replace(claim.parent, keys=tuple(map(bound, claim.parent.keys)))
-    staging = replace(claim.staging, keys=tuple(map(bound, claim.staging.keys)))
+    parent = replace(
+        claim.parent, keys=tuple(_project_key(key, scope) for key in claim.parent.keys)
+    )
+    staging = replace(
+        claim.staging,
+        keys=tuple(_project_key(key, scope) for key in claim.staging.keys),
+    )
     return replace(
         evidence,
         claim=replace(claim, parent=parent, staging=staging),
         seal=replace(
             seal,
-            root=bound(seal.root),
-            metadata=bound(seal.metadata),
-            marker_key=bound(seal.marker_key),
+            root=_project_key(seal.root, scope),
+            metadata=_project_key(seal.metadata, scope),
+            marker_key=_project_key(seal.marker_key, scope),
         ),
     )
 
@@ -540,6 +548,48 @@ class ReboundRestoreStore(ManagedRebindStore):
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
         return cls(_ReboundWriterMetadata.open(path, repository, timeout=timeout))
+
+    def _cancellation_projection(
+        self, context: _Application
+    ) -> tuple[StageInputs, NativeKey] | None:
+        expected = context.inputs.binding.keys[-1]
+        if native.boot_id() == expected.boot:
+            return None
+        metadata = self._metadata
+        if context.started is not None:
+            raise StoreError(
+                "RecoveryRequired", "confirmed restore needs exact Recovery"
+            )
+        with metadata._connection() as db:
+            evidence = _active(metadata, db, context.operation.plan.intent.workspace)
+            enrolled = _volume(db, evidence)
+        if enrolled is None:
+            raise StoreError(
+                "RecoveryRequired", "cross-boot cancellation needs stable enrollment"
+            )
+        scope, volume = self._placement(evidence)
+        if volume != enrolled:
+            raise StoreError(
+                "RecoveryRequired", "cross-boot cancellation volume changed"
+            )
+        inputs = replace(
+            context.inputs, attachment=_project(context.inputs.attachment, scope)
+        )
+        staged = context.prepared.staged
+        generation = _project_key(staged.stage, scope)
+        private = _private_stage(metadata, inputs)
+        with (
+            _native_errors(),
+            private._owner() as owner,
+            private._generation(owner, b"0", generation) as stage,
+        ):
+            for fd in (metadata._files.root, owner, stage):
+                stable = native.stable_btrfs_identity(fd)
+                if (stable.filesystem_uuid, stable.subvolume_uuid) != enrolled:
+                    raise StoreError(
+                        "RecoveryRequired", "cross-boot private stage volume changed"
+                    )
+        return inputs, generation
 
 
 def managed_store_types(

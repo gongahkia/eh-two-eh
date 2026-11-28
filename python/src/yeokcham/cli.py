@@ -145,6 +145,10 @@ def _parser() -> argparse.ArgumentParser:
         key=True,
     )
     resume.add_argument("--serial", required=True, type=int)
+    cancel = command(
+        "restore-cancel", "cancel an exact unmoved Prepared restore", key=True
+    )
+    cancel.add_argument("--serial", required=True, type=int)
 
     copy_plan = command(
         "copy-out-plan", "plan an exact Save at an absent destination", key=True
@@ -689,6 +693,11 @@ def _write(
             )
         case "restore-resume":
             return _resume_restore(store, reader, space, key, args.serial)
+        case "restore-cancel":
+            cancelled = store.cancel_restore(
+                space, key=key, expected_serial=args.serial
+            )
+            return _restore_status(cancelled.operation)
         case "copy-out-plan":
             target = CaptureId(space, args.save)
             plan = store.plan_copy_out(
