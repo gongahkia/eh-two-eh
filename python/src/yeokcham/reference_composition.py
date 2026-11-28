@@ -40,6 +40,76 @@ def exact_selection(selected: tuple[RecordId, ...]) -> tuple[RecordId, ...]:
     return tuple(sorted(selected, key=lambda item: item.raw))
 
 
+def tree_reader(
+    read: Callable[[StoredObjectId], bytes | None],
+    *,
+    reuse_state: bool = False,
+) -> Callable[[SnapshotId], Tree]:
+    verifier = content.Verifier(
+        read,
+        limits=content.Limits(
+            depth=LIMITS.path_depth, entries=LIMITS.paths, path_bytes=LIMITS.path_bytes
+        ),
+    )
+    remaining = LIMITS.retained_request
+    known: dict[SnapshotId, Tree] = {}
+
+    def load(identity: SnapshotId) -> Tree:
+        nonlocal remaining
+        if reuse_state and identity in known:
+            return known[identity]
+        entries = verifier.snapshot(
+            identity,
+            max_file_bytes=LIMITS.retained_path,
+            max_source_bytes=remaining,
+        )
+        nodes = []
+        for path, entry in sorted(entries.items()):
+            if entry.kind == "directory":
+                nodes.append((path, Node()))
+            else:
+                require(
+                    entry.data is not None,
+                    Code.RESOURCE_LIMIT,
+                    "reference selection file byte budget",
+                )
+                assert entry.data is not None
+                remaining -= len(entry.data)
+                nodes.append((path, Node(entry.mode, entry.data)))
+        tree = tuple(nodes)
+        if reuse_state:
+            known[identity] = tree
+        return tree
+
+    return load
+
+
+def baseline_facts(parent: VerifiedBasis, baseline: Tree) -> tuple[Fact, ...]:
+    def anchor(role: bytes) -> RecordId:
+        domain = b"yeokcham/reference/selection-anchor/v2\0"
+        return RecordId(
+            hashlib.sha256(
+                domain + role + parent.record.raw + parent.state.raw
+            ).digest()
+        )
+
+    # The reference profile can seed a nonempty State. Express that agreed
+    # common base as local facts so the regular frontier engine verifies it.
+    # The two synthetic IDs never enter an acceptance envelope or the ledger.
+    empty, seed = anchor(b"empty"), anchor(b"seed")
+    return (
+        Fact(empty, "genesis", ()),
+        Fact(
+            seed,
+            "candidate",
+            baseline,
+            empty,
+            scope=tuple(path for path, _ in baseline if len(path) == 1),
+        ),
+        Fact(parent.record, "accepted", baseline, parents=(empty,), selected=(seed,)),
+    )
+
+
 def compose_selection(
     parent: VerifiedBasis,
     candidates: tuple[SignedCandidate, ...],
@@ -59,61 +129,9 @@ def compose_selection(
                 reason="select independent Topics directly based on the current State",
             ),
         ), {}
-
-    verifier = content.Verifier(
-        read,
-        limits=content.Limits(
-            depth=LIMITS.path_depth, entries=LIMITS.paths, path_bytes=LIMITS.path_bytes
-        ),
-    )
-    remaining = LIMITS.retained_request
-
-    def load(identity: SnapshotId) -> Tree:
-        nonlocal remaining
-        entries = verifier.snapshot(
-            identity,
-            max_file_bytes=LIMITS.retained_path,
-            max_source_bytes=remaining,
-        )
-        nodes = []
-        for path, entry in sorted(entries.items()):
-            if entry.kind == "directory":
-                nodes.append((path, Node()))
-            else:
-                require(
-                    entry.data is not None,
-                    Code.RESOURCE_LIMIT,
-                    "reference selection file byte budget",
-                )
-                assert entry.data is not None
-                remaining -= len(entry.data)
-                nodes.append((path, Node(entry.mode, entry.data)))
-        return tuple(nodes)
-
-    def anchor(role: bytes) -> RecordId:
-        domain = b"yeokcham/reference/selection-anchor/v2\0"
-        return RecordId(
-            hashlib.sha256(
-                domain + role + parent.record.raw + parent.state.raw
-            ).digest()
-        )
-
-    # The reference profile can seed a nonempty State. Express that agreed
-    # common base as local facts so the regular frontier engine verifies it.
-    # The two synthetic IDs never enter an acceptance envelope or the ledger.
+    load = tree_reader(read)
     baseline = load(parent.state)
-    empty, seed = anchor(b"empty"), anchor(b"seed")
-    facts = [
-        Fact(empty, "genesis", ()),
-        Fact(
-            seed,
-            "candidate",
-            baseline,
-            empty,
-            scope=tuple(path for path, _ in baseline if len(path) == 1),
-        ),
-        Fact(parent.record, "accepted", baseline, parents=(empty,), selected=(seed,)),
-    ]
+    facts = list(baseline_facts(parent, baseline))
     facts.extend(
         Fact(
             candidate.identity,
@@ -129,9 +147,21 @@ def compose_selection(
     if result.tree is None:
         return SelectionPreview(parent, selected, result), {}
 
+    state, objects = write_tree(result.tree)
+    base = dict(baseline)
+    final = dict(result.tree)
+    changed = tuple(
+        path
+        for path in sorted(base.keys() | final.keys())
+        if base.get(path) != final.get(path)
+    )
+    return SelectionPreview(parent, selected, result, state, changed), objects
+
+
+def write_tree(tree: Tree) -> tuple[SnapshotId, dict[StoredObjectId, bytes]]:
     objects: dict[StoredObjectId, bytes] = {}
     entries: dict[Path, content.Entry] = {}
-    for path, node in result.tree:
+    for path, node in tree:
         if node.mode is None:
             entries[path] = content.Entry("directory")
         else:
@@ -141,11 +171,4 @@ def compose_selection(
             entries[path] = content.Entry("file", node.mode, content=ref)
     state, trees = _assemble(entries)
     objects.update(trees)
-    base = dict(baseline)
-    final = dict(result.tree)
-    changed = tuple(
-        path
-        for path in sorted(base.keys() | final.keys())
-        if base.get(path) != final.get(path)
-    )
-    return SelectionPreview(parent, selected, result, state, changed), objects
+    return state, objects
