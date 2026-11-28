@@ -116,11 +116,24 @@ def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
     )
     require(
         db.execute(
-            "SELECT space,seq,parent,snapshot,key FROM save ORDER BY space,seq"
+            "SELECT space,seq,parent,snapshot,key FROM save ORDER BY space,seq LIMIT ?",
+            (len(expected.saves) + 1,),
         ).fetchall()
         == save_rows,
         Code.INTEGRITY,
         "archive Save ancestry or original request keys differ",
+    )
+    require(
+        db.execute(
+            "SELECT space,key,snapshot FROM root ORDER BY space,key LIMIT ?",
+            (count + 1,),
+        ).fetchall()
+        == sorted(
+            (item.before.workspace.raw, item.key, item.snapshot.raw)
+            for item in requests
+        ),
+        Code.INTEGRITY,
+        "archive Save request roots differ",
     )
     return _History(tuple(spaces), tuple(requests))
 
@@ -208,6 +221,7 @@ def install_archive_history(
                 )
             for root in {item.state for item in expected.saves}:
                 store._verify(root)
+            store._files.check_binding()
 
     def bind() -> AbstractContextManager[tuple[int, ...]]:
         return _binding(_components(os.fsencode(destination.parent)), frozenset())
