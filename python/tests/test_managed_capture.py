@@ -249,8 +249,12 @@ def test_reused_object_must_sync_before_managed_save_can_commit(space, failed_at
     assert final.failure is None and final.last_capture is not None
     assert final.last_capture.identity.sequence == 1
     assert events.count("existing-object-synced") >= 1
-    assert events.count("existing-object-synced") == events.count(
-        "existing-object-dir-synced"
+    assert events.count("existing-object-dir-synced") == 1
+    assert max(
+        i for i, event in enumerate(events) if event == "existing-object-synced"
+    ) < events.index("existing-object-dir-synced")
+    assert events.index("existing-object-dir-synced") < events.index(
+        "completion-committed"
     )
     assert events.count("temp-created") <= 3
     with ManagedCaptureReader.open(path, REPO) as reader:

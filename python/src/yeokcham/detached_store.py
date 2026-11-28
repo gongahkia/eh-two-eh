@@ -687,15 +687,21 @@ class DetachedStore:
         self, snapshot: SnapshotId, resolver: Resolver, *, reuse_existing: bool = False
     ) -> None:
         published: set[StoredObjectId] = set()
+        retained = False
 
         def get(identity: StoredObjectId) -> bytes | None:
+            nonlocal retained
             if identity in published:
                 return self._files.read(identity)
             raw = resolver(identity)
             if raw is None:
                 raw = self._files.read(identity)
             if raw is not None:
-                if not (reuse_existing and self._files.sync_existing(identity, raw)):
+                if reuse_existing and self._files.sync_existing(
+                    identity, raw, sync_directory=False
+                ):
+                    retained = True
+                else:
                     self._files.put(
                         identity,
                         len(raw),
@@ -705,6 +711,8 @@ class DetachedStore:
             return raw
 
         content.Verifier(get).snapshot(snapshot, max_file_bytes=0)
+        if retained:
+            self._files.sync_existing_directory()
         self._verify(snapshot)
 
     def _require_unowned(
