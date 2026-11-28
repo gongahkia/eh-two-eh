@@ -51,7 +51,9 @@ def _interrupt(fixture: Path, kind: str) -> None:
             )
 
 
-def probe(root: Path, *, adoption_cut: str = "published") -> None:
+def probe(
+    root: Path, *, adoption_cut: str = "published", prepared_only: bool = False
+) -> None:
     if root == Path("/home") or not root.is_relative_to("/home"):
         raise ValueError("fixture must be a disposable directory below /home")
     member = root / "live" / "work" / "tracked"
@@ -155,12 +157,26 @@ def probe(root: Path, *, adoption_cut: str = "published") -> None:
             prepared = store.prepare_restore(
                 SPACE, key=b"restore", expected_serial=0, plan=staged.identity
             )
-            store.begin_applying(
-                SPACE,
-                key=b"restore",
-                confirmation=_confirmation(prepared),
-                expected_serial=1,
+            if not prepared_only:
+                store.begin_applying(
+                    SPACE,
+                    key=b"restore",
+                    confirmation=_confirmation(prepared),
+                    expected_serial=1,
+                )
+        if prepared_only:
+            marker.write_text(
+                json.dumps(
+                    {
+                        "boot": boot,
+                        "inode": member.stat().st_ino,
+                        "save": current["save"],
+                        "reserved": prepared.reserved_sequence,
+                    }
+                )
             )
+            print("PREPARED_BOOT_FIXTURE_READY", boot, flush=True)
+            return
         cut("restore")
         pending = run("restore", "restore-status", SPACE.hex(), "--key", "restore")
         assert pending["status"] == "applying" and pending["serial"] == 2
@@ -191,6 +207,43 @@ def probe(root: Path, *, adoption_cut: str = "published") -> None:
 
     saved = json.loads(marker.read_text())
     assert saved["boot"] != boot, (saved["boot"], boot)
+    if prepared_only:
+        pending = run("restore", "restore-status", SPACE.hex(), "--key", "restore")
+        assert pending["status"] == "prepared" and pending["serial"] == 1
+        slot = (
+            root / "restore" / "staging" / "restore" / pending["operation"] / "0" / "0"
+        )
+        assert slot.read_bytes() == b"target"
+        refused = run("restore", "rebind-plan", SPACE.hex(), "--key", "blocked", rc=1)
+        assert refused["code"] == "Busy"
+        cancel = ("restore-cancel", SPACE.hex(), "--key", "restore", "--serial", 1)
+        result = run("restore", *cancel)
+        assert result["status"] == "cancelled" and run("restore", *cancel) == result
+        assert member.stat().st_ino == saved["inode"]
+        assert member.read_bytes() == b"work written after the last Save"
+        assert slot.read_bytes() == b"target"
+        assert run("restore", "history", SPACE.hex())["cursor"] == saved["save"]
+        rebind = run("restore", "rebind-plan", SPACE.hex(), "--key", "after-cancel")
+        run(
+            "restore",
+            "rebind-confirm",
+            SPACE.hex(),
+            "--key",
+            "after-cancel",
+            "--confirm",
+            rebind["confirm"],
+        )
+        assert (
+            run("restore", "save", SPACE.hex(), "--key", "after-cancel")["save"]
+            == saved["reserved"] + 1
+        )
+        print(
+            "CROSS_BOOT_PREPARED_CANCELLATION_COMPLETED",
+            saved["boot"],
+            boot,
+            flush=True,
+        )
+        return
     slot = Path(saved["slot"])
     result = run(
         "restore",
@@ -340,4 +393,8 @@ if __name__ == "__main__":
             "--staged-adoption": "sealed",
             "--claimed-adoption": "claim",
         }.get(sys.argv[2] if len(sys.argv) == 3 else "", "published")
-        probe(fixture, adoption_cut=mode)
+        probe(
+            fixture,
+            adoption_cut=mode,
+            prepared_only=sys.argv[2:] == ["--prepared-restore"],
+        )
