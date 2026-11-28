@@ -145,7 +145,9 @@ let native_symlink_reads_survive_collection () =
         (fun () ->
           Gc.set { prior_gc with Gc.minor_heap_size = 4096 };
           for iteration = 0 to 49999 do
-            let name, expected = fixtures.(iteration mod Array.length fixtures) in
+            let name, expected =
+              fixtures.(iteration mod Array.length fixtures)
+            in
             if not (String.equal (scan_readlink_at fd name) expected) then
               Alcotest.failf "symlink %s changed at read %d" name iteration
           done))
