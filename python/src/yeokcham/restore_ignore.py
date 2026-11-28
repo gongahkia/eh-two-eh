@@ -1,6 +1,7 @@
 """Bind ignore-aware restore to exact retained rule files and observed paths."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from itertools import chain
 
 from . import content
 from . import observation as obs
@@ -17,7 +18,7 @@ from .restore_stage import ActionPath, StageState
 
 
 def retained_rules(
-    snapshot: SnapshotId, resolve: obs.Resolver
+    snapshot: SnapshotId, resolve: obs.Resolver, *, include_inert: bool = False
 ) -> obs.FixedRules | None:
     verifier = content.Verifier(resolve)
     rules: obs.FixedRules = {}
@@ -43,7 +44,9 @@ def retained_rules(
         )
         rules[path[:-1]] = data
     return (
-        rules if any(not obs._inert_ignore(body) for body in rules.values()) else None
+        rules
+        if include_inert or any(not obs._inert_ignore(body) for body in rules.values())
+        else None
     )
 
 
@@ -99,30 +102,53 @@ def check_fixed_scope(
         if any(path[:width] in roots for width in range(1, len(path) + 1)):
             check(path, entry.mode == 3)
     if before_rules is not None:
-        prior = _visibility(before_rules)
-        for path, entry in target.entries.items():
-            require(
-                prior(path, entry.mode == 3),
-                Code.INTEGRITY,
-                "retained restore rules changed visibility of the target",
-            )
+        budget = IgnoreBudget()
+        for program in chain(
+            (before_rules,), _intermediate(before_rules, rules, paths)
+        ):
+            visible = _visibility(program, budget=budget)
+            for path, entry in target.entries.items():
+                require(
+                    visible(path, entry.mode == 3),
+                    Code.INTEGRITY,
+                    "retained restore rules changed visibility of the target",
+                )
 
 
-def _visibility(raw: obs.FixedRules) -> Callable[[obs.RawPath, bool], bool]:
+def _intermediate(
+    before: obs.FixedRules,
+    after: obs.FixedRules,
+    paths: tuple[ActionPath, ...],
+) -> Iterator[obs.FixedRules]:
+    exchanges = [
+        action.path[:-1]
+        for action in paths
+        if action.path[-1] == obs._IGNORE
+        and before.get(action.path[:-1]) != after.get(action.path[:-1])
+    ]
+    program = before.copy()
+    for base in exchanges[:-1]:
+        program[base] = after[base]
+        yield program
+
+
+def _visibility(
+    raw: obs.FixedRules, *, budget: IgnoreBudget | None = None
+) -> Callable[[obs.RawPath, bool], bool]:
     try:
         compiled = {base: parse_rules(base, body) for base, body in raw.items()}
     except IgnoreSyntax as error:
         raise ContentError(
             Code.INVALID_CONTENT, f"retained restore rule line {error.line}: {error}"
         ) from error
-    budget = IgnoreBudget()
+    work = IgnoreBudget() if budget is None else budget
 
     def visible(path: obs.RawPath, directory: bool) -> bool:
         inherited: tuple[IgnoreRule, ...] = ()
         for depth in range(len(path)):
             inherited += compiled.get(path[:depth], ())
             rule = winner(
-                inherited, path[: depth + 1], directory or depth < len(path) - 1, budget
+                inherited, path[: depth + 1], directory or depth < len(path) - 1, work
             )
             if rule is not None and not rule.include:
                 return False
@@ -135,6 +161,8 @@ def check_rule_visibility(
     before: obs.FixedRules | None,
     after: obs.FixedRules | None,
     evidence: obs.ObservationEvidence,
+    *,
+    paths: tuple[ActionPath, ...] = (),
 ) -> None:
     if before == after:
         return
@@ -144,25 +172,33 @@ def check_rule_visibility(
         "retained restore rules changed inventory",
     )
     assert before is not None and after is not None
-    old, new = _visibility(before), _visibility(after)
+    budget = IgnoreBudget()
+    original = _visibility(before, budget=budget)
     for entry in evidence.entries:
-        directory = entry.byte_digest is None
         require(
-            old(entry.path, directory) and new(entry.path, directory),
+            original(entry.path, entry.byte_digest is None),
             Code.INTEGRITY,
             "retained restore rules changed visibility of a working entry",
         )
-    for path in evidence.omitted:
-        if path[-1] in obs._RESERVED:
-            continue
-        require(
-            all(
-                old(path, directory) == new(path, directory)
-                for directory in (False, True)
-            ),
-            Code.INTEGRITY,
-            "retained restore rules changed visibility of an ignored entry",
-        )
+    for program in chain(_intermediate(before, after, paths), (after,)):
+        visible = _visibility(program, budget=budget)
+        for entry in evidence.entries:
+            require(
+                visible(entry.path, entry.byte_digest is None),
+                Code.INTEGRITY,
+                "retained restore rules changed visibility of a working entry",
+            )
+        for path in evidence.omitted:
+            if path[-1] in obs._RESERVED:
+                continue
+            require(
+                all(
+                    original(path, directory) == visible(path, directory)
+                    for directory in (False, True)
+                ),
+                Code.INTEGRITY,
+                "retained restore rules changed visibility of an ignored entry",
+            )
 
 
 def check_fixed_preimage(

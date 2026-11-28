@@ -25,7 +25,7 @@ from .restore_apply_control import (
     decode_path,
     post_pair,
 )
-from .restore_ignore import check_rule_visibility
+from .restore_ignore import check_rule_visibility, retained_rules
 from .restore_prepared_store import _private, _private_stage
 from .restore_stage import StageState, load_state, surveyed
 from .restore_staged_plan import (
@@ -417,6 +417,21 @@ class NativeApplication:
     ) -> None:
         rules = self.inputs.ignore_rules
         prior = self.inputs.before_rules
+        base = action.path[:-1]
+        if (
+            action.path[-1] == obs._IGNORE
+            and rules is not None
+            and prior is not None
+            and rules[base] != prior[base]
+        ):
+            observed = pre.observation
+            actual = retained_rules(
+                observed.snapshot, observed.resolve, include_inert=True
+            )
+            assert actual is not None
+            check_rule_visibility(
+                actual, actual | {base: rules[base]}, observed.evidence
+            )
         for depth, directory in enumerate(ancestors):
             _check_restore_rules(
                 directory,

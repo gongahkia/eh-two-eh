@@ -380,6 +380,36 @@ with ReboundRestoreStore.open(Path(path), RepositoryId.from_hex(repo)) as store:
         assert (planned.slots / "1").read_bytes() == b"working bytes"
 
 
+def test_restore_refuses_to_reveal_private_work_between_rule_exchanges(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        folder = work / "nested"
+        folder.mkdir()
+        outer = work / ".yeokchamignore"
+        inner = folder / ".yeokchamignore"
+        outer.write_bytes(b"/future-cache/\n")
+        inner.write_bytes(b"*.tmp\n*.future\n")
+        private = folder / "secret.tmp"
+        private.write_bytes(b"hidden under both complete rule programs")
+        inode = private.stat().st_ino
+        target = store.save_attached(SPACE, b"target")
+        outer.write_bytes(b"*.tmp\n")
+        inner.write_bytes(b"*.future\n")
+        store.save_attached(SPACE, b"working")
+        with pytest.raises(
+            ContentError, match="changed visibility of an ignored entry"
+        ):
+            stage(store, path, work, attachment, target)
+        assert outer.read_bytes() == b"*.tmp\n"
+        assert inner.read_bytes() == b"*.future\n"
+        assert private.stat().st_ino == inode
+        assert private.read_bytes() == b"hidden under both complete rule programs"
+
+
 def test_retained_nested_rules_allow_visible_additions_and_removals(tmp_path):
     with attached(tmp_path, store_type=ReboundRestoreStore) as (
         store,

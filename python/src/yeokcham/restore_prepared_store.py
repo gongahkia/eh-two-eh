@@ -310,7 +310,10 @@ def _survey_plan(
         observed = surveyed(live)
         if inputs.before_rules is not None:
             check_rule_visibility(
-                inputs.before_rules, inputs.ignore_rules, observed.evidence
+                inputs.before_rules,
+                inputs.ignore_rules,
+                observed.evidence,
+                paths=scope.paths,
             )
         check_fixed_preimage(inputs.ignore_rules, scope.paths, observed.evidence)
         proof_stage = staged
