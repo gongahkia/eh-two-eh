@@ -425,7 +425,12 @@ def _require_absent(parent: int, leaf: bytes) -> None:
 
 
 def _write_marker(
-    claim: AttachmentClaim, boot: bytes, root: NativeKey, marker_parent: int
+    claim: AttachmentClaim,
+    boot: bytes,
+    root: NativeKey,
+    marker_parent: int,
+    *,
+    project_key: Callable[[NativeKey], NativeKey] | None = None,
 ) -> AttachmentSeal:
     seal_wire = codec.encode([11, 2, claim.identity.raw, root.value()])
     identity = hashlib.sha256(SEAL_DOMAIN + seal_wire).digest()
@@ -436,12 +441,19 @@ def _write_marker(
     with obs._fd(os.open(native._MARKER, flags, 0o400, dir_fd=marker_parent)) as marker:
         if os.write(marker, marker_bytes) != len(marker_bytes):
             raise OSError("short attachment marker write")
+        metadata_key = native._key(marker_parent, boot)
+        marker_key = native._key(marker, boot)
+        if project_key is not None:
+            metadata_key, marker_key = (
+                project_key(metadata_key),
+                project_key(marker_key),
+            )
         seal = AttachmentSeal.from_projection(
             claim,
             identity,
             codec.encode(root.value()),
-            codec.encode(native._key(marker_parent, boot).value()),
-            codec.encode(native._key(marker, boot).value()),
+            codec.encode(metadata_key.value()),
+            codec.encode(marker_key.value()),
             marker_bytes,
         )
         os.fsync(marker)

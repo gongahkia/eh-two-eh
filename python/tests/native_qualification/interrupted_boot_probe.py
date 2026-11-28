@@ -24,11 +24,11 @@ def _interrupt(fixture: Path, kind: str) -> None:
         event = "restore-action-stage-synced"
     else:
         store = ReferenceWorkflowStore.open(fixture / "adopt", REPOSITORY)
-        event = (
-            "attachment-seal-committed"
-            if kind == "adopt-sealed"
-            else "attachment-adoption-published"
-        )
+        event = {
+            "adopt-claim": "attachment-claim-committed",
+            "adopt-sealed": "attachment-seal-committed",
+            "adopt-published": "attachment-adoption-published",
+        }[kind]
 
     def stop(current: str) -> None:
         if current == event:
@@ -51,13 +51,14 @@ def _interrupt(fixture: Path, kind: str) -> None:
             )
 
 
-def probe(root: Path, *, staged_adoption: bool = False) -> None:
+def probe(root: Path, *, adoption_cut: str = "published") -> None:
     if root == Path("/home") or not root.is_relative_to("/home"):
         raise ValueError("fixture must be a disposable directory below /home")
     member = root / "live" / "work" / "tracked"
     original = root / "live" / "existing" / "original"
     seal = original.parent / ".yeokcham-v2" / "attachment.cbor"
     staged_seal = root / "adopt-stage" / SPACE.hex() / "attachment.cbor"
+    pending_seal = staged_seal if adoption_cut == "sealed" else seal
     marker = root / "boot-phase"
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
@@ -170,7 +171,7 @@ def probe(root: Path, *, staged_adoption: bool = False) -> None:
         assert slot.read_bytes() == b"work written after the last Save"
         original.write_bytes(b"existing private bytes")
         run("adopt", "init")
-        cut("adopt-sealed" if staged_adoption else "adopt")
+        cut("adopt-" + adoption_cut)
         marker.write_text(
             json.dumps(
                 {
@@ -179,9 +180,9 @@ def probe(root: Path, *, staged_adoption: bool = False) -> None:
                     "confirm": preview["confirm"],
                     "save": current["save"],
                     "inode": original.stat().st_ino,
-                    "seal": (staged_seal if staged_adoption else seal)
-                    .read_bytes()
-                    .hex(),
+                    "seal": None
+                    if adoption_cut == "claim"
+                    else pending_seal.read_bytes().hex(),
                 }
             )
         )
@@ -290,18 +291,26 @@ def probe(root: Path, *, staged_adoption: bool = False) -> None:
         run("adopt", "save", SPACE.hex(), "--key", "blocked", rc=1)["code"]
         == "RecoveryRequired"
     )
-    pending_seal = staged_seal if staged_adoption else seal
     original.write_bytes(b"intervening edit")
     assert run("adopt", *adopt, rc=1)["code"] == "RecoveryRequired"
     assert original.read_bytes() == b"intervening edit"
-    assert pending_seal.read_bytes().hex() == saved["seal"]
+    if saved["seal"] is not None:
+        assert pending_seal.read_bytes().hex() == saved["seal"]
     original.write_bytes(b"existing private bytes")
+    if adoption_cut == "claim":
+        staged_seal.parent.mkdir(mode=0o700)
+        staged_seal.write_bytes(b"unknown unsealed stage")
+        assert run("adopt", *adopt, rc=1)["code"] == "RecoveryRequired"
+        assert (
+            staged_seal.read_bytes() == b"unknown unsealed stage" and not seal.exists()
+        )
+        staged_seal.unlink()
+        staged_seal.parent.rmdir()
     adopted = run("adopt", *adopt)
     assert adopted["status"] == "Attached" and run("adopt", *adopt) == adopted
-    assert (
-        original.stat().st_ino == saved["inode"]
-        and seal.read_bytes().hex() == saved["seal"]
-    )
+    assert original.stat().st_ino == saved["inode"]
+    if saved["seal"] is not None:
+        assert seal.read_bytes().hex() == saved["seal"]
     assert not staged_seal.exists()
     assert run("adopt", "history", SPACE.hex())["cursor"] == 0
     assert (
@@ -324,7 +333,11 @@ def probe(root: Path, *, staged_adoption: bool = False) -> None:
 
 if __name__ == "__main__":
     fixture = Path(sys.argv[1])
-    if len(sys.argv) == 3 and sys.argv[2] != "--staged-adoption":
+    if len(sys.argv) == 3 and not sys.argv[2].startswith("--"):
         _interrupt(fixture, sys.argv[2])
     else:
-        probe(fixture, staged_adoption="--staged-adoption" in sys.argv)
+        mode = {
+            "--staged-adoption": "sealed",
+            "--claimed-adoption": "claim",
+        }.get(sys.argv[2] if len(sys.argv) == 3 else "", "published")
+        probe(fixture, adoption_cut=mode)

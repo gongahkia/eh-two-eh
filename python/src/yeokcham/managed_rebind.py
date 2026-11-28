@@ -86,7 +86,6 @@ def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
     # Use a derived native view only for observation. The original controls
     # and marker remain the authority and retain their historical identities.
     seal = evidence.seal
-    assert seal is not None
     claim = evidence.claim
     parent = replace(
         claim.parent, keys=tuple(_project_key(key, scope) for key in claim.parent.keys)
@@ -105,7 +104,9 @@ def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
             if claim.adopted is None
             else _project_key(claim.adopted, scope),
         ),
-        seal=replace(
+        seal=None
+        if seal is None
+        else replace(
             seal,
             root=_project_key(seal.root, scope),
             metadata=_project_key(seal.metadata, scope),

@@ -32,7 +32,12 @@ from .attachment_writer import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import WorkspaceId
-from .managed_rebind import _activate_adoption_rebind, _capture_binding, _project
+from .managed_rebind import (
+    _activate_adoption_rebind,
+    _capture_binding,
+    _project,
+    _project_key,
+)
 from .object_files import StoreError
 
 
@@ -125,12 +130,12 @@ def _survey(
         yield result
 
 
-def _sealed_binding(
+def _pending_binding(
     metadata: _WritableMetadata, evidence: AttachmentEvidence
 ) -> AttachmentEvidence:
     claim = evidence.claim
     volume = claim.adoption_volume
-    assert volume is not None and evidence.seal is not None
+    assert volume is not None
     boot = native.boot_id()
     protected = metadata._protected_directories()
     with (
@@ -141,11 +146,9 @@ def _sealed_binding(
         if native.stable_volume(*parent[1:], *stage[1:], root) != volume:
             raise StoreError("RecoveryRequired", "pending adoption volume changed")
         projected = _project(evidence, native._key(parent[-1], boot).scope)
-        assert projected.seal is not None
-        if native.inspect(projected.claim, projected.seal, protected) not in (
-            native.Placement.DESTINATION,
-            native.Placement.STAGING,
-        ):
+        if projected.seal is not None and native.inspect(
+            projected.claim, projected.seal, protected
+        ) not in (native.Placement.DESTINATION, native.Placement.STAGING):
             raise StoreError("RecoveryRequired", "pending adoption placement changed")
         return projected
 
@@ -245,8 +248,8 @@ def resume_adoption(
         with metadata._connection(read_only=False) as db:
             binding = _capture_binding(db, evidence)
         assert binding is not None
-    elif evidence.seal is not None and volume is not None:
-        binding = _sealed_binding(metadata, evidence)
+    elif volume is not None:
+        binding = _pending_binding(metadata, evidence)
     else:
         binding = evidence
     claim = binding.claim
@@ -274,13 +277,27 @@ def resume_adoption(
                         "existing directory changed since its adoption claim",
                     )
             if seal is None:
+                _require_absent(stage, stage_name)
+                _require_absent(root, native._META)
+                original = evidence.claim
+                original_root = original.adopted
+                assert original_root is not None
                 os.mkdir(stage_name, 0o700, dir_fd=stage)
                 with obs._fd(
                     linux.open_at(stage, stage_name, linux.DIRECTORY)
                 ) as stage_marker:
-                    seal = _write_marker(claim, boot, root_key, stage_marker)
+                    recorded = _write_marker(
+                        original,
+                        boot,
+                        original_root,
+                        stage_marker,
+                        project_key=partial(_project_key, scope=original_root.scope),
+                    )
                 os.fsync(stage)
-                evidence = metadata.record_seal(evidence, seal)
+                evidence = metadata.record_seal(evidence, recorded)
+                binding = _project(evidence, root_key.scope)
+                seal = binding.seal
+                assert seal is not None
             if not marked:
                 with (
                     obs._fd(
@@ -321,7 +338,7 @@ def resume_adoption(
         raise StoreError("RecoveryRequired", "adoption placement could not be verified")
     rebind = None
     if not active and volume is not None and claim != evidence.claim:
-        if _sealed_binding(metadata, evidence) != binding:
+        if _pending_binding(metadata, evidence) != binding:
             raise StoreError("RecoveryRequired", "pending adoption binding changed")
         rebind = partial(_activate_adoption_rebind, evidence, seal.root.scope, volume)
     receipt = metadata.activate(evidence, on_activation=rebind)
