@@ -117,10 +117,7 @@ def compose_selection(
 ) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
     """Read only reachable States of the exact, independently admitted inputs."""
     selected = exact_selection(tuple(candidate.identity for candidate in candidates))
-    if any(
-        candidate.intent.basis != parent or candidate.intent.previous is not None
-        for candidate in candidates
-    ) or len({candidate.intent.topic for candidate in candidates}) != len(candidates):
+    if not directly_based(parent, candidates):
         return SelectionPreview(
             parent,
             selected,
@@ -144,6 +141,28 @@ def compose_selection(
         for candidate in candidates
     )
     result = normalize(facts, (parent.record,), selected, limits=LIMITS)
+    return finish_selection(parent, selected, baseline, result)
+
+
+def distinct_topics(candidates: tuple[SignedCandidate, ...]) -> bool:
+    return len({candidate.intent.topic for candidate in candidates}) == len(candidates)
+
+
+def directly_based(
+    parent: VerifiedBasis, candidates: tuple[SignedCandidate, ...]
+) -> bool:
+    return distinct_topics(candidates) and all(
+        item.intent.basis == parent and item.intent.previous is None
+        for item in candidates
+    )
+
+
+def finish_selection(
+    parent: VerifiedBasis,
+    selected: tuple[RecordId, ...],
+    baseline: Tree,
+    result: Result,
+) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
     if result.tree is None:
         return SelectionPreview(parent, selected, result), {}
 

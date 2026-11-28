@@ -257,13 +257,15 @@ def walk(
     *,
     incremental: bool = False,
     reviewed: bool = False,
+    selected: tuple[RecordId, ...] = (),
 ) -> tuple[tuple[HistoryControl, Parsed], ...]:
     """Return exact dependencies before dependents, with a bounded DFS."""
     seen = {genesis.record: True}
     active: dict[RecordId, tuple[HistoryControl, Parsed]] = {}
     result = []
     size = 0
-    stack = [(head, True, False) for head in reversed(heads)]
+    stack = [(identity, False, False) for identity in reversed(selected)]
+    stack.extend((head, True, False) for head in reversed(heads))
     while stack:
         identity, accepted, leaving = stack.pop()
         if leaving:
@@ -520,26 +522,31 @@ class HistoryGraph:
                     parent = statement.parent
                     require(
                         parent.repository == repo
-                        and states[parent.record] == parent.state
-                        and all(
-                            candidates[chosen].intent.basis == parent
-                            for chosen in record.selected
-                        ),
+                        and states[parent.record] == parent.state,
                         Code.INTEGRITY,
                         "history acceptance has a false parent or selection",
                     )
                     if isinstance(signed, SignedAcceptance):
                         require(
-                            candidates[record.selected[0]].intent.state == record.state,
+                            candidates[record.selected[0]].intent.basis == parent
+                            and candidates[record.selected[0]].intent.state
+                            == record.state,
                             Code.INTEGRITY,
                             "direct accepted result differs",
                         )
                     else:
                         choices = tuple(candidates[item] for item in record.selected)
                         require(
-                            all(choice.intent.previous is None for choice in choices)
-                            and len({choice.intent.topic for choice in choices})
-                            == len(choices),
+                            len({choice.intent.topic for choice in choices})
+                            == len(choices)
+                            and (
+                                statement.review_context is None
+                                or all(
+                                    choice.intent.previous is None
+                                    and choice.intent.basis == parent
+                                    for choice in choices
+                                )
+                            ),
                             Code.INTEGRITY,
                             "history composition requires independent Topics",
                         )

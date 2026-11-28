@@ -94,6 +94,7 @@ def load_graph(
     composed: bool,
     incremental: bool = False,
     reviewed: bool = False,
+    selected: tuple[RecordId, ...] = (),
 ) -> HistoryGraph:
     root = genesis(db, repository)
     if root is None:
@@ -103,7 +104,15 @@ def load_graph(
         return control_at(db, identity, accepted, peer=peer, composed=composed)
 
     graph = HistoryGraph(
-        root, walk(root, heads, lookup, incremental=incremental, reviewed=reviewed)
+        root,
+        walk(
+            root,
+            heads,
+            lookup,
+            incremental=incremental,
+            reviewed=reviewed,
+            selected=selected,
+        ),
     )
     require(
         graph.heads == heads, Code.INTEGRITY, "stored accepted head projection differs"
