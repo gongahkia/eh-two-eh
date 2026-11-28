@@ -701,6 +701,8 @@ class DetachedStore:
             raw = resolver(identity)
             if raw is None:
                 raw = self._files.read_frame(identity)
+            if raw is None and self.profile == detached_schema.PROFILE:
+                raw = self._files.read_quarantined(identity)
             if raw is not None:
                 # The surrounding closure walk validates the exact synced frames.
                 if reuse_existing and self._files.sync_existing(

@@ -402,12 +402,14 @@ class ObjectFiles:
                     time.sleep(min(0.01, max(0, deadline - time.monotonic())))
             yield
 
-    def _open_canonical(self, identity: StoredObjectId) -> int | None:
+    def _open_canonical(
+        self, identity: StoredObjectId, *, quarantined: bool = False
+    ) -> int | None:
         if type(identity) is not StoredObjectId:
             raise TypeError("object access requires StoredObjectId")
         try:
             return os.open(
-                identity.hex(),
+                self.object_name(identity, quarantined=quarantined),
                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                 dir_fd=self.objects,
             )
@@ -417,6 +419,10 @@ class ObjectFiles:
             if error.errno == errno.ELOOP:
                 raise ContentError(Code.INTEGRITY, "object symlink") from error
             raise io_error(error) from error
+
+    @staticmethod
+    def object_name(identity: StoredObjectId, *, quarantined: bool = False) -> str:
+        return (".quarantine-" if quarantined else "") + identity.hex()
 
     def _read_frame(self, fd: int, *, max_bytes: int = codec.MAX_OBJECT) -> bytes:
         info = os.fstat(fd)
@@ -445,6 +451,13 @@ class ObjectFiles:
             return None
         with cleanup_preserving_error(lambda: os.close(fd)):
             return self._read_frame(fd)
+
+    def read_quarantined(self, identity: StoredObjectId) -> bytes | None:
+        fd = self._open_canonical(identity, quarantined=True)
+        if fd is None:
+            return None
+        with cleanup_preserving_error(lambda: os.close(fd)):
+            return self._read_verified(fd, identity)
 
     def read(
         self, identity: StoredObjectId, *, max_bytes: int = codec.MAX_OBJECT
