@@ -15,7 +15,7 @@ from .identities import RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .observation import ObservationRefused, RawPath
 from .private_store import _key, _workspace_id
-from .restore_ignore import retained_rules
+from .restore_ignore import check_rule_visibility, retained_rules
 from .restore_operation_progress import MAX_SERIAL, OperationPhase, RestoreOperationId
 from .restore_operation_store import (
     RestoreOperation,
@@ -272,15 +272,18 @@ class RestoreRetentionStore(RestoreOperationStore):
             if target != baseline:
                 metadata._verify(target)
             assert evidence.seal is not None
+            rules = (
+                retained_rules(target, metadata._files.read)
+                if metadata._fixed_restore_ignore
+                else None
+            )
             with observe_attached(
                 evidence.claim,
                 evidence.seal,
                 limits=metadata._restore_observation_limits,
                 protected=metadata._protected_directories(),
-                fixed_rules=retained_rules(target, metadata._files.read)
-                if metadata._fixed_restore_ignore
-                else None,
-                equivalent_rules=metadata._fixed_restore_ignore,
+                fixed_rules=rules,
+                discover_rules=rules is not None,
             ) as observed:
                 if isinstance(observed, ObservationRefused):
                     if isinstance(observed.code, Code):
@@ -290,6 +293,14 @@ class RestoreRetentionStore(RestoreOperationStore):
                         f"attached observation {observed.code}: {observed.detail}",
                     )
                 working = observed.snapshot
+                if rules is not None:
+                    before = retained_rules(working, observed.resolve)
+                    try:
+                        check_rule_visibility(before, rules, observed.evidence)
+                    except ContentError as error:
+                        if error.code is not Code.INTEGRITY:
+                            raise
+                        raise StoreError("RecoveryRequired", str(error)) from error
                 metadata._publish(working, observed.resolve)
 
             with metadata._transaction("restore-retention") as db:

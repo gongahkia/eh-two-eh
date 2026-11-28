@@ -25,6 +25,7 @@ from .restore_apply_control import (
     decode_path,
     post_pair,
 )
+from .restore_ignore import check_rule_visibility
 from .restore_prepared_store import _private, _private_stage
 from .restore_stage import StageState, load_state, surveyed
 from .restore_staged_plan import (
@@ -264,6 +265,12 @@ class NativeApplication:
             alternate_rules=self.inputs.before_rules,
         ) as result:
             observed = surveyed(result)
+            if self.inputs.before_rules is not None:
+                check_rule_visibility(
+                    self.inputs.before_rules,
+                    self.inputs.ignore_rules,
+                    observed.evidence,
+                )
             state = load_state(
                 observed.snapshot, observed.resolve, limits=self.inputs.limits
             )

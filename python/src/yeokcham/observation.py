@@ -22,7 +22,6 @@ from .ignore_rules import (
     IgnoreRule,
     IgnoreSyntax,
     parse_rules,
-    same_program,
     winner,
 )
 
@@ -411,7 +410,7 @@ class _Scan:
         copy_ignore_bytes: bool = False,
         fixed_rules: FixedRules | None = None,
         alternate_rules: FixedRules | None = None,
-        equivalent_rules: bool = False,
+        discover_rules: bool = False,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -423,7 +422,7 @@ class _Scan:
         self.copy_ignore_bytes = copy_ignore_bytes
         self.fixed_rules = fixed_rules
         self.alternate_rules = alternate_rules
-        self.equivalent_rules = equivalent_rules
+        self.discover_rules = discover_rules
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -527,9 +526,7 @@ class _Scan:
                     else self.alternate_rules.get(base)
                 )
                 if data not in (expected, alternate) and not (
-                    self.equivalent_rules
-                    and expected is not None
-                    and same_program(base, data, expected)
+                    self.discover_rules and expected is not None
                 ):
                     raise _Refusal(
                         "IgnoreUnsupported", path, "retained restore rules changed"
@@ -757,7 +754,7 @@ def _observe_bound(
     copy_ignore_bytes: bool = False,
     fixed_rules: FixedRules | None = None,
     alternate_rules: FixedRules | None = None,
-    equivalent_rules: bool = False,
+    discover_rules: bool = False,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -779,7 +776,7 @@ def _observe_bound(
                             copy_ignore_bytes,
                             fixed_rules,
                             alternate_rules,
-                            equivalent_rules,
+                            discover_rules,
                         )
                         try:
                             with _operation(()):

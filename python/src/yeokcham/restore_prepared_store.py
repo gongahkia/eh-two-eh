@@ -18,7 +18,12 @@ from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .observation import DEFAULT_LIMITS, ObservationEvidence, ObservationLimits, RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
-from .restore_ignore import check_fixed_preimage, check_fixed_scope, retained_rules
+from .restore_ignore import (
+    check_fixed_preimage,
+    check_fixed_scope,
+    check_rule_visibility,
+    retained_rules,
+)
 from .restore_operation_progress import (
     _RECOVERY_ACTIONS,
     MAX_SERIAL,
@@ -303,6 +308,10 @@ def _survey_plan(
         fixed_rules=inputs.before_rules or inputs.ignore_rules,
     ) as live:
         observed = surveyed(live)
+        if inputs.before_rules is not None:
+            check_rule_visibility(
+                inputs.before_rules, inputs.ignore_rules, observed.evidence
+            )
         check_fixed_preimage(inputs.ignore_rules, scope.paths, observed.evidence)
         proof_stage = staged
         proof_generation = generation
