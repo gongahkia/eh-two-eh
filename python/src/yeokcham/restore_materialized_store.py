@@ -42,10 +42,10 @@ from .restore_operation_progress import (
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _check_reserved, _expected_serial
 from .restore_staged_plan import (
-    _LIMITS,
     _MAX_CONTROL,
     _observation_prefix,
     decode_observation,
+    limit_fields,
 )
 
 
@@ -200,7 +200,7 @@ def _load_materialized(
         )
         if fields[:6] != _observation_prefix(context.inputs, state) or fields[9:11] != [
             0,
-            _LIMITS,
+            limit_fields(context.inputs.limits),
         ]:
             raise ValueError("observation scope differs from the exact target")
         proof = materialized_proof(

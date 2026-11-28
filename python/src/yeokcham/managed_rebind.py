@@ -453,6 +453,7 @@ def _restore_binding(
 class _ReboundReaderMetadata(_ReaderMetadata):
     _compact_restore_observation = True
     _fixed_restore_ignore = True
+    _restore_observation_limits = obs.MEDIUM_LIMITS
     _capture_export_limits = obs.MEDIUM_LIMITS
     profile = rebound_restore_schema.PROFILE
     _marker_prefix = rebound_restore_schema.MARKER
@@ -471,6 +472,7 @@ class _ReboundReaderMetadata(_ReaderMetadata):
 class _ReboundWriterMetadata(_WriterMetadata):
     _compact_restore_observation = True
     _fixed_restore_ignore = True
+    _restore_observation_limits = obs.MEDIUM_LIMITS
     _capture_export_limits = obs.MEDIUM_LIMITS
     profile = rebound_restore_schema.PROFILE
     _marker_prefix = rebound_restore_schema.MARKER

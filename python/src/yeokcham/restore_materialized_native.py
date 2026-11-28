@@ -93,6 +93,7 @@ class NativeMaterialization(NativeApplication):
             observe_attached(
                 claim,
                 seal,
+                limits=self.inputs.limits,
                 protected=self.protected,
                 include_native_keys=True,
                 fixed_rules=self.inputs.ignore_rules,
@@ -103,7 +104,9 @@ class NativeMaterialization(NativeApplication):
                 raise MaterializationProblem(
                     "target", "whole attached State differs from the target"
                 )
-            state = load_state(observed.snapshot, observed.resolve)
+            state = load_state(
+                observed.snapshot, observed.resolve, limits=self.inputs.limits
+            )
             keys = _keys(observed.evidence, seal.root)
             for action in actions:
                 self._check_postimage(action, observed.evidence, state, keys)

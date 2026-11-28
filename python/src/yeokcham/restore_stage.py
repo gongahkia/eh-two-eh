@@ -161,6 +161,15 @@ def stage_objects(
     return snapshot, {StoredObjectId(tree.raw): raw, StoredObjectId(snapshot.raw): wire}
 
 
+def check_stage_capacity(
+    actions: tuple[ActionPath, ...], resolve: obs.Resolver
+) -> None:
+    """Keep the private stage bounded when the surrounding Space is larger."""
+    both = actions + tuple(ActionPath(item.path, None, item.before) for item in actions)
+    state, objects = stage_objects(both)
+    load_state(state, lambda identity: objects.get(identity) or resolve(identity))
+
+
 _EXCLUSIVE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 

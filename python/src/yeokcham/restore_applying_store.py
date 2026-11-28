@@ -51,11 +51,11 @@ from .restore_prepared_store import (
     _verify,
 )
 from .restore_staged_plan import (
-    _LIMITS,
     _MAX_CONTROL,
     StageInputs,
     _observation_prefix,
     decode_observation,
+    limit_fields,
 )
 
 
@@ -286,7 +286,7 @@ def _load_pair(
         )
         if values[:6] != _observation_prefix(context.inputs, state) or values[9:11] != [
             0,
-            _LIMITS,
+            limit_fields(context.inputs.limits),
         ]:
             raise ValueError("observation scope differs")
         if action is None:

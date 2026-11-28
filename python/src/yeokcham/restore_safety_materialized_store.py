@@ -66,9 +66,9 @@ from .restore_safety_native import safety_stage_digest
 from .restore_safety_ready_store import SafetyReady, _read_ready
 from .restore_safety_ready_store import _row as _ready_row
 from .restore_staged_plan import (
-    _LIMITS,
     _observation_prefix,
     decode_observation,
+    limit_fields,
 )
 
 _SUCCESS = OperationAction.RECOVERY_SAFETY_MATERIALIZE
@@ -246,7 +246,7 @@ def _load(
         (record.generation, record.intent, record.state, record.retained)
         != (intent.generation, intent.identity.raw, intent.result.raw, retained.raw)
         or wire[:6] != _observation_prefix(context.inputs, intent.result)
-        or wire[9:11] != [0, _LIMITS]
+        or wire[9:11] != [0, limit_fields(context.inputs.limits)]
         or (record.first_serial, record.last_serial, record.digest, record.wire)
         != (proof.first_serial, proof.last_serial, proof.digest, proof.wire)
     ):

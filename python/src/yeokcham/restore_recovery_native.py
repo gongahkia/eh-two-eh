@@ -189,6 +189,7 @@ def survey_recovery(
         observe_attached(
             attachment.claim,
             attachment.seal,
+            limits=context.inputs.limits,
             include_native_keys=True,
             protected=metadata._protected_directories(),
             fixed_rules=context.inputs.ignore_rules,
@@ -197,7 +198,9 @@ def survey_recovery(
     ):
         stage = surveyed(staged_result)
         live = surveyed(live_result)
-        live_state = load_state(live.snapshot, live.resolve)
+        live_state = load_state(
+            live.snapshot, live.resolve, limits=context.inputs.limits
+        )
         stage_keys = _keys(stage.evidence, staged.stage)
         live_keys = _keys(live.evidence, attachment.seal.root)
         displaced = {
@@ -234,6 +237,7 @@ def survey_recovery(
                         observe_attached(
                             attachment.claim,
                             attachment.seal,
+                            limits=context.inputs.limits,
                             include_native_keys=True,
                             protected=metadata._protected_directories(),
                             fixed_rules=context.inputs.ignore_rules,

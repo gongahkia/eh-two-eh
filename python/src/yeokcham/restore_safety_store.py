@@ -13,7 +13,7 @@ from .attachment_writer import _native_errors
 from .errors import ContentError
 from .identities import ContentId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
-from .observation import RawPath
+from .observation import DEFAULT_LIMITS, RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
 from .restore_apply_control import decode_action_wire, decode_image, decode_path
 from .restore_applying_store import (
@@ -56,8 +56,20 @@ from .restore_recovery_store import (
     _save_numbered_stages,
 )
 from .restore_safety_native import safety_stage_digest, survey_safety_stage
-from .restore_stage import PrivateStage, action_paths, load_state, stage_objects
-from .restore_staged_plan import _actions, _decode_control, _keys, decode_observation
+from .restore_stage import (
+    PrivateStage,
+    action_paths,
+    check_stage_capacity,
+    load_state,
+    stage_objects,
+)
+from .restore_staged_plan import (
+    _actions,
+    _decode_control,
+    _keys,
+    check_observation_budget,
+    decode_observation,
+)
 
 
 @dataclass(frozen=True)
@@ -176,15 +188,19 @@ def _verify_safety(
             "InvalidStore", "pinned Safety stage evidence differs from its digest"
         )
     resolve = metadata._files.read
-    source = load_state(draft.observed_state, resolve)
+    source = load_state(draft.observed_state, resolve, limits=context.inputs.limits)
     target = load_state(
         intent.safety,
         resolve,
         target=True,
         copy_ignore_bytes=context.inputs.ignore_rules is not None,
+        limits=context.inputs.limits,
     )
     paths, affected = action_paths(source, target)
     check_fixed_scope(context.inputs.ignore_rules, paths, target)
+    if context.inputs.limits != DEFAULT_LIMITS:
+        check_stage_capacity(paths, resolve)
+        check_observation_budget(context.inputs, source, target, paths)
     stage = survey_safety_stage(
         metadata, context, number, intent.nonce, plan.stage, paths, published=published
     )
@@ -293,6 +309,7 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 metadata._files.read,
                 target=True,
                 copy_ignore_bytes=context.inputs.ignore_rules is not None,
+                limits=context.inputs.limits,
             )
             captured = capture_numbered_stages(metadata, context, prior_stages)
             numbered = captured.stages
@@ -303,9 +320,20 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 pending_originals=captured.pending_originals,
             ) as survey:
                 _reservation(context, survey.observed, context.state.next_sequence)
-                source = load_state(survey.observed, survey.live.resolve)
+                source = load_state(
+                    survey.observed, survey.live.resolve, limits=context.inputs.limits
+                )
                 paths, affected = action_paths(source, target)
                 check_fixed_scope(context.inputs.ignore_rules, paths, target)
+                if context.inputs.limits != DEFAULT_LIMITS:
+                    check_stage_capacity(
+                        paths,
+                        lambda identity: (
+                            survey.live.resolve(identity)
+                            or metadata._files.read(identity)
+                        ),
+                    )
+                    check_observation_budget(context.inputs, source, target, paths)
                 check_fixed_preimage(
                     context.inputs.ignore_rules, paths, survey.live.evidence
                 )

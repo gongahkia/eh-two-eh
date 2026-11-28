@@ -10,8 +10,10 @@ from .errors import Code, ContentError, require
 from .identities import Identity, SnapshotId
 from .observation import (
     DEFAULT_LIMITS,
+    MEDIUM_LIMITS,
     FixedRules,
     ObservationEvidence,
+    ObservationLimits,
     ObservedDirectory,
     RawPath,
 )
@@ -29,14 +31,20 @@ from .restore_stage import (
 
 _MAX_CONTROL = 8 * 1024 * 1024
 _MAX_ITEMS = 131200
-_LIMITS: list[codec.Value] = [
-    DEFAULT_LIMITS.depth,
-    DEFAULT_LIMITS.entries,
-    DEFAULT_LIMITS.path_bytes,
-    DEFAULT_LIMITS.source_bytes,
-    DEFAULT_LIMITS.object_bytes,
-    DEFAULT_LIMITS.objects,
-]
+
+
+def limit_fields(limits: ObservationLimits) -> list[codec.Value]:
+    return [
+        limits.depth,
+        limits.entries,
+        limits.path_bytes,
+        limits.source_bytes,
+        limits.object_bytes,
+        limits.objects,
+    ]
+
+
+_LIMITS = limit_fields(DEFAULT_LIMITS)
 
 
 class StagedPlanId(Identity):
@@ -50,6 +58,7 @@ class StageInputs:
     checkpoint: RetentionCheckpoint
     compact_observation: bool = False
     ignore_rules: FixedRules | None = None
+    limits: ObservationLimits = DEFAULT_LIMITS
 
     @property
     def binding(self) -> AttachmentBinding:
@@ -132,8 +141,9 @@ def decode_observation(raw: bytes, *, compact: bool | None = None) -> list[codec
     binding = AttachmentBinding.parse(value[4])
     root = binding.keys[-1].value()
     encoded = _array(value[11])
+    budget = observation_limits(value)
     require(
-        len(encoded) <= DEFAULT_LIMITS.entries,
+        len(encoded) <= budget.entries,
         Code.RESOURCE_LIMIT,
         "restore observation entry count",
     )
@@ -150,6 +160,18 @@ def decode_observation(raw: bytes, *, compact: bool | None = None) -> list[codec
         native: list[codec.Value] = [*root[:5], kind, root[6], _bytes(handle, 20, 20)]
         rows.append([path, [native, mode, reference], size, modified, changed])
     return [2, 1, *value[2:11], rows]
+
+
+def observation_limits(value: list[codec.Value]) -> ObservationLimits:
+    if value[10] == limit_fields(DEFAULT_LIMITS):
+        return DEFAULT_LIMITS
+    if value[1] == 2 and value[10] == limit_fields(MEDIUM_LIMITS):
+        return MEDIUM_LIMITS
+    raise ContentError(Code.INVALID_CONTENT, "unknown restore observation limits")
+
+
+def stored_observation_limits(raw: bytes) -> ObservationLimits:
+    return observation_limits(_array(_decode_control(raw), 12))
 
 
 def _digest(kind: bytes, version: bytes, raw: bytes) -> bytes:
@@ -176,7 +198,7 @@ def _plan_prefix(inputs: StageInputs, observation: bytes) -> list[codec.Value]:
         checkpoint.baseline.raw,
         checkpoint.working.raw,
         checkpoint.working.raw,
-        _LIMITS,
+        limit_fields(inputs.limits),
         0,
     ]
 
@@ -207,7 +229,15 @@ def check_observation_budget(
 ) -> None:
     """Charge the frozen observation shape before staging a restore."""
     header = _control_items(
-        [*_observation_prefix(inputs), None, None, 0, 0, _LIMITS, []]
+        [
+            *_observation_prefix(inputs),
+            None,
+            None,
+            0,
+            0,
+            limit_fields(inputs.limits),
+            [],
+        ]
     )
     # Each row's only variable item count is the number of raw path components.
     key: list[codec.Value] = (
@@ -294,7 +324,7 @@ def _observation(
         _timestamp(evidence.finished_ns),
         evidence.elapsed_ns,
         0,
-        _LIMITS,
+        limit_fields(inputs.limits),
         _observation_entries(working, evidence, keys),
     ]
 
@@ -428,7 +458,8 @@ def decode_plan(
     require(stage.scope == scoped, Code.INVALID_CONTENT, "restore stage scope")
     observed = decode_observation(observation, compact=inputs.compact_observation)
     require(
-        observed[:6] == _observation_prefix(inputs) and observed[9:11] == [0, _LIMITS],
+        observed[:6] == _observation_prefix(inputs)
+        and observed[9:11] == [0, limit_fields(inputs.limits)],
         Code.INVALID_CONTENT,
         "restore observation scope",
     )

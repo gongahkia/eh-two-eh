@@ -275,6 +275,7 @@ class RestoreRetentionStore(RestoreOperationStore):
             with observe_attached(
                 evidence.claim,
                 evidence.seal,
+                limits=metadata._restore_observation_limits,
                 protected=metadata._protected_directories(),
                 fixed_rules=retained_rules(target, metadata._files.read)
                 if metadata._fixed_restore_ignore

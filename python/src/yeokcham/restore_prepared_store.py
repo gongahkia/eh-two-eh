@@ -16,7 +16,7 @@ from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError
-from .observation import RawPath
+from .observation import DEFAULT_LIMITS, ObservationLimits, RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
 from .restore_ignore import check_fixed_preimage, check_fixed_scope, retained_rules
 from .restore_operation_progress import (
@@ -49,6 +49,7 @@ from .restore_stage import (
     PrivateStage,
     StageState,
     action_paths,
+    check_stage_capacity,
     load_state,
     surveyed,
 )
@@ -60,6 +61,7 @@ from .restore_staged_plan import (
     check_observation_budget,
     decode_plan,
     encode_actions,
+    stored_observation_limits,
 )
 
 
@@ -105,11 +107,17 @@ def _stage_inputs(
     db: sqlite3.Connection,
     operation: RestoreOperation,
     capture_key: bytes,
+    *,
+    limits: ObservationLimits = DEFAULT_LIMITS,
 ) -> tuple[SpaceState, StageInputs]:
     saved = _lookup_checkpoint(db, operation, capture_key)
     if saved is None:
         raise ContentError(Code.UNAVAILABLE, "restore safety checkpoint not found")
     current, attachment = _inputs(metadata, db, operation)
+    if limits not in (DEFAULT_LIMITS, metadata._restore_observation_limits):
+        raise ContentError(
+            Code.INVALID_CONTENT, "restore observation limits for profile"
+        )
     return current, StageInputs(
         operation,
         attachment,
@@ -118,6 +126,7 @@ def _stage_inputs(
         ignore_rules=retained_rules(saved.target, metadata._files.read)
         if metadata._fixed_restore_ignore
         else None,
+        limits=limits,
     )
 
 
@@ -134,7 +143,9 @@ def _lookup_stage(
     if row is None:
         return None
     try:
-        state, inputs = _stage_inputs(metadata, db, operation, row[0])
+        state, inputs = _stage_inputs(
+            metadata, db, operation, row[0], limits=stored_observation_limits(row[4])
+        )
         staged = decode_plan(inputs, *row[2:])
         if row[1] != staged.serial:
             raise ValueError("restore stage serial differs from checkpoint")
@@ -212,12 +223,13 @@ def _expected_serial(value: int) -> None:
 def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     checkpoint = inputs.checkpoint
     resolve = metadata._files.read
-    working = load_state(checkpoint.working, resolve)
+    working = load_state(checkpoint.working, resolve, limits=inputs.limits)
     target = load_state(
         checkpoint.target,
         resolve,
         target=True,
         copy_ignore_bytes=inputs.ignore_rules is not None,
+        limits=inputs.limits,
     )
     if (
         inputs.ignore_rules is not None
@@ -229,6 +241,8 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     if checkpoint.baseline not in (checkpoint.working, checkpoint.target):
         metadata._verify(checkpoint.baseline)
     paths, affected = action_paths(working, target)
+    if inputs.limits != DEFAULT_LIMITS:
+        check_stage_capacity(paths, resolve)
     check_fixed_scope(inputs.ignore_rules, paths, target)
     check_observation_budget(inputs, working, target, paths)
     return _Scope(working, target, paths, affected)
@@ -275,6 +289,7 @@ def _survey_plan(
         inputs.attachment.claim,
         seal,
         include_native_keys=True,
+        limits=inputs.limits,
         protected=metadata._protected_directories(),
         fixed_rules=inputs.ignore_rules,
     ) as live:
@@ -552,7 +567,16 @@ class RestorePreparedStore(RestoreRetentionStore):
                 self._seal_replay()
                 return existing
 
-            scope = _scope(metadata, inputs)
+            try:
+                scope = _scope(metadata, inputs)
+            except ContentError as error:
+                if (
+                    error.code is not Code.RESOURCE_LIMIT
+                    or metadata._restore_observation_limits == inputs.limits
+                ):
+                    raise
+                inputs = replace(inputs, limits=metadata._restore_observation_limits)
+                scope = _scope(metadata, inputs)
             nonce = os.urandom(16)
             private = _private(metadata, inputs)
             generation = private.build(nonce, scope.target, scope.paths)
@@ -562,7 +586,7 @@ class RestorePreparedStore(RestoreRetentionStore):
             )
             with metadata._transaction("restore-stage") as db:
                 if _lookup_operation(metadata, db, space, key) != op or _stage_inputs(
-                    metadata, db, op, capture_key
+                    metadata, db, op, capture_key, limits=inputs.limits
                 ) != (state, inputs):
                     raise StoreError(
                         "Stale", "restore context changed before stage COMMIT"
