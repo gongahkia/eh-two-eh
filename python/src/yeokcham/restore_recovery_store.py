@@ -329,7 +329,13 @@ def _requalify(
     )
     stored = decode_observation(live_wire, compact=context.inputs.compact_observation)
     keys = verify_numbered_stages(metadata, context, draft.retained_stages, sync=sync)
-    with survey_recovery(metadata, context, sync=sync, numbered_keys=keys) as fresh:
+    with survey_recovery(
+        metadata,
+        context,
+        sync=sync,
+        numbered_keys=keys,
+        allow_rebind=number == 1 and draft.intent.mode is RecoveryMode.KEEP_CURRENT,
+    ) as fresh:
         observed = decode_observation(
             fresh.observation, compact=context.inputs.compact_observation
         )
@@ -469,6 +475,7 @@ class RestoreRecoveryStore(RestoreCancelledStore):
                 context,
                 numbered_keys=numbered.retained_keys,
                 pending_originals=numbered.pending_originals,
+                allow_rebind=number == 1,
             ) as survey:
                 digest = stage_digest(survey.stage_evidence)
                 intent = RecoveryIntent(

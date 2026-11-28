@@ -241,6 +241,51 @@ def probe(root: Path, *, staged_adoption: bool = False) -> None:
     assert (destination / "tracked").read_bytes() == b"working"
     assert member.read_bytes() == b"target"
     assert slot.read_bytes() == b"work written after the last Save"
+    plan_args = (
+        "restore-recovery-plan",
+        SPACE.hex(),
+        "--key",
+        "restore",
+        "--serial",
+        result["serial"],
+        "--mode",
+        "keep-current",
+    )
+    displaced = slot.parent.parent / "displaced-for-check"
+    slot.rename(displaced)
+    slot.write_bytes(displaced.read_bytes())
+    assert slot.stat().st_ino != displaced.stat().st_ino
+    assert run("restore", *plan_args, rc=1)["code"] == "RecoveryRequired"
+    assert slot.read_bytes() == displaced.read_bytes()
+    slot.unlink()
+    displaced.rename(slot)
+    recovery = run("restore", *plan_args)
+    recover_args = (
+        "restore-recover",
+        SPACE.hex(),
+        "--key",
+        "restore",
+        "--serial",
+        result["serial"],
+        "--confirm",
+        recovery["confirm"],
+    )
+    recovered = run("restore", *recover_args)
+    assert recovered["status"] == "Done"
+    assert run("restore", *recover_args) == recovered
+    assert member.read_bytes() == b"target"
+    assert slot.read_bytes() == b"work written after the last Save"
+    assert run("restore", "history", SPACE.hex())["cursor"] != saved["save"]
+    rebind = run("restore", "rebind-plan", SPACE.hex(), "--key", "after-recovery")
+    run(
+        "restore",
+        "rebind-confirm",
+        SPACE.hex(),
+        "--key",
+        "after-recovery",
+        "--confirm",
+        rebind["confirm"],
+    )
     assert (
         run("adopt", "save", SPACE.hex(), "--key", "blocked", rc=1)["code"]
         == "RecoveryRequired"
@@ -269,10 +314,10 @@ def probe(root: Path, *, staged_adoption: bool = False) -> None:
         and original.read_bytes() == b"new bytes after adoption"
     )
     print(
-        "CROSS_BOOT_RESTORE_FENCED_AND_ADOPTION_RESUMED",
+        "CROSS_BOOT_KEEP_CURRENT_AND_ADOPTION_COMPLETED",
         saved["boot"],
         boot,
-        result,
+        recovered,
         flush=True,
     )
 

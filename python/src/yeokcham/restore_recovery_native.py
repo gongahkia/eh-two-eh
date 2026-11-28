@@ -3,7 +3,7 @@
 import os
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
@@ -19,10 +19,11 @@ from .object_files import StoreError
 from .restore_apply_native import NativeApplication, _fsync, _original_keys
 from .restore_applying_store import _Application
 from .restore_materialized_native import MaterializationProblem, _survey_errors
-from .restore_prepared_store import _private_stage
+from .restore_prepared_store import _private_stage, _proof_scope
 from .restore_stage import PrivateStage, load_state, surveyed
 from .restore_staged_plan import (
     StagedRestore,
+    StageInputs,
     _decode_control,
     _digest,
     _encode,
@@ -133,6 +134,32 @@ def stage_inventory(raw: bytes) -> list[codec.Value]:
     return [*row[:5], stamp[:2], [_array(entry, 5)[:3] for entry in entries]]
 
 
+def _physical_binding(
+    metadata: _AttachmentMetadata, context: _Application, *, allow_rebind: bool
+) -> tuple[StageInputs, StagedRestore]:
+    inputs, stage = context.inputs, context.prepared.staged
+    if not allow_rebind or stage.stage.boot == native.boot_id():
+        return inputs, stage
+    if not inputs.compact_observation or context.started is None:
+        raise StoreError(
+            "RecoveryRequired", "restore lacks cross-boot Recovery authority"
+        )
+    from .managed_rebind import _stable_restore_projection
+
+    physical, key = _stable_restore_projection(metadata, context)
+    return physical, replace(stage, stage=key)
+
+
+def _proof_view(
+    observed: obs.ObservedDirectory, physical: NativeKey, historical: NativeKey
+) -> obs.ObservedDirectory:
+    if physical == historical:
+        return observed
+    return replace(
+        observed, evidence=_proof_scope(observed.evidence, physical, historical)
+    )
+
+
 def verify_recovery_retention(
     metadata: _AttachmentMetadata,
     context: _Application,
@@ -140,18 +167,18 @@ def verify_recovery_retention(
     historical: bytes,
     *,
     sync: bool = True,
+    allow_rebind: bool = False,
 ) -> bytes:
     """Resample the exact earlier stage under the Recovery owner."""
-    staged = context.prepared.staged
+    inputs, staged = _physical_binding(metadata, context, allow_rebind=allow_rebind)
+    original = context.prepared.staged.stage
     inventory = stage_inventory(historical)
     with _survey_errors("retention"):
-        native_app = NativeApplication(
-            metadata, context.inputs, staged, retained_only=True
-        )
+        native_app = NativeApplication(metadata, inputs, staged, retained_only=True)
         private = native_app.private
         with _observe_stage(private, staged) as result:
             stage = surveyed(result)
-            fresh = _stage_evidence(context, stage)
+            fresh = _stage_evidence(context, _proof_view(stage, staged.stage, original))
             if stage.snapshot != expected or stage_inventory(fresh) != inventory:
                 raise MaterializationProblem(
                     "retention", "earlier stage differs from the confirmed inventory"
@@ -177,11 +204,15 @@ def survey_recovery(
     sync: bool = False,
     numbered_keys: frozenset[NativeKey] = frozenset(),
     pending_originals: frozenset[NativeKey] = frozenset(),
+    allow_rebind: bool = False,
 ) -> Iterator[RecoverySurvey]:
-    staged = context.prepared.staged
-    private = _private_stage(metadata, context.inputs)
-    attachment = context.inputs.attachment
+    inputs, staged = _physical_binding(metadata, context, allow_rebind=allow_rebind)
+    original = context.prepared.staged
+    private = _private_stage(metadata, inputs)
+    attachment = inputs.attachment
+    original_attachment = context.inputs.attachment
     assert attachment.seal is not None
+    assert original_attachment.seal is not None
 
     with (
         _native_errors(),
@@ -201,8 +232,12 @@ def survey_recovery(
         live_state = load_state(
             live.snapshot, live.resolve, limits=context.inputs.limits
         )
-        stage_keys = _keys(stage.evidence, staged.stage)
-        live_keys = _keys(live.evidence, attachment.seal.root)
+        stage_proof = _proof_view(stage, staged.stage, original.stage)
+        live_proof = _proof_view(
+            live, attachment.seal.root, original_attachment.seal.root
+        )
+        stage_keys = _keys(stage_proof.evidence, original.stage)
+        live_keys = _keys(live_proof.evidence, original_attachment.seal.root)
         displaced = {
             action.path
             for ordinal in range(context.total)
@@ -220,11 +255,9 @@ def survey_recovery(
                 raise StoreError(
                     "RecoveryRequired", f"unlocated displaced original at {path!r}"
                 )
-        stage_evidence = _stage_evidence(context, stage)
+        stage_evidence = _stage_evidence(context, stage_proof)
         if sync:
-            native_app = NativeApplication(
-                metadata, context.inputs, staged, retained_only=True
-            )
+            native_app = NativeApplication(metadata, inputs, staged, retained_only=True)
             with _survey_errors("target"), native_app.binding() as chain:
                 _sync_tree(native_app, chain[-1], live)
             with _survey_errors("retention"), _stage_binding(private, staged) as chain:
@@ -264,7 +297,7 @@ def survey_recovery(
             stage,
             encode_observation(
                 context.inputs,
-                _observation(context.inputs, live_state, live, live_keys),
+                _observation(context.inputs, live_state, live_proof, live_keys),
             ),
             stage_evidence,
         )

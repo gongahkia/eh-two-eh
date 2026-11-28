@@ -581,36 +581,39 @@ class ReboundRestoreStore(ManagedRebindStore):
             raise StoreError(
                 "RecoveryRequired", "confirmed restore needs exact Recovery"
             )
-        with metadata._connection() as db:
-            evidence = _active(metadata, db, context.operation.plan.intent.workspace)
-            enrolled = _volume(db, evidence)
-        if enrolled is None:
-            raise StoreError(
-                "RecoveryRequired", "cross-boot cancellation needs stable enrollment"
-            )
-        scope, volume = self._placement(evidence)
-        if volume != enrolled:
-            raise StoreError(
-                "RecoveryRequired", "cross-boot cancellation volume changed"
-            )
-        inputs = replace(
-            context.inputs, attachment=_project(context.inputs.attachment, scope)
+        return _stable_restore_projection(metadata, context)
+
+
+def _stable_restore_projection(
+    metadata: _AttachmentMetadata, context: _Application
+) -> tuple[StageInputs, NativeKey]:
+    with metadata._connection() as db:
+        evidence = _active(metadata, db, context.operation.plan.intent.workspace)
+        enrolled = _volume(db, evidence)
+    if enrolled is None:
+        raise StoreError(
+            "RecoveryRequired", "cross-boot restore needs stable enrollment"
         )
-        staged = context.prepared.staged
-        generation = _project_key(staged.stage, scope)
-        private = _private_stage(metadata, inputs)
-        with (
-            _native_errors(),
-            private._owner() as owner,
-            private._generation(owner, b"0", generation) as stage,
-        ):
-            for fd in (metadata._files.root, owner, stage):
-                stable = native.stable_btrfs_identity(fd)
-                if (stable.filesystem_uuid, stable.subvolume_uuid) != enrolled:
-                    raise StoreError(
-                        "RecoveryRequired", "cross-boot private stage volume changed"
-                    )
-        return inputs, generation
+    protected = metadata._protected_directories()
+    scope, volume = _sample(evidence, protected)
+    if volume != enrolled or _sample(evidence, protected) != (scope, volume):
+        raise StoreError("RecoveryRequired", "cross-boot restore placement changed")
+    inputs = replace(
+        context.inputs, attachment=_project(context.inputs.attachment, scope)
+    )
+    staged = context.prepared.staged
+    generation = _project_key(staged.stage, scope)
+    private = _private_stage(metadata, inputs)
+    with (
+        _native_errors(),
+        private._owner() as owner,
+        private._generation(owner, b"0", generation) as stage,
+    ):
+        if native.stable_volume(metadata._files.root, owner, stage) != enrolled:
+            raise StoreError(
+                "RecoveryRequired", "cross-boot private stage volume changed"
+            )
+    return inputs, generation
 
 
 def managed_store_types(

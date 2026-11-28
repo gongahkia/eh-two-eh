@@ -211,7 +211,13 @@ def _verify(
     contents.update(pair.observation for pair in pairs)
     _verify_pin_roots(metadata, roots, states, contents)
     verify_numbered_stages(metadata, context, draft.retained_stages, sync=True)
-    final = verify_recovery_retention(metadata, context, draft.stage_state, historical)
+    final = verify_recovery_retention(
+        metadata,
+        context,
+        draft.stage_state,
+        historical,
+        allow_rebind=proof.generation == 1,
+    )
     verify_numbered_stages(metadata, context, draft.retained_stages)
     return final
 
