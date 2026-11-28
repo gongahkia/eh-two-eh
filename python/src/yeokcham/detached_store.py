@@ -612,7 +612,7 @@ class DetachedStore:
         self, snapshot: SnapshotId, *, max_file_bytes: int
     ) -> dict[tuple[bytes, ...], content.Entry]:
         try:
-            return content.Verifier(self._files.read).snapshot(
+            return content.Verifier(self._files.read_frame).snapshot(
                 snapshot, max_file_bytes=max_file_bytes
             )
         except ContentError as error:
@@ -692,13 +692,14 @@ class DetachedStore:
         def get(identity: StoredObjectId) -> bytes | None:
             nonlocal retained
             if identity in published:
-                return self._files.read(identity)
+                return self._files.read_frame(identity)
             raw = resolver(identity)
             if raw is None:
-                raw = self._files.read(identity)
+                raw = self._files.read_frame(identity)
             if raw is not None:
+                # The surrounding closure walk validates the exact synced frames.
                 if reuse_existing and self._files.sync_existing(
-                    identity, raw, sync_directory=False
+                    identity, raw, sync_directory=False, verify_frame=False
                 ):
                     retained = True
                 else:

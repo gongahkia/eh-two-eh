@@ -418,9 +418,7 @@ class ObjectFiles:
                 raise ContentError(Code.INTEGRITY, "object symlink") from error
             raise io_error(error) from error
 
-    def _read_verified(
-        self, fd: int, identity: StoredObjectId, *, max_bytes: int = codec.MAX_OBJECT
-    ) -> bytes:
+    def _read_frame(self, fd: int, *, max_bytes: int = codec.MAX_OBJECT) -> bytes:
         info = os.fstat(fd)
         require(
             stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid(),
@@ -431,8 +429,22 @@ class ObjectFiles:
         with os.fdopen(fd, "rb", closefd=False) as source:
             raw = source.read(info.st_size + 1)
         require(len(raw) == info.st_size, Code.INTEGRITY, "object size changed")
+        return raw
+
+    def _read_verified(
+        self, fd: int, identity: StoredObjectId, *, max_bytes: int = codec.MAX_OBJECT
+    ) -> bytes:
+        raw = self._read_frame(fd, max_bytes=max_bytes)
         validate_object(identity, raw)
         return raw
+
+    def read_frame(self, identity: StoredObjectId) -> bytes | None:
+        """Read a bounded frame for a caller that verifies the entire closure."""
+        fd = self._open_canonical(identity)
+        if fd is None:
+            return None
+        with cleanup_preserving_error(lambda: os.close(fd)):
+            return self._read_frame(fd)
 
     def read(
         self, identity: StoredObjectId, *, max_bytes: int = codec.MAX_OBJECT
@@ -448,18 +460,26 @@ class ObjectFiles:
             )
 
     def sync_existing(
-        self, identity: StoredObjectId, raw: bytes, *, sync_directory: bool = True
+        self,
+        identity: StoredObjectId,
+        raw: bytes,
+        *,
+        sync_directory: bool = True,
+        verify_frame: bool = True,
     ) -> bool:
         """Verify and sync an exact canonical object when its name already exists."""
         fd = self._open_canonical(identity)
         if fd is None:
             return False
         with cleanup_preserving_error(lambda: os.close(fd)):
+            frame = self._read_frame(fd)
             require(
-                self._read_verified(fd, identity) == raw,
+                frame == raw,
                 Code.INTEGRITY,
                 "existing immutable bytes differ",
             )
+            if verify_frame:
+                validate_object(identity, frame)
             os.fsync(fd)
             self.event("existing-object-synced")
         if sync_directory:
