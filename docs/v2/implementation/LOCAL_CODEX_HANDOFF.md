@@ -10,6 +10,16 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+The reference CLI previews and atomically accepts exact compatible
+selections from independent Topics in fresh stores. The 10,000-file
+in-place probe reached Done after a process kill following exchange.
+Repeated-content Save latency passed the five-second target on the
+latest run. The distinct-content run still exceeded it. Offline archive
+readback recovered one exact old Save using a separate key, and signed
+review survived reviewer device replacement. Git and Jujutsu ran the
+matched composition case. See the current limits and remaining production
+gates in the [local workflow qualification](LOCAL_COMPOSED_WORKFLOW_QUALIFICATION.md).
+
 The managed rebound profile passed a real guest reboot and Btrfs remount
 fixture. A new generation restored and replayed the exact historical result.
 On a third guest boot, Prepared ownership fenced rebind. Ignore-aware
@@ -19,7 +29,7 @@ gated. [Managed restore qualification](M3_M7_DURABLE_WORKFLOW_QUALIFICATION.md#r
 
 Managed Save and exact copy-out passed at 10,000 files and 100 MiB. The latest
 ten-minute idle sample used 0.3395% of one core against the 0.5% target.
-Medium-source capture measured 9.767 s p95 against the five-second target.
+The prior overlapping run measured medium-source capture at 9.767 s p95.
 [Resource records](M3_M7_DURABLE_WORKFLOW_QUALIFICATION.md#managed-resource-checks)
 
 The fresh reference-workflow CLI persists exact signed publication,
@@ -28,7 +38,7 @@ The Git and Jujutsu peer fixtures establish local selection and acceptance
 baselines. Fresh reviewed and archive APIs requalify signed review decisions
 at acceptance COMMIT and pin the completed backup image and its Save roots
 through encrypted acknowledgement. Canonical public controls, production
-custody, native clone and network exchange, composed acceptance, the full
+custody, native clone and network exchange, broader composed acceptance, the full
 agent comparison, and fresh-device archive installation and reclamation
 remain open. [Workflow qualification](M3_M7_DURABLE_WORKFLOW_QUALIFICATION.md)
 
@@ -127,6 +137,6 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. Keep historical profiles and stores separate. Continue M3 with bare-metal qualification, changed ignore rules and the medium-source latency target. Continue M4 with canonical public records and production custody, then M5 with native clone, verified transport and composed acceptance. Use those workflows for the full M6 comparison. Continue M7 with device onboarding and recovery, broader policy qualification, archive key provisioning, fresh-device installation and verified reclamation. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
+4. Keep historical profiles and stores separate. Continue M3 with bare-metal qualification, safe Recovery after reboot, changed ignore rules and distinct-content Save latency. Continue M4 with canonical public records and production custody, then M5 with native clone, verified transport, reviewed composition and reconciliation. Use those workflows for the full M6 comparison. Continue M7 with wider review and membership qualification, recovery-key provisioning, fresh-device installation and verified reclamation. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
