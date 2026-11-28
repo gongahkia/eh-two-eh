@@ -17,6 +17,7 @@ from .reference_acceptance import ComposedIntent
 from .reference_history import accepted_envelope
 from .reference_history_io import read_history, read_history_stream, write_history
 from .reference_https import fetch_artifact
+from .reference_incremental_io import open_incremental, write_incremental
 from .reference_offer_io import (
     read_bootstrap,
     read_bootstrap_stream,
@@ -111,6 +112,11 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     mode.add_argument(
         "--history", action="store_true", help="offer the verified accepted history"
     )
+    offer.add_argument(
+        "--incremental",
+        action="store_true",
+        help="write a history directory with addressable objects",
+    )
     offer.add_argument("--author", type=bytes.fromhex)
     offer.add_argument("--signer-socket", type=Path)
     receive = commands.add_parser(
@@ -120,6 +126,11 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     receive.add_argument("source")
     receive.add_argument(
         "--history", action="store_true", help="admit an accepted history pack"
+    )
+    receive.add_argument(
+        "--incremental",
+        action="store_true",
+        help="receive only missing objects from a history directory",
     )
     receive.add_argument(
         "--record", type=RecordId.from_hex, help="expected exact record"
@@ -218,17 +229,25 @@ def _receive(
         raise ValueError("use an HTTPS URL for network receipt")
     if online and args.record is None:
         raise ValueError("HTTPS receipt requires --record")
+    if args.incremental and not args.history:
+        raise ValueError("incremental transfer requires --history")
     if args.history:
         if args.root is None or args.epoch is None or args.record is None:
             raise ValueError("accepted history requires --root, --epoch and --record")
-        history = (
-            fetch_artifact(args.source, read_history_stream, ca_file=args.ca_file)
-            if online
-            else read_history(Path(args.source))
-        )
-        status = store.receive_history(
-            history, root=args.root, record=args.record, epoch=args.epoch
-        )
+        if args.incremental:
+            with open_incremental(args.source, ca_file=args.ca_file) as (header, fetch):
+                status = store.receive_incremental(
+                    header, fetch, root=args.root, record=args.record, epoch=args.epoch
+                )
+        else:
+            history = (
+                fetch_artifact(args.source, read_history_stream, ca_file=args.ca_file)
+                if online
+                else read_history(Path(args.source))
+            )
+            status = store.receive_history(
+                history, root=args.root, record=args.record, epoch=args.epoch
+            )
         return {
             "status": "ReceivedHistory",
             "record": status.current.record.hex(),
@@ -452,6 +471,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "state": candidate.intent.state.hex(),
             }
         if args.command == "workflow-offer":
+            if args.incremental and not args.history:
+                raise ValueError("incremental transfer requires --history")
             if args.bootstrap or args.history:
                 if args.author is None or args.signer_socket is None:
                     raise ValueError(
@@ -459,9 +480,12 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     )
                 signer = ssh_agent_signer(args.signer_socket, args.author)
                 if args.history:
-                    write_history(
-                        args.destination, store.offer_history(args.record, signer)
-                    )
+                    if args.incremental:
+                        write_incremental(args.destination, store, args.record, signer)
+                    else:
+                        write_history(
+                            args.destination, store.offer_history(args.record, signer)
+                        )
                 else:
                     write_bootstrap(
                         args.destination, store.offer_bootstrap(args.record, signer)

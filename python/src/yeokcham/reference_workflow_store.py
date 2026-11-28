@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -61,7 +62,9 @@ from .reference_history import (
     HistoryCheckpoint,
     HistoryControl,
     HistoryGraph,
+    HistoryHeader,
     HistoryOffer,
+    Resolver,
     SignedAccepted,
     accepted_envelope,
     bound_metadata,
@@ -69,6 +72,8 @@ from .reference_history import (
     parse_control,
     record_state,
     resolve_history,
+    verify_header,
+    verify_incremental_content,
     verify_offer,
 )
 from .reference_history_db import (
@@ -319,7 +324,9 @@ def _reconciliation_inputs(
     trust = _authority(db, repository)
     require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
     assert trust is not None
-    graph = load_graph(db, repository, heads, peer=True, composed=True)
+    graph = load_graph(
+        db, repository, heads, peer=True, composed=True, incremental=True
+    )
     require(
         current.record in graph.accepted,
         Code.INTEGRITY,
@@ -548,6 +555,46 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def offer_history(
         self, current: RecordId, signer: ExternalEd25519Signer
     ) -> HistoryOffer:
+        def prepare(graph: HistoryGraph, trust: AuthorityBundle) -> SnapshotPacket:
+            packet = freeze_history_objects(
+                graph.genesis.state,
+                (record_state(record) for _, record in graph.records),
+                self._metadata._files.read,
+            )
+            graph.verify_records(trust, dict(packet.objects).get)
+            return packet
+
+        header, packet = self._offer_history(current, signer, prepare)
+        return HistoryOffer(
+            header.checkpoint,
+            header.signature,
+            header.authority,
+            header.controls,
+            packet,
+        )
+
+    def offer_incremental(
+        self,
+        current: RecordId,
+        signer: ExternalEd25519Signer,
+        retain: Callable[[StoredObjectId, bytes], None],
+    ) -> HistoryHeader:
+        def prepare(graph: HistoryGraph, trust: AuthorityBundle) -> None:
+            read = self._metadata._files.read
+            verify_incremental_content(graph, read, retain)
+            graph.verify_records(trust, read, incremental=True)
+
+        header, _ = self._offer_history(current, signer, prepare, incremental=True)
+        return header
+
+    def _offer_history[T](
+        self,
+        current: RecordId,
+        signer: ExternalEd25519Signer,
+        prepare: Callable[[HistoryGraph, AuthorityBundle], T],
+        *,
+        incremental: bool = False,
+    ) -> tuple[HistoryHeader, T]:
         store = self._metadata
         require(
             store.profile
@@ -572,22 +619,18 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     heads,
                     peer=peer,
                     composed=self._supports_composition(),
+                    incremental=incremental,
                 )
             require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
             assert trust is not None
             epoch = trust.bundle.heads[0]
             trust.bundle.admission_key(epoch, signer.public_key, Permission.BRANCH)
-            packet = freeze_history_objects(
-                graph.genesis.state,
-                (record_state(record) for _, record in graph.records),
-                store._files.read,
-            )
-            graph.verify_records(trust.bundle, dict(packet.objects).get)
+            prepared = prepare(graph, trust.bundle)
 
         controls = tuple(
             sorted((row for row, _ in graph.records), key=lambda row: row.identity.raw)
         )
-        bound_metadata(trust.records, controls)
+        bound_metadata(trust.records, controls, incremental=incremental)
         checkpoint = HistoryCheckpoint(
             graph.genesis, current, heads, epoch, signer.public_key
         )
@@ -600,10 +643,79 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 or head_set(db, current, peer=peer) != heads
             ):
                 raise StoreError("Stale", "accepted history changed while signing")
-        return HistoryOffer(checkpoint, signature, trust.records, controls, packet)
+        return HistoryHeader(checkpoint, signature, trust.records, controls), prepared
 
     def receive_history(
         self, offer: HistoryOffer, *, root: bytes, record: RecordId, epoch: EpochId
+    ) -> PeerStatus:
+        store = self._metadata
+        graph = verify_offer(
+            offer, repository=store.repository, root=root, current=record, epoch=epoch
+        )
+
+        def retain() -> None:
+            for identity, raw in offer.packet.objects:
+                if not store._files.sync_existing(identity, raw):
+                    store._files.put(identity, len(raw), iter((raw,)))
+            retained = freeze_history_objects(
+                graph.genesis.state,
+                (record_state(item) for _, item in graph.records),
+                store._files.read,
+            )
+            require(
+                retained == offer.packet,
+                Code.INTEGRITY,
+                "durable history closure differs",
+            )
+
+        return self._receive_history(
+            graph, offer, root=root, record=record, retain=retain
+        )
+
+    def receive_incremental(
+        self,
+        header: HistoryHeader,
+        fetch: Resolver,
+        *,
+        root: bytes,
+        record: RecordId,
+        epoch: EpochId,
+    ) -> PeerStatus:
+        store = self._metadata
+        graph, trust = verify_header(
+            header,
+            repository=store.repository,
+            root=root,
+            current=record,
+            epoch=epoch,
+            incremental=True,
+        )
+
+        def read(identity: StoredObjectId) -> bytes | None:
+            retained = store._files.read(identity)
+            return retained if retained is not None else fetch(identity)
+
+        def sync(identity: StoredObjectId, raw: bytes) -> None:
+            if not store._files.sync_existing(identity, raw):
+                store._files.put(identity, len(raw), (raw,))
+                store._event("workflow-history-object-retained")
+
+        def retain() -> None:
+            verify_incremental_content(graph, read, sync)
+            graph.verify_records(trust, store._files.read, incremental=True)
+
+        return self._receive_history(
+            graph, header, root=root, record=record, retain=retain
+        )
+
+    def _receive_history(
+        self,
+        graph: HistoryGraph,
+        offer: HistoryHeader,
+        *,
+        root: bytes,
+        record: RecordId,
+        retain: Callable[[], None],
     ) -> PeerStatus:
         require(
             self._supports_peer_history(),
@@ -611,9 +723,6 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             "accepted history receipt requires the peer profile",
         )
         store = self._metadata
-        graph = verify_offer(
-            offer, repository=store.repository, root=root, current=record, epoch=epoch
-        )
         proof = tuple(sorted(offer.authority))
         with store._reader():
             with store._connection(read_only=False) as db:
@@ -633,19 +742,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     "local authority root differs",
                 )
                 verify_authority_extension(old.bundle.checkpoint, proof)
-            for identity, raw in offer.packet.objects:
-                if not store._files.sync_existing(identity, raw):
-                    store._files.put(identity, len(raw), iter((raw,)))
-            retained = freeze_history_objects(
-                graph.genesis.state,
-                (record_state(item) for _, item in graph.records),
-                store._files.read,
-            )
-            require(
-                retained == offer.packet,
-                Code.INTEGRITY,
-                "durable history closure differs",
-            )
+            retain()
             with store._transaction("workflow-history") as db:
                 _check_generation(db, None if old is None else old.generation)
                 if genesis(db, store.repository) != first:
@@ -677,7 +774,14 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 local = _accepted(db, store.repository)
                 heads = head_set(db, local.record, peer=True)
                 # A union of otherwise admissible packs must still have a usable graph.
-                load_graph(db, store.repository, heads, peer=True, composed=True)
+                load_graph(
+                    db,
+                    store.repository,
+                    heads,
+                    peer=True,
+                    composed=True,
+                    incremental=True,
+                )
                 return PeerStatus(local, heads)
 
     def capture_checkout(self, space: WorkspaceId, record: RecordId) -> CaptureResult:

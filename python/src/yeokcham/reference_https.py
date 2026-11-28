@@ -19,7 +19,11 @@ _TRANSFER_TIMEOUT = 120
 
 
 def fetch_artifact[T](
-    url: str, decode: Callable[[BinaryIO], T], *, ca_file: Path | None = None
+    url: str,
+    decode: Callable[[BinaryIO], T],
+    *,
+    ca_file: Path | None = None,
+    max_bytes: int = MAX_TRANSFER,
 ) -> T:
     require(
         url.isascii() and all(32 < ord(char) < 127 for char in url),
@@ -84,7 +88,7 @@ def fetch_artifact[T](
             assert fields is not None
             remaining = int(fields[0])
             require(
-                1 <= remaining <= MAX_TRANSFER,
+                1 <= remaining <= max_bytes,
                 Code.RESOURCE_LIMIT,
                 "HTTPS artifact size",
             )

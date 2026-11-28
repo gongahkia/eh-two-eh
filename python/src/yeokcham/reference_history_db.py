@@ -92,6 +92,7 @@ def load_graph(
     *,
     peer: bool,
     composed: bool,
+    incremental: bool = False,
 ) -> HistoryGraph:
     root = genesis(db, repository)
     if root is None:
@@ -100,7 +101,7 @@ def load_graph(
     def lookup(identity: RecordId, accepted: bool) -> HistoryControl:
         return control_at(db, identity, accepted, peer=peer, composed=composed)
 
-    graph = HistoryGraph(root, walk(root, heads, lookup))
+    graph = HistoryGraph(root, walk(root, heads, lookup, incremental=incremental))
     require(
         graph.heads == heads, Code.INTEGRITY, "stored accepted head projection differs"
     )

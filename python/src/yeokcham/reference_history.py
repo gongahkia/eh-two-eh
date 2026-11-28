@@ -1,8 +1,10 @@
 """Verify portable, bounded accepted history before installing it on a peer."""
 
 import hashlib
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 
 from . import codec, content
 from .acceptance_reference import SignedAcceptance
@@ -37,7 +39,12 @@ HISTORY_CAPABILITIES = codec.encode(
 MAX_CONTROLS = 256
 MAX_CONTROL_BYTES = 2 * 1024 * 1024
 MAX_HISTORY_METADATA = 2 * 1024 * 1024 - 16384
+MAX_INCREMENTAL_CONTROLS = 8192
+MAX_INCREMENTAL_METADATA = 16 * 1024 * 1024
+MAX_INCREMENTAL_OBJECTS = 262144
+MAX_INCREMENTAL_BYTES = 4 * 1024 * 1024 * 1024
 _MAX_HISTORY_PATHS = 262144
+_MAX_INCREMENTAL_PATH_WORK = 4 * 1024 * 1024
 
 Resolver = Callable[[StoredObjectId], bytes | None]
 SignedAccepted = SignedAcceptance | SignedComposition | SignedReconciliation
@@ -123,23 +130,34 @@ class HistoryControl:
 
 
 @dataclass(frozen=True)
-class HistoryOffer:
+class HistoryHeader:
     checkpoint: HistoryCheckpoint
     signature: bytes
     authority: tuple[bytes, ...]
     controls: tuple[HistoryControl, ...]
+
+
+@dataclass(frozen=True)
+class HistoryOffer(HistoryHeader):
     packet: SnapshotPacket
 
 
 def bound_metadata(
-    authority: tuple[bytes, ...], controls: tuple[HistoryControl, ...]
+    authority: tuple[bytes, ...],
+    controls: tuple[HistoryControl, ...],
+    *,
+    incremental: bool = False,
 ) -> None:
     # The framing limit includes the checkpoint, signature and structural overhead.
     require(
         len(authority) <= 128
-        and len(controls) <= MAX_CONTROLS
+        and len(controls) <= (MAX_INCREMENTAL_CONTROLS if incremental else MAX_CONTROLS)
         and sum(map(len, authority)) + sum(len(row.wire) for row in controls)
-        <= MAX_HISTORY_METADATA,
+        <= (
+            MAX_INCREMENTAL_METADATA - 512 * 1024
+            if incremental
+            else MAX_HISTORY_METADATA
+        ),
         Code.RESOURCE_LIMIT,
         "accepted history metadata budget",
     )
@@ -219,6 +237,8 @@ def walk(
     genesis: VerifiedBasis,
     heads: tuple[RecordId, ...],
     lookup: Callable[[RecordId, bool], HistoryControl],
+    *,
+    incremental: bool = False,
 ) -> tuple[tuple[HistoryControl, Parsed], ...]:
     """Return exact dependencies before dependents, with a bounded DFS."""
     seen = {genesis.record: True}
@@ -241,7 +261,8 @@ def walk(
             continue
         require(identity not in active, Code.INTEGRITY, "cyclic accepted history")
         require(
-            len(seen) + len(active) <= MAX_CONTROLS,
+            len(seen) + len(active)
+            <= (MAX_INCREMENTAL_CONTROLS if incremental else MAX_CONTROLS),
             Code.RESOURCE_LIMIT,
             "accepted record budget",
         )
@@ -253,7 +274,7 @@ def walk(
         )
         size += len(row.wire)
         require(
-            size <= MAX_CONTROL_BYTES,
+            size <= (MAX_INCREMENTAL_METADATA if incremental else MAX_CONTROL_BYTES),
             Code.RESOURCE_LIMIT,
             "accepted control byte budget",
         )
@@ -266,6 +287,63 @@ def walk(
 
 def record_state(record: Parsed) -> SnapshotId:
     return record.state if isinstance(record, AcceptedRecord) else record.intent.state
+
+
+def verify_incremental_content(
+    graph: "HistoryGraph",
+    read: Resolver,
+    retain: Callable[[StoredObjectId, bytes], None],
+) -> None:
+    """Walk verified State references and retain each addressed object once."""
+    seen: set[StoredObjectId] = set()
+    total = visits = paths = 0
+    recent: OrderedDict[StoredObjectId, bytes] = OrderedDict()
+
+    def cached(identity: StoredObjectId) -> bytes | None:
+        nonlocal total
+        if identity in recent:
+            recent.move_to_end(identity)
+            return recent[identity]
+        raw = read(identity)
+        if raw is not None and identity not in seen:
+            total += len(raw)
+            require(
+                len(seen) < MAX_INCREMENTAL_OBJECTS and total <= MAX_INCREMENTAL_BYTES,
+                Code.RESOURCE_LIMIT,
+                "incremental history object closure budget",
+            )
+            codec.unpack(raw, identity)
+            retain(identity, raw)
+            seen.add(identity)
+        if raw is not None and len(raw) <= 256 * 1024:
+            recent[identity] = raw
+            if len(recent) > 16:
+                recent.popitem(last=False)
+        return raw
+
+    def bounded(identity: StoredObjectId) -> bytes | None:
+        nonlocal visits
+        visits += 1
+        require(
+            visits <= 4 * 1024 * 1024,
+            Code.RESOURCE_LIMIT,
+            "incremental history object walk budget",
+        )
+        return cached(identity)
+
+    verify = content.Verifier(
+        bounded, limits=content.Limits(entries=_MAX_HISTORY_PATHS)
+    )
+    states = dict.fromkeys(
+        (graph.genesis.state, *(record_state(item) for _, item in graph.records))
+    )
+    for state in states:
+        paths += len(verify.snapshot(state, max_file_bytes=0))
+        require(
+            paths <= _MAX_INCREMENTAL_PATH_WORK,
+            Code.RESOURCE_LIMIT,
+            "incremental history path budget",
+        )
 
 
 def freeze_history_objects(
@@ -337,7 +415,9 @@ class HistoryGraph:
         }
         return ordered(self.accepted.keys() - parents)
 
-    def verify_records(self, trust: AuthorityBundle, read: Resolver) -> None:
+    def verify_records(
+        self, trust: AuthorityBundle, read: Resolver, *, incremental: bool = False
+    ) -> None:
         repo = self.genesis.repository
         states = {self.genesis.record: self.genesis.state}
         candidates: dict[RecordId, SignedCandidate] = {}
@@ -347,8 +427,22 @@ class HistoryGraph:
         structures: dict[SnapshotId, dict[Path, content.Entry]] = {}
         paths = 0
 
+        @lru_cache(maxsize=2)
+        def incremental_structure(identity: SnapshotId) -> dict[Path, content.Entry]:
+            nonlocal paths
+            snapshot = verifier.snapshot_structure(identity)
+            paths += len(snapshot)
+            require(
+                paths <= 2 * _MAX_INCREMENTAL_PATH_WORK,
+                Code.RESOURCE_LIMIT,
+                "incremental history structure budget",
+            )
+            return snapshot
+
         def structure(identity: SnapshotId) -> dict[Path, content.Entry]:
             nonlocal paths
+            if incremental:
+                return incremental_structure(identity)
             if identity not in structures:
                 snapshot = verifier.snapshot_structure(identity)
                 paths += len(snapshot)
@@ -540,21 +634,21 @@ def resolve_history(
     return result, state, objects
 
 
-def verify_offer(
-    offer: HistoryOffer,
+def verify_header(
+    offer: HistoryHeader,
     *,
     repository: RepositoryId,
     root: bytes,
     current: RecordId,
     epoch: EpochId,
-) -> HistoryGraph:
+    incremental: bool = False,
+) -> tuple[HistoryGraph, AuthorityBundle]:
     checkpoint = offer.checkpoint
-    bound_metadata(offer.authority, offer.controls)
+    bound_metadata(offer.authority, offer.controls, incremental=incremental)
     require(
         checkpoint.genesis.repository == repository
         and checkpoint.current == current
-        and checkpoint.epoch == epoch
-        and offer.packet.state == checkpoint.genesis.state,
+        and checkpoint.epoch == epoch,
         Code.INTEGRITY,
         "history checkpoint differs from pinned repository, head or epoch",
     )
@@ -576,7 +670,8 @@ def verify_offer(
         return by_id[identity]
 
     graph = HistoryGraph(
-        checkpoint.genesis, walk(checkpoint.genesis, checkpoint.heads, lookup)
+        checkpoint.genesis,
+        walk(checkpoint.genesis, checkpoint.heads, lookup, incremental=incremental),
     )
     require(
         len(graph.records) == len(by_id)
@@ -585,6 +680,25 @@ def verify_offer(
         Code.INTEGRITY,
         "history closure or advertised heads differ",
     )
+    return graph, trust
+
+
+def verify_offer(
+    offer: HistoryOffer,
+    *,
+    repository: RepositoryId,
+    root: bytes,
+    current: RecordId,
+    epoch: EpochId,
+) -> HistoryGraph:
+    graph, trust = verify_header(
+        offer, repository=repository, root=root, current=current, epoch=epoch
+    )
+    require(
+        offer.packet.state == graph.genesis.state,
+        Code.INTEGRITY,
+        "history packet genesis State differs",
+    )
     require(
         len(offer.packet.objects) <= _MAX_OBJECTS,
         Code.RESOURCE_LIMIT,
@@ -592,7 +706,7 @@ def verify_offer(
     )
     read = dict(offer.packet.objects)
     packet = freeze_history_objects(
-        checkpoint.genesis.state,
+        graph.genesis.state,
         (record_state(record) for _, record in graph.records),
         read.get,
     )
