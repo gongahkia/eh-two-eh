@@ -8,6 +8,7 @@ from typing import Self
 
 from . import _attachment_linux as native
 from . import codec, restore_prepared_schema
+from . import observation as obs
 from .attached_observation import observe_attached
 from .attachment_control import NativeKey
 from .attachment_reader import _AttachmentMetadata
@@ -143,6 +144,9 @@ def _stage_inputs(
         hidden_on_restore=hidden_leaves(
             saved.working, metadata._files.read, prior, rules
         ),
+        revealed_on_restore=hidden_leaves(
+            saved.target, metadata._files.read, rules, prior
+        ),
     )
 
 
@@ -265,10 +269,22 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
         # A rule can hide an existing leaf without deleting or moving it.
         paths = tuple(action for action in paths if action.path not in hidden)
         affected = tuple(path for path in affected if path not in hidden)
+    revealed = inputs.revealed_on_restore
+    if revealed:
+        if not revealed <= {action.path for action in paths if action.before is None}:
+            raise ContentError(
+                Code.INTEGRITY, "retained rules reveal a leaf under a restore action"
+            )
+        # Publish the matching programs before creating formerly ignored leaves.
+        paths = tuple(sorted(paths, key=lambda action: action.path[-1] != obs._IGNORE))
     if inputs.limits != DEFAULT_LIMITS:
         check_stage_capacity(paths, resolve)
     check_fixed_scope(
-        inputs.ignore_rules, paths, target, before_rules=inputs.before_rules
+        inputs.ignore_rules,
+        paths,
+        target,
+        before_rules=inputs.before_rules,
+        revealed=revealed,
     )
     check_observation_budget(inputs, working, target, paths)
     return _Scope(working, target, paths, affected)

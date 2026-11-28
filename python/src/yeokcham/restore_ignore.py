@@ -56,6 +56,7 @@ def check_fixed_scope(
     target: StageState,
     *,
     before_rules: obs.FixedRules | None = None,
+    revealed: frozenset[obs.RawPath] = frozenset(),
 ) -> None:
     if rules is None:
         return
@@ -109,7 +110,7 @@ def check_fixed_scope(
             visible = _visibility(program, budget=budget)
             for path, entry in target.entries.items():
                 require(
-                    visible(path, entry.mode == 3),
+                    visible(path, entry.mode == 3) or path in revealed,
                     Code.INTEGRITY,
                     "retained restore rules changed visibility of the target",
                 )
@@ -185,6 +186,7 @@ def check_rule_visibility(
     *,
     paths: tuple[ActionPath, ...] = (),
     hidden: frozenset[obs.RawPath] = frozenset(),
+    revealed: frozenset[obs.RawPath] = frozenset(),
 ) -> None:
     if before == after:
         return
@@ -198,7 +200,8 @@ def check_rule_visibility(
     original = _visibility(before, budget=budget)
     for entry in evidence.entries:
         require(
-            original(entry.path, entry.byte_digest is None),
+            original(entry.path, entry.byte_digest is None)
+            or (entry.byte_digest is not None and entry.path in revealed),
             Code.INTEGRITY,
             "retained restore rules changed visibility of a working entry",
         )

@@ -271,6 +271,7 @@ class NativeApplication:
                     self.inputs.ignore_rules,
                     observed.evidence,
                     hidden=self.inputs.hidden_on_restore,
+                    revealed=self.inputs.revealed_on_restore,
                 )
             state = load_state(
                 observed.snapshot, observed.resolve, limits=self.inputs.limits
@@ -419,23 +420,6 @@ class NativeApplication:
         rules = self.inputs.ignore_rules
         prior = self.inputs.before_rules
         base = action.path[:-1]
-        if (
-            action.path[-1] == obs._IGNORE
-            and rules is not None
-            and prior is not None
-            and rules[base] != prior[base]
-        ):
-            observed = pre.observation
-            actual = retained_rules(
-                observed.snapshot, observed.resolve, include_inert=True
-            )
-            assert actual is not None
-            check_rule_visibility(
-                actual,
-                actual | {base: rules[base]},
-                observed.evidence,
-                hidden=self.inputs.hidden_on_restore,
-            )
         for depth, directory in enumerate(ancestors):
             _check_restore_rules(
                 directory,
@@ -458,6 +442,47 @@ class NativeApplication:
                 continue
             if stat.S_ISDIR(mode):
                 self._check_tree(parent, name, sample)
+
+        if (
+            action.path[-1] == obs._IGNORE
+            and rules is not None
+            and prior is not None
+            and rules[base] != prior[base]
+        ):
+            observed = pre.observation
+            actual = retained_rules(
+                observed.snapshot, observed.resolve, include_inert=True
+            )
+            assert actual is not None
+            check_rule_visibility(
+                actual,
+                actual | {base: rules[base]},
+                observed.evidence,
+                hidden=self.inputs.hidden_on_restore,
+            )
+            self._check_rule_inventory(observed.evidence)
+
+    def _check_rule_inventory(self, evidence: obs.ObservationEvidence) -> None:
+        # Directory stamps cover late additions and removals of ignored names.
+        members: dict[obs.RawPath, list[obs.ObservedEntry]] = {}
+        for entry in evidence.entries:
+            if entry.byte_digest is None or entry.path[-1] == obs._IGNORE:
+                members.setdefault(entry.path[:-1], []).append(entry)
+
+        def check(parent: int, path: obs.RawPath, stamp: obs.NativeStamp) -> None:
+            obs._same(obs._stamp(os.fstat(parent)), stamp, path)
+            for entry in members.get(path, ()):
+                directory = entry.byte_digest is None
+                flags = linux.DIRECTORY if directory else linux.PIN
+                with obs._fd(linux.open_at(parent, entry.path[-1], flags)) as member:
+                    if directory:
+                        check(member, entry.path, entry.stamp)
+                    else:
+                        obs._same(obs._stamp(os.fstat(member)), entry.stamp, entry.path)
+            obs._same(obs._stamp(os.fstat(parent)), stamp, path)
+
+        with self.binding() as chain:
+            check(chain[-1], (), evidence.root)
 
     def advance(self, action: RestoreAction, proof_serial: int) -> AppliedPair:
         event = self.metadata._event

@@ -413,6 +413,79 @@ def test_restore_hides_retained_working_leaf_without_moving_it(tmp_path):
         assert store.save_attached(SPACE, b"still-exact").snapshot == target.snapshot
 
 
+@pytest.mark.parametrize("preexisting", [True, False])
+def test_restore_reveals_a_target_leaf_only_into_an_absent_path(tmp_path, preexisting):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rule = work / ".yeokchamignore"
+        target_rules = b"*.log\n"
+        working_rules = target_rules + b"/.a*\n"
+        leaf = work / ".aaa"
+        rule.write_bytes(target_rules)
+        leaf.write_bytes(b"target content")
+        target = store.save_attached(SPACE, b"target")
+        rule.write_bytes(working_rules)
+        if preexisting:
+            leaf.write_bytes(b"unselected content")
+        else:
+            leaf.unlink()
+        store.save_attached(SPACE, b"working")
+
+        if preexisting:
+            inode = leaf.stat().st_ino
+            with pytest.raises(
+                StoreError, match="changed visibility of an ignored entry"
+            ):
+                stage(store, path, work, attachment, target)
+            assert leaf.stat().st_ino == inode
+            assert leaf.read_bytes() == b"unselected content"
+            assert rule.read_bytes() == working_rules
+            return
+
+        planned = stage(store, path, work, attachment, target)
+        assert len(planned.staged.actions) == 2
+        planned.prepare()
+        planned.begin()
+        late = work / ".added"
+
+        def appear(event):
+            if event == "restore-action-before-rename":
+                late.write_bytes(b"new ignored work")
+
+        store._metadata.fault = appear
+        paused = planned.apply(2)
+        store._metadata.fault = None
+        assert paused.pair is None
+        assert rule.read_bytes() == working_rules
+        assert not leaf.exists()
+        assert late.read_bytes() == b"new ignored work"
+        late.unlink()
+        resumed = store.resume_applying(
+            SPACE, key=planned.key, expected_serial=paused.operation.progress.serial
+        )
+        serial = resumed.progress.serial
+        for index, _ in enumerate(planned.staged.actions):
+            applied = planned.apply(serial)
+            assert applied.pair is not None
+            serial = applied.operation.progress.serial
+            if index == 0:
+                assert rule.read_bytes() == target_rules
+                assert not leaf.exists()
+        planned.materialize(serial)
+        planned.commit(serial + 1)
+        assert (
+            planned.complete(serial + 2).operation.progress.phase
+            is OperationPhase.COMPLETED
+        )
+        assert leaf.read_bytes() == b"target content"
+        assert rule.read_bytes() == target_rules
+        assert store.save_attached(SPACE, b"still-exact").snapshot == target.snapshot
+
+
 def test_restore_refuses_to_reveal_private_work_between_rule_exchanges(tmp_path):
     with attached(tmp_path, store_type=ReboundRestoreStore) as (
         store,
