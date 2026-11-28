@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import _observation_linux as linux
-from . import archive_workflow_schema, review_composed_schema, review_workflow_schema
+from . import (
+    archive_workflow_schema,
+    governed_workflow_schema,
+    review_composed_schema,
+    review_workflow_schema,
+)
 from .archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId
 from .archive_receipt import ArchiveCompletion, _recover_archive
 from .attachment_writer import _RENAME_NOREPLACE
@@ -154,6 +159,7 @@ def _read_image(raw: bytes, repo: RepositoryId, expected: ArchiveHistory) -> _Hi
         module.PROFILE: module.expected_schema
         for module in (
             archive_workflow_schema,
+            governed_workflow_schema,
             review_workflow_schema,
             review_composed_schema,
         )

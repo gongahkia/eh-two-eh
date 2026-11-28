@@ -23,6 +23,7 @@ from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
 from yeokcham.detached_store import DetachedStore
 from yeokcham.errors import ContentError
+from yeokcham.governed_workflow_store import GovernedWorkflowStore
 from yeokcham.object_files import StoreError
 from yeokcham.snapshot_packet import freeze_snapshot
 
@@ -58,14 +59,21 @@ def test_archive_install_refuses_pending_state_outside_verified_coverage(tmp_pat
         assert member.read_bytes() == b"still private and pending"
 
 
-def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_path):
+@pytest.mark.parametrize(
+    "store_type",
+    [ArchiveWorkflowStore, GovernedWorkflowStore],
+    ids=["archive", "governed"],
+)
+def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
+    tmp_path, store_type
+):
     signer = external_signer(tmp_path / "receipt.pem")
     scope = ArchiveScope(
         AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
     )
     key = b"backup"
     epoch_key = bytes(range(32))
-    with attached(tmp_path / "repo", store_type=ArchiveWorkflowStore) as (
+    with attached(tmp_path / "repo", store_type=store_type) as (
         store,
         path,
         work,
@@ -94,7 +102,7 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
         def interrupt(event):
             if event == "archive-image-copied":
                 member.write_bytes(b"later live bytes")
-                with ArchiveWorkflowStore.open(path, REPO) as writer:
+                with store_type.open(path, REPO) as writer:
                     assert (
                         writer.save_attached(SPACE, b"newer").capture.sequence
                         == old.capture.sequence + 1
@@ -106,7 +114,7 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
         with pytest.raises(StoreError, match="UncertainCommit"):
             store.prepare_archive(key, scope, signer.public_key)
 
-    with ArchiveWorkflowStore.open(path, REPO) as reopened:
+    with store_type.open(path, REPO) as reopened:
         prepared = reopened.prepare_archive(key, scope, signer.public_key)
         assert tuple(item.capture for item in prepared.history.saves) == (
             first.capture,
@@ -184,7 +192,7 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
                 read=encrypted.get,
             )
 
-    with ArchiveWorkflowStore.open(path, REPO) as reopened:
+    with store_type.open(path, REPO) as reopened:
         replay = reopened.complete_archive(
             key,
             signature=signature,
