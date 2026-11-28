@@ -30,7 +30,7 @@ from .candidate_reference import (
     stage_candidate,
 )
 from .composition import Path as RawPath
-from .detached_store import UnknownProfile
+from .detached_store import SpaceState, UnknownProfile
 from .errors import Code, ContentError, require
 from .identities import (
     CaptureId,
@@ -48,7 +48,7 @@ from .managed_rebind import (
 )
 from .normalization import Result
 from .object_files import StoreError
-from .private_store import _key
+from .private_store import CaptureResult, _key
 from .public_projection import Selection, project_public
 from .publication_preview import SavedPublicationPreview
 from .reference_acceptance import ComposedIntent, SignedComposition
@@ -675,6 +675,51 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 # A union of otherwise admissible packs must still have a usable graph.
                 load_graph(db, store.repository, heads, peer=True, composed=True)
                 return PeerStatus(local, heads)
+
+    def capture_checkout(self, space: WorkspaceId, record: RecordId) -> CaptureResult:
+        require(
+            self._supports_peer_history(),
+            Code.UNSUPPORTED,
+            "checkout needs the peer profile",
+        )
+        store = self._metadata
+        with store._writer(space):
+            with store._transaction("workflow-checkout") as db:
+                basis = self._basis(db, BasisKind.ACCEPTED, record)
+                bound = db.execute(
+                    "SELECT record FROM workflow_checkout WHERE space=?", (space.raw,)
+                ).fetchone()
+                if bound is None:
+                    if db.execute(
+                        "SELECT 1 FROM space WHERE id=?", (space.raw,)
+                    ).fetchone():
+                        raise StoreError(
+                            "RequestMismatch", "checkout needs a fresh detached Space"
+                        )
+                    db.execute("INSERT INTO space(id) VALUES(?)", (space.raw,))
+                    db.execute(
+                        "INSERT INTO workflow_checkout VALUES(?,?)",
+                        (space.raw, record.raw),
+                    )
+                elif bound != (record.raw,):
+                    raise StoreError(
+                        "RequestMismatch",
+                        "checkout Space names another accepted record",
+                    )
+                if db.execute(
+                    "SELECT 1 FROM attachment_claim WHERE space=?", (space.raw,)
+                ).fetchone():
+                    raise StoreError(
+                        "RequestMismatch", "checkout Space has an attachment claim"
+                    )
+            return store._append_capture_locked(
+                space,
+                basis.state,
+                store._files.read,
+                expected=SpaceState(space, 0, None, 0),
+                key=b"yeokcham/reference/checkout/v1\0" + record.raw,
+                reuse_existing=True,
+            )
 
     def _basis(
         self, db: sqlite3.Connection, kind: BasisKind, record: RecordId

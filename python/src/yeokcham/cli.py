@@ -27,7 +27,7 @@ from .copy_out_recovery_store import (
 )
 from .detached_store import SpaceState
 from .errors import Code, ContentError
-from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
 from .ignore_inspection import explain_ignore, ignore_path
 from .local_inspection import (
     compare_saves,
@@ -49,6 +49,7 @@ from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
 from .observation import ObservationRefused
 from .private_store import CaptureResult
+from .reference_workflow_store import ReferenceWorkflowStore
 from .restore_apply_control import RestoreConfirmation, decode_action
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _at_serial, _lookup_operation
@@ -152,9 +153,17 @@ def _parser() -> argparse.ArgumentParser:
     cancel.add_argument("--serial", required=True, type=int)
 
     copy_plan = command(
-        "copy-out-plan", "plan an exact Save at an absent destination", key=True
+        "copy-out-plan",
+        "plan an exact Save or accepted record at an absent destination",
+        key=True,
     )
-    copy_plan.add_argument("--save", required=True, type=int)
+    copy_source = copy_plan.add_mutually_exclusive_group(required=True)
+    copy_source.add_argument("--save", type=int)
+    copy_source.add_argument(
+        "--record",
+        type=RecordId.from_hex,
+        help="accepted record in a new detached Space",
+    )
     copy_plan.add_argument("--destination", required=True, type=os.fsencode)
     command(
         "copy-out", "confirm, publish and complete a copy-out", key=True
@@ -700,10 +709,19 @@ def _write(
             )
             return _restore_status(cancelled.operation)
         case "copy-out-plan":
-            target = CaptureId(space, args.save)
+            if args.record is None:
+                target = CaptureId(space, args.save)
+                state = _capture_state(reader, target)
+            else:
+                if not isinstance(store, ReferenceWorkflowStore):
+                    raise ValueError(
+                        "accepted-record copy-out requires the reference-workflow profile"
+                    )
+                checkout = store.capture_checkout(space, args.record)
+                target, state = checkout.capture, checkout.snapshot
             plan = store.plan_copy_out(
                 target,
-                target_state=_capture_state(reader, target),
+                target_state=state,
                 destination=args.destination,
                 key=key,
             )

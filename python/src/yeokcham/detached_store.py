@@ -100,6 +100,7 @@ Write = Literal[
     "workflow-bootstrap",
     "workflow-history",
     "workflow-reconcile",
+    "workflow-checkout",
     "workflow-seed",
     "workflow-reserve",
     "workflow-publish",
