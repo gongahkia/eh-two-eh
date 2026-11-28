@@ -6,14 +6,16 @@ import stat
 from pathlib import Path
 
 from . import codec
-from .acceptance_reference import AcceptanceIntent, SignedAcceptance
+from .acceptance_reference import AcceptanceIntent
 from .authority_bundle import EpochId
 from .candidate_reference import BasisKind, TopicId, VerifiedBasis
 from .errors import Code, require
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
 from .public_projection import Selection
-from .reference_acceptance import MAX_BYTES, ComposedIntent, SignedComposition
+from .reference_acceptance import ComposedIntent
+from .reference_history import accepted_envelope
+from .reference_history_io import read_history, read_history_stream, write_history
 from .reference_https import fetch_artifact
 from .reference_offer_io import (
     read_bootstrap,
@@ -23,6 +25,7 @@ from .reference_offer_io import (
     write_bootstrap,
     write_offer,
 )
+from .reference_reconcile import MAX_RECONCILE_BYTES, ReconcileIntent
 from .reference_workflow_store import ReferenceWorkflowReader, ReferenceWorkflowStore
 from .review_policy import DecisionKind
 from .review_reference import ReviewStatement
@@ -46,6 +49,14 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         "workflow-status", help="show the accepted State or preview exact selections"
     )
     status.add_argument("--select", action="append", type=RecordId.from_hex, default=[])
+    status.add_argument(
+        "--reconcile",
+        action="store_true",
+        help="preview the exact known accepted-head join",
+    )
+    status.add_argument(
+        "--choose", action="append", type=os.fsencode, default=[], metavar="PATH=HEAD"
+    )
     status.add_argument("--epoch", type=EpochId.from_hex)
     status.add_argument("--author", type=bytes.fromhex)
     trust = commands.add_parser(
@@ -93,8 +104,12 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     )
     offer.add_argument("record", type=RecordId.from_hex)
     offer.add_argument("destination", type=Path)
-    offer.add_argument(
+    mode = offer.add_mutually_exclusive_group()
+    mode.add_argument(
         "--bootstrap", action="store_true", help="offer the signed initial basis"
+    )
+    mode.add_argument(
+        "--history", action="store_true", help="offer the verified accepted history"
     )
     offer.add_argument("--author", type=bytes.fromhex)
     offer.add_argument("--signer-socket", type=Path)
@@ -104,13 +119,16 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     )
     receive.add_argument("source")
     receive.add_argument(
+        "--history", action="store_true", help="admit an accepted history pack"
+    )
+    receive.add_argument(
         "--record", type=RecordId.from_hex, help="expected exact record"
     )
     receive.add_argument(
-        "--root", type=bytes.fromhex, help="independently pinned bootstrap root"
+        "--root", type=bytes.fromhex, help="independently pinned authority root"
     )
     receive.add_argument(
-        "--epoch", type=EpochId.from_hex, help="independently pinned bootstrap epoch"
+        "--epoch", type=EpochId.from_hex, help="independently pinned authority epoch"
     )
     receive.add_argument("--ca-file", type=Path)
     accept = commands.add_parser(
@@ -200,6 +218,23 @@ def _receive(
         raise ValueError("use an HTTPS URL for network receipt")
     if online and args.record is None:
         raise ValueError("HTTPS receipt requires --record")
+    if args.history:
+        if args.root is None or args.epoch is None or args.record is None:
+            raise ValueError("accepted history requires --root, --epoch and --record")
+        history = (
+            fetch_artifact(args.source, read_history_stream, ca_file=args.ca_file)
+            if online
+            else read_history(Path(args.source))
+        )
+        status = store.receive_history(
+            history, root=args.root, record=args.record, epoch=args.epoch
+        )
+        return {
+            "status": "ReceivedHistory",
+            "record": status.current.record.hex(),
+            "state": status.current.state.hex(),
+            "heads": [head.hex() for head in status.heads],
+        }
     if args.root is not None or args.epoch is not None:
         if args.root is None or args.epoch is None or args.record is None:
             raise ValueError("bootstrap requires --root, --epoch and --record")
@@ -223,6 +258,49 @@ def _receive(
     )
     record = store.receive(offer, expected=args.record)
     return {"status": "Received", "record": record.hex()}
+
+
+def _reconcile_preview(
+    reader: ReferenceWorkflowReader,
+    args: argparse.Namespace,
+) -> dict[str, object]:
+    if args.select or (args.epoch is None) != (args.author is None):
+        raise ValueError(
+            "reconciliation uses all known heads and signing requires both --epoch and --author"
+        )
+    choices = []
+    for choice in args.choose:
+        path, separator, value = choice.rpartition(b"=")
+        if not separator:
+            raise ValueError("reconciliation choices use PATH=HEAD")
+        choices.append((ignore_path(path), RecordId.from_hex(value.decode("ascii"))))
+    preview = reader.preview_reconciliation(tuple(choices))
+    response: dict[str, object] = {
+        "status": preview.result.status,
+        "record": preview.status.current.record.hex(),
+        "heads": [item.hex() for item in preview.status.heads],
+    }
+    if preview.result.reason:
+        response["reason"] = preview.result.reason
+    if preview.result.conflicts:
+        response["conflicts"] = [
+            {"path": os.fsdecode(raw), "path_hex": raw.hex()}
+            for context in preview.result.conflicts
+            for raw in (b"/".join(context.path),)
+        ]
+    if preview.state is not None:
+        response["state"] = preview.state.hex()
+        if args.epoch is not None:
+            intent = ReconcileIntent(
+                args.repository,
+                preview.status.heads,
+                preview.state,
+                preview.choices,
+                args.epoch,
+                args.author,
+            )
+            response["signing_bytes_hex"] = intent.signing_bytes().hex()
+    return response
 
 
 def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, object]:
@@ -263,6 +341,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     store_type = ReviewWorkflowStore if reviewed else ReferenceWorkflowStore
     if args.command == "workflow-status":
         with reader_type.open(args.store, args.repository) as reader:
+            if args.reconcile:
+                return _reconcile_preview(reader, args)
+            if args.choose:
+                raise ValueError("status --choose requires --reconcile")
             if args.select:
                 if (args.epoch is None) != (args.author is None):
                     raise ValueError("signing requires both --epoch and --author")
@@ -322,7 +404,15 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 return reply
             if args.epoch is not None or args.author is not None:
                 raise ValueError("signing requires --select")
-            basis = reader.accepted()
+            peers = reader.peer_status()
+            basis = peers.current
+            if peers.heads != (basis.record,):
+                return {
+                    "status": "Diverged" if len(peers.heads) > 1 else "Behind",
+                    "record": basis.record.hex(),
+                    "state": basis.state.hex(),
+                    "heads": [head.hex() for head in peers.heads],
+                }
         return {
             "status": "Accepted",
             "record": basis.record.hex(),
@@ -362,28 +452,37 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "state": candidate.intent.state.hex(),
             }
         if args.command == "workflow-offer":
-            if args.bootstrap:
+            if args.bootstrap or args.history:
                 if args.author is None or args.signer_socket is None:
                     raise ValueError(
-                        "bootstrap offer requires --author and --signer-socket"
+                        "bootstrap and history offers require --author and --signer-socket"
                     )
                 signer = ssh_agent_signer(args.signer_socket, args.author)
-                write_bootstrap(
-                    args.destination, store.offer_bootstrap(args.record, signer)
-                )
+                if args.history:
+                    write_history(
+                        args.destination, store.offer_history(args.record, signer)
+                    )
+                else:
+                    write_bootstrap(
+                        args.destination, store.offer_bootstrap(args.record, signer)
+                    )
             else:
                 if args.author is not None or args.signer_socket is not None:
-                    raise ValueError("offer signer options require --bootstrap")
+                    raise ValueError(
+                        "offer signer options require --bootstrap or --history"
+                    )
                 write_offer(args.destination, store.offer(args.record))
             return {"status": "Offered", "record": args.record.hex()}
         if args.command == "workflow-receive":
             return _receive(store, args)
         if args.command == "workflow-accept":
-            raw = _small_file(args.source, MAX_BYTES)
+            raw = _small_file(args.source, MAX_RECONCILE_BYTES)
             if args.signer_socket is not None:
-                parsed = ComposedIntent.decode_if_composed(
-                    raw
-                ) or AcceptanceIntent.decode(raw)
+                parsed = (
+                    ReconcileIntent.decode_if_reconcile(raw)
+                    or ComposedIntent.decode_if_composed(raw)
+                    or AcceptanceIntent.decode(raw)
+                )
                 basis = store.accept_intent(
                     args.key,
                     parsed,
@@ -392,9 +491,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             else:
                 if args.signature is not None:
                     raw = codec.encode([raw, _small_file(args.signature, 64)])
-                signed = SignedComposition.decode_if_composed(
-                    raw
-                ) or SignedAcceptance.decode(raw)
+                signed = accepted_envelope(raw)
                 basis = store.accept(args.key, signed)
             return {
                 "status": "Accepted",

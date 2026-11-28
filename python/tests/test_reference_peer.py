@@ -14,17 +14,20 @@ from test_public_projection import state
 from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE, attached
 from yeokcham import content, reference_https
+from yeokcham.acceptance_reference import AcceptanceIntent, SignedAcceptance
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
 from yeokcham.errors import ContentError
 from yeokcham.identities import RecordId
 from yeokcham.public_projection import Selection
+from yeokcham.reference_history_io import write_history
 from yeokcham.reference_offer_io import (
     read_bootstrap,
     read_bootstrap_stream,
     write_bootstrap,
     write_offer,
 )
+from yeokcham.reference_reconcile import ReconcileIntent, SignedReconciliation
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
 
@@ -72,6 +75,20 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
         assert all(b"private scratch" not in raw for _, raw in offer.packet.objects)
         assert all(b"private scratch" not in raw for _, raw in boot.packet.objects)
         write_offer(remote / "candidate", offer)
+        intent = AcceptanceIntent(
+            genesis,
+            candidate.identity,
+            candidate.intent.state,
+            epoch,
+            member.public_key,
+        )
+        accepted = source.accept(
+            b"accepted",
+            SignedAcceptance(intent, member.sign_exact(intent.signing_bytes())),
+        )
+        history = source.offer_history(accepted.record, member)
+        assert all(b"private scratch" not in raw for _, raw in history.packet.objects)
+        write_history(remote / "history", history)
 
     cert, key = tmp_path / "fixture.crt", tmp_path / "fixture.key"
     subprocess.run(
@@ -227,6 +244,62 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
             )
             assert cli(recipient, "workflow-status")["record"] == genesis.record.hex()
             assert cli(recipient, "space-list")["spaces"] == []
+            clone = tmp_path / "established-clone"
+            cli(clone, "init")
+            clone_args = (
+                "workflow-receive",
+                origin + "/history",
+                "--history",
+                "--ca-file",
+                cert,
+                "--root",
+                root.public_key.hex(),
+                "--epoch",
+                epoch.hex(),
+                "--record",
+            )
+            assert (
+                cli(clone, *clone_args, genesis.record.hex(), rc=1)["code"]
+                == "IntegrityFailure"
+            )
+            assert (
+                cli(clone, *clone_args, accepted.record.hex())["record"]
+                == accepted.record.hex()
+            )
+            assert cli(clone, "space-list")["spaces"] == []
+            assert (
+                cli(recipient, *clone_args, accepted.record.hex())["record"]
+                == genesis.record.hex()
+            )
+            status = cli(recipient, "workflow-status")
+            assert status["status"] == "Behind" and status["heads"] == [
+                accepted.record.hex()
+            ]
+            preview = cli(
+                recipient,
+                "workflow-status",
+                "--reconcile",
+                "--epoch",
+                epoch.hex(),
+                "--author",
+                member.public_key.hex(),
+            )
+            reconcile = ReconcileIntent.decode_if_reconcile(
+                bytes.fromhex(preview["signing_bytes_hex"])
+            )
+            assert reconcile is not None and reconcile.heads == (accepted.record,)
+            confirmation = tmp_path / "advance"
+            confirmation.write_bytes(
+                SignedReconciliation(
+                    reconcile, member.sign_exact(reconcile.signing_bytes())
+                ).encode()
+            )
+            result = cli(recipient, "workflow-accept", confirmation, "--key", "advance")
+            assert result["record"] == accepted.record.hex()
+            assert result["state"] == accepted.state.hex()
+            assert cli(recipient, "workflow-status")["status"] == "Accepted"
+            with ReferenceWorkflowStore.open(recipient, REPO) as synced:
+                assert synced.offer_history(accepted.record, member) == history
         finally:
             server.shutdown()
             daemon.join(timeout=10)

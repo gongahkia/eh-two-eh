@@ -8,6 +8,7 @@ from typing import Self
 
 from . import codec
 from . import reference_composed_schema as composed_schema
+from . import reference_peer_schema as peer_schema
 from . import reference_workflow_schema as schema
 from .acceptance_reference import AcceptanceIntent, SignedAcceptance, verify_acceptance
 from .acceptance_reference import _intent as _direct_intent
@@ -28,6 +29,7 @@ from .candidate_reference import (
     candidate_intent,
     stage_candidate,
 )
+from .composition import Path as RawPath
 from .detached_store import UnknownProfile
 from .errors import Code, ContentError, require
 from .identities import (
@@ -35,6 +37,7 @@ from .identities import (
     RecordId,
     RepositoryId,
     SnapshotId,
+    StoredObjectId,
     WorkspaceId,
 )
 from .managed_rebind import (
@@ -43,6 +46,7 @@ from .managed_rebind import (
     _ReboundReaderMetadata,
     _ReboundWriterMetadata,
 )
+from .normalization import Result
 from .object_files import StoreError
 from .private_store import _key
 from .public_projection import Selection, project_public
@@ -50,6 +54,36 @@ from .publication_preview import SavedPublicationPreview
 from .reference_acceptance import ComposedIntent, SignedComposition
 from .reference_bootstrap import ReferenceBootstrap, bootstrap_intent
 from .reference_composition import SelectionPreview, compose_selection, exact_selection
+from .reference_history import (
+    AcceptedRecord,
+    HistoryCheckpoint,
+    HistoryControl,
+    HistoryGraph,
+    HistoryOffer,
+    SignedAccepted,
+    accepted_envelope,
+    bound_metadata,
+    freeze_history_objects,
+    parse_control,
+    record_state,
+    resolve_history,
+    verify_offer,
+)
+from .reference_history_db import (
+    PeerStatus,
+    ReconciliationPreview,
+    genesis,
+    head_set,
+    install_record,
+    load_graph,
+)
+from .reference_reconcile import (
+    MAX_CHOICES,
+    HeadChoice,
+    ReconcileIntent,
+    SignedReconciliation,
+    context_id,
+)
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot, verify_snapshot_packet
 
@@ -84,32 +118,106 @@ class _ComposedReaderMetadata(_ReaderMetadata):
     _expected_schema = staticmethod(composed_schema.expected_schema)
 
 
+class _PeerMetadata(_ComposedMetadata):
+    profile = peer_schema.PROFILE
+    _marker_prefix = peer_schema.MARKER
+    _expected_schema = staticmethod(peer_schema.expected_schema)
+    _install_schema = staticmethod(peer_schema.install)
+
+
+class _PeerReaderMetadata(_ComposedReaderMetadata):
+    profile = peer_schema.PROFILE
+    _marker_prefix = peer_schema.MARKER
+    _expected_schema = staticmethod(peer_schema.expected_schema)
+
+
 class ReferenceWorkflowReader(ReboundRestoreReader):
     def accepted(self) -> VerifiedBasis:
         with self._metadata._reader(), self._metadata._connection() as db:
             return _accepted(db, self._metadata.repository)
+
+    def peer_status(self) -> PeerStatus:
+        store = self._metadata
+        with store._reader(), store._connection() as db:
+            db.execute("BEGIN")
+            current = _accepted(db, store.repository)
+            return PeerStatus(
+                current,
+                head_set(db, current.record, peer=store.profile == peer_schema.PROFILE),
+            )
 
     def preview_selection(self, selected: tuple[RecordId, ...]) -> SelectionPreview:
         store = self._metadata
         with store._reader():
             with store._connection() as db:
                 db.execute("BEGIN")
+                local = _accepted(db, store.repository)
+                if head_set(
+                    db, local.record, peer=store.profile == peer_schema.PROFILE
+                ) != (local.record,):
+                    return SelectionPreview(
+                        local,
+                        exact_selection(selected),
+                        Result(
+                            "ChoiceRequired",
+                            reason="accepted heads require reconciliation",
+                        ),
+                    )
                 parent, candidates, _ = _selection(db, store.repository, selected)
             preview, _ = compose_selection(parent, candidates, store._files.read)
         return preview
 
+    def preview_reconciliation(
+        self,
+        choices: tuple[tuple[RawPath, RecordId], ...] = (),
+    ) -> ReconciliationPreview:
+        store = self._metadata
+        require(
+            store.profile == peer_schema.PROFILE,
+            Code.UNSUPPORTED,
+            "reconciliation needs the peer profile",
+        )
+        require(
+            len(choices) <= MAX_CHOICES
+            and len({path for path, _ in choices}) == len(choices),
+            Code.INVALID_CONTENT,
+            "duplicate or over-budget reconciliation choices",
+        )
+        with store._reader():
+            with store._connection() as db:
+                db.execute("BEGIN")
+                status, graph, trust = _reconciliation_inputs(db, store.repository)
+            graph.verify_records(trust.bundle, store._files.read)
+            result, snapshot, _ = resolve_history(graph, store._files.read, ())
+            exact: list[HeadChoice] = []
+            if choices:
+                contexts = {context.path: context for context in result.conflicts}
+                for path, head in sorted(choices):
+                    context = contexts.get(path)
+                    require(
+                        context is not None and head in status.heads,
+                        Code.INVALID_CONTENT,
+                        "choice does not name an exact conflict and head",
+                    )
+                    assert context is not None
+                    exact.append(HeadChoice(path, head, context_id(context)))
+                result, snapshot, _ = resolve_history(
+                    graph, store._files.read, tuple(exact)
+                )
+            return ReconciliationPreview(status, result, snapshot, tuple(exact))
+
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
-        metadata: _ReaderMetadata
-        try:
-            metadata = _ComposedReaderMetadata.open(
-                path, repository, timeout=timeout, read_only=True
-            )
-        except UnknownProfile:
-            metadata = _ReaderMetadata.open(
-                path, repository, timeout=timeout, read_only=True
-            )
-        return cls(metadata)
+        for metadata in (_PeerReaderMetadata, _ComposedReaderMetadata):
+            try:
+                return cls(
+                    metadata.open(path, repository, timeout=timeout, read_only=True)
+                )
+            except UnknownProfile:
+                pass
+        return cls(
+            _ReaderMetadata.open(path, repository, timeout=timeout, read_only=True)
+        )
 
 
 @dataclass(frozen=True)
@@ -193,6 +301,29 @@ def _check_generation(db: sqlite3.Connection, expected: int | None) -> None:
         raise StoreError("Stale", "workflow authority advanced")
 
 
+def _reconciliation_inputs(
+    db: sqlite3.Connection,
+    repository: RepositoryId,
+) -> tuple[PeerStatus, HistoryGraph, _Trust]:
+    current = _accepted(db, repository)
+    heads = head_set(db, current.record, peer=True)
+    require(
+        heads != (current.record,),
+        Code.UNAVAILABLE,
+        "local selection is already the sole head",
+    )
+    trust = _authority(db, repository)
+    require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
+    assert trust is not None
+    graph = load_graph(db, repository, heads, peer=True, composed=True)
+    require(
+        current.record in graph.accepted,
+        Code.INTEGRITY,
+        "local selection is outside accepted ancestry",
+    )
+    return PeerStatus(current, heads), graph, trust
+
+
 def _read_candidate(db: sqlite3.Connection, identity: RecordId) -> SignedCandidate:
     row = db.execute(
         "SELECT wire,snapshot FROM workflow_candidate WHERE record=?", (identity.raw,)
@@ -251,16 +382,26 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def initialize(
         cls, path: Path, repository: RepositoryId, *, timeout: float = 1
     ) -> Self:
-        return cls(_ComposedMetadata.initialize(path, repository, timeout=timeout))
+        return cls(_PeerMetadata.initialize(path, repository, timeout=timeout))
 
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
-        metadata: _Metadata
-        try:
-            metadata = _ComposedMetadata.open(path, repository, timeout=timeout)
-        except UnknownProfile:
-            metadata = _Metadata.open(path, repository, timeout=timeout)
-        return cls(metadata)
+        for metadata in (_PeerMetadata, _ComposedMetadata):
+            try:
+                return cls(metadata.open(path, repository, timeout=timeout))
+            except UnknownProfile:
+                pass
+        return cls(_Metadata.open(path, repository, timeout=timeout))
+
+    def _supports_peer_history(self) -> bool:
+        return self._metadata.profile == peer_schema.PROFILE
+
+    def _require_sole_head(self, db: sqlite3.Connection, selected: RecordId) -> None:
+        require(
+            head_set(db, selected, peer=self._supports_peer_history()) == (selected,),
+            Code.UNAVAILABLE,
+            "accepted heads require explicit reconciliation",
+        )
 
     def _authority(self, db: sqlite3.Connection) -> _Trust | None:
         return _authority(db, self._metadata.repository)
@@ -323,7 +464,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     ) -> ReferenceBootstrap:
         store = self._metadata
         require(
-            store.profile in (schema.PROFILE, composed_schema.PROFILE),
+            store.profile
+            in (schema.PROFILE, composed_schema.PROFILE, peer_schema.PROFILE),
             Code.UNSUPPORTED,
             "bootstrap requires an ungoverned reference store",
         )
@@ -361,7 +503,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     ) -> VerifiedBasis:
         store = self._metadata
         require(
-            store.profile in (schema.PROFILE, composed_schema.PROFILE),
+            store.profile
+            in (schema.PROFILE, composed_schema.PROFILE, peer_schema.PROFILE),
             Code.UNSUPPORTED,
             "bootstrap requires an ungoverned reference store",
         )
@@ -397,6 +540,141 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     )
                 _install_basis(db, basis)
         return basis
+
+    def offer_history(
+        self, current: RecordId, signer: ExternalEd25519Signer
+    ) -> HistoryOffer:
+        store = self._metadata
+        require(
+            store.profile
+            in (schema.PROFILE, composed_schema.PROFILE, peer_schema.PROFILE),
+            Code.UNSUPPORTED,
+            "accepted history exchange requires an ungoverned reference store",
+        )
+        peer = self._supports_peer_history()
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                local = _accepted(db, store.repository)
+                if local.record != current:
+                    raise StoreError(
+                        "Stale", "requested history must name the locally selected head"
+                    )
+                heads = head_set(db, current, peer=peer)
+                trust = self._authority(db)
+                graph = load_graph(
+                    db,
+                    store.repository,
+                    heads,
+                    peer=peer,
+                    composed=self._supports_composition(),
+                )
+            require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
+            assert trust is not None
+            epoch = trust.bundle.heads[0]
+            trust.bundle.admission_key(epoch, signer.public_key, Permission.BRANCH)
+            packet = freeze_history_objects(
+                graph.genesis.state,
+                (record_state(record) for _, record in graph.records),
+                store._files.read,
+            )
+            graph.verify_records(trust.bundle, dict(packet.objects).get)
+
+        controls = tuple(
+            sorted((row for row, _ in graph.records), key=lambda row: row.identity.raw)
+        )
+        bound_metadata(trust.records, controls)
+        checkpoint = HistoryCheckpoint(
+            graph.genesis, current, heads, epoch, signer.public_key
+        )
+        signature = signer.sign_exact(checkpoint.signing_bytes())
+        with store._reader(), store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            _check_generation(db, trust.generation)
+            if (
+                _accepted(db, store.repository) != local
+                or head_set(db, current, peer=peer) != heads
+            ):
+                raise StoreError("Stale", "accepted history changed while signing")
+        return HistoryOffer(checkpoint, signature, trust.records, controls, packet)
+
+    def receive_history(
+        self, offer: HistoryOffer, *, root: bytes, record: RecordId, epoch: EpochId
+    ) -> PeerStatus:
+        require(
+            self._supports_peer_history(),
+            Code.UNSUPPORTED,
+            "accepted history receipt requires the peer profile",
+        )
+        store = self._metadata
+        graph = verify_offer(
+            offer, repository=store.repository, root=root, current=record, epoch=epoch
+        )
+        proof = tuple(sorted(offer.authority))
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                old = self._authority(db)
+                first = genesis(db, store.repository)
+            if first is not None:
+                require(
+                    first == graph.genesis and old is not None,
+                    Code.INTEGRITY,
+                    "local genesis or trust pin differs",
+                )
+            if old is not None:
+                require(
+                    old.bundle.trusted_root == root,
+                    Code.INTEGRITY,
+                    "local authority root differs",
+                )
+                verify_authority_extension(old.bundle.checkpoint, proof)
+            for identity, raw in offer.packet.objects:
+                if not store._files.sync_existing(identity, raw):
+                    store._files.put(identity, len(raw), iter((raw,)))
+            retained = freeze_history_objects(
+                graph.genesis.state,
+                (record_state(item) for _, item in graph.records),
+                store._files.read,
+            )
+            require(
+                retained == offer.packet,
+                Code.INTEGRITY,
+                "durable history closure differs",
+            )
+            with store._transaction("workflow-history") as db:
+                _check_generation(db, None if old is None else old.generation)
+                if genesis(db, store.repository) != first:
+                    raise StoreError("Stale", "accepted genesis changed during receipt")
+                if old is None or old.records != proof:
+                    db.execute(
+                        "INSERT INTO workflow_authority VALUES(?,?,?)",
+                        (
+                            0 if old is None else old.generation + 1,
+                            root,
+                            codec.encode(list(proof)),
+                        ),
+                    )
+                if first is None:
+                    db.execute(
+                        "INSERT INTO workflow_basis VALUES(?,?)",
+                        (graph.genesis.record.raw, graph.genesis.state.raw),
+                    )
+                for row, item in graph.records:
+                    if isinstance(item, AcceptedRecord):
+                        install_record(db, row, item)
+                    else:
+                        _record(db, item)
+                if first is None:
+                    db.execute(
+                        "INSERT INTO workflow_branch VALUES(1,?,?)",
+                        (graph.genesis.record.raw, record.raw),
+                    )
+                local = _accepted(db, store.repository)
+                heads = head_set(db, local.record, peer=True)
+                # A union of otherwise admissible packs must still have a usable graph.
+                load_graph(db, store.repository, heads, peer=True, composed=True)
+                return PeerStatus(local, heads)
 
     def _basis(
         self, db: sqlite3.Connection, kind: BasisKind, record: RecordId
@@ -690,7 +968,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         pass
 
     def _supports_composition(self) -> bool:
-        return self._metadata.profile == composed_schema.PROFILE
+        return self._metadata.profile in (composed_schema.PROFILE, peer_schema.PROFILE)
 
     def _prepare_composition_review(
         self,
@@ -713,6 +991,17 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             ).fetchone()
         return direct, composed
 
+    def _reconciliation_row(
+        self, db: sqlite3.Connection, key: bytes
+    ) -> tuple[bytes, bytes] | None:
+        if not self._supports_peer_history():
+            return None
+        row = db.execute(
+            "SELECT wire,result FROM workflow_reconciled WHERE key=?",
+            (key,),
+        ).fetchone()
+        return None if row is None else (row[0], row[1])
+
     def _replay_acceptance(
         self,
         db: sqlite3.Connection,
@@ -721,6 +1010,10 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         result: VerifiedBasis,
         selected: tuple[RecordId, ...] = (),
     ) -> bool:
+        if self._reconciliation_row(db, key) is not None:
+            raise StoreError(
+                "RequestMismatch", "original acceptance key names a reconciliation"
+            )
         direct, composed = self._acceptance_rows(db, key)
         if direct is None and composed is None:
             return False
@@ -747,7 +1040,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def accept_intent(
         self,
         key: bytes,
-        intent: AcceptanceIntent | ComposedIntent,
+        intent: AcceptanceIntent | ComposedIntent | ReconcileIntent,
         signer: ExternalEd25519Signer,
     ) -> VerifiedBasis:
         """Qualify exact intent before signing and repeat the checks at commit."""
@@ -764,28 +1057,32 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 with store._connection(read_only=False) as db:
                     db.execute("BEGIN")
                     direct, composed = self._acceptance_rows(db, key)
-                    if direct is not None and composed is not None:
+                    rows = [
+                        row
+                        for row in (direct, composed, self._reconciliation_row(db, key))
+                        if row is not None
+                    ]
+                    if len(rows) > 1:
                         raise StoreError("InvalidStore", "duplicate acceptance key")
-                if direct is not None or composed is not None:
-                    prior = (
-                        SignedAcceptance.decode(direct[0])
-                        if direct is not None
-                        else SignedComposition.decode_if_composed(composed[0])
-                        if composed is not None
-                        else None
-                    )
-                    if prior is None or prior.intent != intent:
+                if rows:
+                    prior = accepted_envelope(rows[0][0])
+                    if prior.intent != intent:
                         raise StoreError(
                             "RequestMismatch", "original acceptance key differs"
                         )
                     return self.accept(key, prior)
-                self._qualify_intent(intent)
+                if isinstance(intent, ReconcileIntent):
+                    self._qualify_reconciliation(intent)
+                else:
+                    self._qualify_intent(intent)
             signature = signer.sign_exact(intent.signing_bytes())
-            signed = (
-                SignedComposition(intent, signature)
-                if isinstance(intent, ComposedIntent)
-                else SignedAcceptance(intent, signature)
-            )
+            signed: SignedAccepted
+            if isinstance(intent, ReconcileIntent):
+                signed = SignedReconciliation(intent, signature)
+            elif isinstance(intent, ComposedIntent):
+                signed = SignedComposition(intent, signature)
+            else:
+                signed = SignedAcceptance(intent, signature)
             return self.accept(key, signed)
 
     def _qualify_intent(self, intent: AcceptanceIntent | ComposedIntent) -> None:
@@ -798,6 +1095,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         with store._connection(read_only=False) as db:
             db.execute("BEGIN")
             parent, candidates, trust = _selection(db, store.repository, identities)
+            self._require_sole_head(db, parent.record)
         if parent != intent.parent:
             raise StoreError("Stale", "reference branch advanced")
         trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
@@ -842,10 +1140,10 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             "signing intent differs from the exact candidate or current review context",
         )
 
-    def accept(
-        self, key: bytes, signed: SignedAcceptance | SignedComposition
-    ) -> VerifiedBasis:
+    def accept(self, key: bytes, signed: SignedAccepted) -> VerifiedBasis:
         _key(key)
+        if isinstance(signed, SignedReconciliation):
+            return self._accept_reconciliation(key, signed)
         if isinstance(signed, SignedComposition):
             return self._accept_composition(key, signed)
         store = self._metadata
@@ -857,12 +1155,14 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
         with store._reader():
             with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
                 if self._replay_acceptance(db, key, wire, result):
                     store._seal()
                     return result
                 candidate = _read_candidate(db, intent.selected)
                 trust = self._authority(db)
-            current = self.accepted()
+                current = _accepted(db, store.repository)
+                self._require_sole_head(db, current.record)
             require(
                 trust is not None,
                 Code.UNAVAILABLE,
@@ -894,6 +1194,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     current.record.raw,
                 ):
                     raise StoreError("Stale", "reference branch advanced")
+                self._require_sole_head(db, current.record)
                 db.execute(
                     "INSERT INTO workflow_basis VALUES(?,?)",
                     (record.raw, result.state.raw),
@@ -929,6 +1230,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 parent, candidates, trust = _selection(
                     db, store.repository, intent.selected
                 )
+                self._require_sole_head(db, parent.record)
             if parent != intent.parent:
                 raise StoreError("Stale", "reference branch advanced")
             trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
@@ -957,6 +1259,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 self._check_review(db, guard)
                 if _accepted(db, store.repository) != parent:
                     raise StoreError("Stale", "reference branch advanced")
+                self._require_sole_head(db, parent.record)
                 db.execute(
                     "INSERT INTO workflow_basis VALUES(?,?)",
                     (record.raw, result.state.raw),
@@ -970,4 +1273,124 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     [(record.raw, identity.raw) for identity in intent.selected],
                 )
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
+            return result
+
+    def _qualify_reconciliation(
+        self,
+        intent: ReconcileIntent,
+        signature: bytes | None = None,
+    ) -> tuple[PeerStatus, _Trust, dict[StoredObjectId, bytes]]:
+        store = self._metadata
+        require(
+            self._supports_peer_history(),
+            Code.UNSUPPORTED,
+            "reconciliation needs the peer profile",
+        )
+        require(
+            intent.repository == store.repository,
+            Code.INTEGRITY,
+            "reconciliation repository differs",
+        )
+        with store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            status, graph, trust = _reconciliation_inputs(db, store.repository)
+        if status.heads != intent.heads:
+            raise StoreError(
+                "Stale", "reconciliation must name every current accepted head"
+            )
+        trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
+        signer = trust.bundle.admission_key(
+            intent.epoch, intent.author, Permission.ACCEPT
+        )
+        if signature is not None:
+            verify_ed25519(signer, intent.signing_bytes(), signature)
+        graph.verify_records(trust.bundle, store._files.read)
+        result, state, objects = resolve_history(
+            graph, store._files.read, intent.choices
+        )
+        require(
+            state == intent.result,
+            Code.INTEGRITY,
+            f"reconciliation result differs ({result.status})",
+        )
+        return status, trust, objects
+
+    def _accept_reconciliation(
+        self, key: bytes, signed: SignedReconciliation
+    ) -> VerifiedBasis:
+        require(
+            self._supports_peer_history(),
+            Code.UNSUPPORTED,
+            "reconciliation needs the peer profile",
+        )
+        store = self._metadata
+        wire = signed.encode()
+        advances = len(signed.intent.heads) == 1
+        identity = (
+            signed.intent.heads[0]
+            if advances
+            else RecordId(hashlib.sha256(wire).digest())
+        )
+        result = VerifiedBasis(
+            store.repository, BasisKind.ACCEPTED, identity, signed.intent.result
+        )
+
+        def replay(db: sqlite3.Connection) -> bool:
+            if any(self._acceptance_rows(db, key)):
+                raise StoreError(
+                    "RequestMismatch", "original acceptance key has another receipt"
+                )
+            prior = self._reconciliation_row(db, key)
+            if prior is None:
+                return False
+            if prior != (wire, identity.raw):
+                raise StoreError(
+                    "RequestMismatch", "original reconciliation key differs"
+                )
+            require(
+                self._basis(db, BasisKind.ACCEPTED, identity) == result,
+                Code.INTEGRITY,
+                "reconciliation replay State differs",
+            )
+            return True
+
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                if replay(db):
+                    store._seal()
+                    return result
+            status, trust, objects = self._qualify_reconciliation(
+                signed.intent, signed.signature
+            )
+            store._publish(result.state, objects.get, reuse_existing=True)
+            store._event("workflow-reconcile-before-requalify")
+            with store._transaction("workflow-reconcile") as db:
+                if replay(db):
+                    return result
+                _check_generation(db, trust.generation)
+                current = _accepted(db, store.repository)
+                if (
+                    current != status.current
+                    or head_set(db, current.record, peer=True) != status.heads
+                ):
+                    raise StoreError(
+                        "Stale", "accepted heads changed during reconciliation"
+                    )
+                if advances:
+                    require(
+                        self._basis(db, BasisKind.ACCEPTED, identity) == result,
+                        Code.INTEGRITY,
+                        "verified head State differs",
+                    )
+                else:
+                    row = HistoryControl(identity, True, wire)
+                    parsed = parse_control(row)
+                    assert isinstance(parsed, AcceptedRecord)
+                    install_record(db, row, parsed)
+                db.execute(
+                    "INSERT INTO workflow_reconciled VALUES(?,?,?,?)",
+                    (key, identity.raw, current.record.raw, wire),
+                )
+                db.execute("UPDATE workflow_branch SET current=?", (identity.raw,))
             return result
