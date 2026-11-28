@@ -165,7 +165,9 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         "workflow-policy", help="install a signed review policy"
     )
     policy.add_argument("source", type=Path)
-    policy.add_argument("--signature", required=True, type=Path)
+    provider = policy.add_mutually_exclusive_group(required=True)
+    provider.add_argument("--signature", type=Path)
+    provider.add_argument("--signer-socket", type=Path)
     review = commands.add_parser(
         "workflow-review", help="sign or preview a decision on an exact selection"
     )
@@ -494,7 +496,15 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             if args.command == "workflow-review":
                 return _review(store, args)
             policy = RequiredReview.parse(_small_file(args.source, 65536))
-            record = store.set_review_policy(policy, _small_file(args.signature, 64))
+            if args.signer_socket is None:
+                record = store.set_review_policy(
+                    policy, _small_file(args.signature, 64)
+                )
+            else:
+                root = store._trust().bundle.trusted_root
+                record = store.sign_review_policy(
+                    policy, ssh_agent_signer(args.signer_socket, root)
+                )
             return {"status": "Pinned", "record": record.hex()}
         if args.command == "workflow-pin-authority":
             require(

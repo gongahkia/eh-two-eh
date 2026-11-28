@@ -1,6 +1,13 @@
 """Qualify atomic current-review enforcement in a durable reference repository."""
 
+import base64
+import os
+import shutil
+import subprocess
+import time
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
@@ -25,6 +32,80 @@ from yeokcham.review_policy import DecisionKind, PrincipalId
 from yeokcham.review_reference import ReviewRoster, ReviewStatement
 from yeokcham.review_workflow_store import RequiredReview, ReviewWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
+from yeokcham.ssh_agent_signer import ssh_agent_signer
+
+
+@pytest.mark.skipif(
+    any(shutil.which(name) is None for name in ("ssh-agent", "ssh-add", "ssh-keygen")),
+    reason="OpenSSH tools unavailable",
+)
+def test_review_policy_signs_with_protected_pinned_root_and_replays(tmp_path):
+    key = tmp_path / "root"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "fixture-passphrase", "-f", key],
+        check=True,
+        timeout=20,
+    )
+    public = base64.b64decode(key.with_suffix(".pub").read_bytes().split()[1])[-32:]
+    agent_unlock = tmp_path / "unlock"
+    agent_unlock.write_text("#!/bin/sh\nprintf '%s\\n' fixture-passphrase\n")
+    agent_unlock.chmod(0o700)
+    with TemporaryDirectory(prefix="yc-policy-", dir="/tmp") as scratch:
+        endpoint = Path(scratch) / "socket"
+        agent = subprocess.Popen(
+            ["ssh-agent", "-D", "-a", str(endpoint)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        env = os.environ | {
+            "SSH_AUTH_SOCK": str(endpoint),
+            "SSH_ASKPASS": str(agent_unlock),
+            "SSH_ASKPASS_REQUIRE": "force",
+        }
+        try:
+            deadline = time.monotonic() + 5
+            while not endpoint.is_socket():
+                assert agent.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            subprocess.run(
+                ["ssh-add", key],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=20,
+            )
+            root = ssh_agent_signer(endpoint, public)
+            wire = authority_epoch(root, REPO, 0, None, [[public, 7]])
+            epoch = verify_authority_bundle(
+                repository=REPO, trusted_root=public, records=(wire,)
+            ).heads[0]
+            path = tmp_path / "repository"
+            with ReviewWorkflowStore.initialize(path, REPO) as store:
+                store.set_authority(public, (wire,))
+            roster = ReviewRoster(REPO, epoch, ((public, PrincipalId(b"p" * 32)),))
+            policy = RequiredReview(None, roster, 0)
+            source = tmp_path / "policy"
+            source.write_bytes(policy.signing_bytes())
+            args = ("workflow-policy", source, "--signer-socket", endpoint)
+            result = cli(path, *args, profile="reviewed-workflow")
+            assert result["record"] == policy.identity.hex()
+            subprocess.run(["ssh-add", "-D"], env=env, check=True, timeout=20)
+            assert cli(path, *args, profile="reviewed-workflow") == result
+            source.write_bytes(
+                RequiredReview(policy.identity, roster, 1).signing_bytes()
+            )
+            error = cli(path, *args, profile="reviewed-workflow", rc=1)
+            assert error["code"] == "Unavailable"
+            with (
+                ReviewWorkflowStore.open(path, REPO) as store,
+                store._metadata._connection() as db,
+            ):
+                assert db.execute("SELECT id FROM workflow_policy").fetchall() == [
+                    (policy.identity.raw,)
+                ]
+        finally:
+            agent.terminate()
+            agent.wait(timeout=10)
 
 
 def test_required_review_binds_entire_composition_and_rechecks_at_commit(tmp_path):

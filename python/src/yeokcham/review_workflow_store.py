@@ -47,7 +47,7 @@ from .review_reference import (
     ReviewStatement,
     verify_review_statement,
 )
-from .signing_provider import verify_ed25519
+from .signing_provider import ExternalEd25519Signer, verify_ed25519
 
 _POLICY = b"yeokcham/reference/workflow-review/v2\0"
 _REQUEST = b"yeokcham/reference/workflow-review-request/v2\0"
@@ -228,13 +228,17 @@ def _version(db: sqlite3.Connection) -> int | None:
     return value
 
 
-def _verify(policy: RequiredReview, signature: bytes, trust: _Trust) -> None:
+def _policy_epoch(policy: RequiredReview, trust: _Trust) -> None:
     require(
         policy.roster.repository == trust.bundle.repository
         and trust.bundle.heads == (policy.roster.epoch,),
         Code.UNAVAILABLE,
         "review membership must be pinned to the current authority epoch",
     )
+
+
+def _verify(policy: RequiredReview, signature: bytes, trust: _Trust) -> None:
+    _policy_epoch(policy, trust)
     verify_ed25519(trust.bundle.trusted_root, policy.signing_bytes(), signature)
 
 
@@ -338,6 +342,30 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
 
     def _supports_composition(self) -> bool:
         return self._metadata.profile == composed_schema.PROFILE
+
+    def sign_review_policy(
+        self, policy: RequiredReview, signer: ExternalEd25519Signer
+    ) -> RecordId:
+        store = self._metadata
+        wire = policy.signing_bytes()
+        with store._reader(), store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            trust = self._authority(db)
+            require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
+            assert trust is not None
+            _policy_epoch(policy, trust)
+            require(
+                signer.public_key == trust.bundle.trusted_root,
+                Code.INTEGRITY,
+                "review policy signer differs from the pinned root",
+            )
+            row = _policy_row(db)
+        if row is not None and row[1:3] == (policy.identity.raw, wire):
+            return self.set_review_policy(policy, row[3])
+        previous = None if row is None else RecordId(row[1])
+        if previous != policy.parent:
+            raise StoreError("Stale", "review policy parent changed")
+        return self.set_review_policy(policy, signer.sign_exact(wire))
 
     def set_review_policy(self, policy: RequiredReview, signature: bytes) -> RecordId:
         store = self._metadata
