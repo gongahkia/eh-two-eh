@@ -96,6 +96,10 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
         member = work / "member"
         member.write_bytes(b"earlier Save")
         first = store.save_attached(SPACE, b"first")
+        store._metadata.create_draft(
+            store.workspace(SPACE), first.capture, key=b"closed"
+        )
+        closed = store._metadata.close_draft(SPACE, b"closed")
         if isinstance(store, GovernedWorkflowStore):
             authority = authority_epoch(signer, REPO, 0, None, [[signer.public_key, 7]])
             epoch = verify_authority_bundle(
@@ -167,6 +171,9 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
         retain_pending(b"stale")
         member.write_bytes(b"only in the finished backup")
         old = store.save_attached(SPACE, b"old")
+        revised = store._metadata.create_draft(
+            store.workspace(SPACE), first.capture, key=b"open"
+        )
         unchanged = store.save_attached(SPACE, b"same bytes")
         retain_pending(b"eligible")
 
@@ -298,6 +305,8 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
     }
     with pytest.raises(ContentError, match="missing exact archive ciphertext"):
         install_archive_history(destination, **(inputs | {"read": lambda _: None}))
+    with pytest.raises(ContentError, match="archive authentication failed"):
+        install_archive_history(destination, **(inputs | {"recovery_key": bytes(32)}))
     assert not destination.exists()
     install_archive_history(destination, **inputs)
     install_archive_history(destination, **inputs)
@@ -311,6 +320,8 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
         assert old_tree[(b"member",)].data == b"only in the finished backup"
         assert fresh.inspect_request(SPACE, b"old").result == old
         assert fresh.inspect_request(SPACE, b"same bytes").result == unchanged
+        assert fresh.inspect_draft(SPACE, b"closed") == replace(closed, stale=True)
+        assert fresh.inspect_draft(SPACE, b"open") == revised
         stale = fresh.inspect_request(SPACE, b"stale")
         pending = fresh.inspect_request(SPACE, b"eligible")
         assert stale.state == pending.state == "pending"
@@ -344,6 +355,10 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
             assert fresh.accepted() == accepted
             assert fresh.workspace(SPACE).cursor == old.capture
             assert fresh._metadata.inspect_request(SPACE, b"eligible").eligible
+            assert fresh._metadata.inspect_draft(SPACE, b"closed") == replace(
+                closed, stale=True
+            )
+            assert fresh._metadata.inspect_draft(SPACE, b"open") == revised
             assert fresh._metadata.history(SPACE)[-1].snapshot == old.snapshot
             with fresh._metadata._connection() as db:
                 assert fresh._metadata._claim_evidence(db, SPACE) is None

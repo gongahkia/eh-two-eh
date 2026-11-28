@@ -57,9 +57,74 @@ class _SaveRequest:
 
 
 @dataclass(frozen=True)
+class _ArchivedDraft:
+    before: SpaceState
+    key: bytes
+    identity: bytes
+    wire: bytes
+    source: SnapshotId
+    target: CaptureId
+    target_state: SnapshotId
+    closed: bool
+
+
+@dataclass(frozen=True)
 class _History:
     states: tuple[SpaceState, ...]
     requests: tuple[_SaveRequest, ...]
+    drafts: tuple[_ArchivedDraft, ...]
+
+
+def _drafts(db: sqlite3.Connection) -> tuple[_ArchivedDraft, ...]:
+    rows = db.execute(
+        """SELECT d.space,d.key,d.id,d.wire,d.expected_version,d.source_seq,
+                  d.expected_next,d.source_state,d.target_seq,d.target_state,
+                  c.draft IS NOT NULL
+           FROM restore_draft d LEFT JOIN draft_close c ON c.draft=d.id
+           ORDER BY d.space,d.key LIMIT 16385"""
+    ).fetchall()
+    require(len(rows) <= 16384, Code.RESOURCE_LIMIT, "archive draft count")
+    drafts = []
+    for (
+        raw,
+        key,
+        identity,
+        wire,
+        version,
+        seq,
+        next_seq,
+        source,
+        target,
+        target_state,
+        closed,
+    ) in rows:
+        space = WorkspaceId(raw)
+        drafts.append(
+            _ArchivedDraft(
+                SpaceState(space, version, CaptureId(space, seq), next_seq),
+                key,
+                identity,
+                wire,
+                SnapshotId(source),
+                CaptureId(space, target),
+                SnapshotId(target_state),
+                bool(closed),
+            )
+        )
+    return tuple(drafts)
+
+
+def _install_drafts(store: DetachedStore, drafts: list[_ArchivedDraft]) -> None:
+    for saved in drafts:
+        draft = store.create_draft(saved.before, saved.target, key=saved.key)
+        require(
+            (draft.identity, draft.wire, draft.source.snapshot, draft.target.snapshot)
+            == (saved.identity, saved.wire, saved.source, saved.target_state),
+            Code.INTEGRITY,
+            "installed draft receipt differs",
+        )
+        if saved.closed:
+            store.close_draft(saved.before.workspace, saved.key)
 
 
 def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
@@ -173,7 +238,7 @@ def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
         Code.INTEGRITY,
         "archive Save request roots differ",
     )
-    return _History(tuple(spaces), tuple(requests))
+    return _History(tuple(spaces), tuple(requests), _drafts(db))
 
 
 def _verify_peer(
@@ -331,6 +396,8 @@ def install_archive_history(
                     Code.INTEGRITY,
                     "installed archive history differs",
                 )
+                for draft in history.drafts:
+                    store._draft(db, draft.before.workspace, draft.key)
                 if peer is not None:
                     verified = _verify_peer(db, repository, peer)
             if verified is not None:
@@ -390,9 +457,13 @@ def install_archive_history(
         with _fd(os.open(temp, linux.DIRECTORY, dir_fd=parent)) as stage:
             path = destination.parent / temp / "history"
             with initialize(path) as store:
+                drafts: dict[SpaceState, list[_ArchivedDraft]] = {}
+                for draft in history.drafts:
+                    drafts.setdefault(draft.before, []).append(draft)
                 for space in history.states:
                     store.register_workspace(space.workspace)
                 for item in history.requests:
+                    _install_drafts(store, drafts.pop(item.before, []))
                     if item.result is None:
                         with store._transaction("pending") as db:
                             store._insert_pending(
@@ -411,6 +482,13 @@ def install_archive_history(
                         Code.INTEGRITY,
                         "installed Save receipt differs",
                     )
+                for space in history.states:
+                    _install_drafts(store, drafts.pop(space, []))
+                require(
+                    not drafts,
+                    Code.INTEGRITY,
+                    "archived draft preimage was not recovered",
+                )
                 verify(store)
                 binding = os.fstat(store._files.root)
             _recheck_binding(chain, bind)
