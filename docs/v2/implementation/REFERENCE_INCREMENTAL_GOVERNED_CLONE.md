@@ -49,9 +49,9 @@ review cut committed to by the acceptance signer. Independent delivery
 of decisions is still necessary to detect omissions from that cut.
 
 Governed peers can retain divergent accepted heads, and a peer that is
-only behind can select the sole verified head. A new multi-head governed
-reconciliation still needs a review subject and stays fenced. Existing
-`reviewed-workflow` stores continue to use local review. Their historical
+only behind can select the sole verified head. A later milestone adds an
+exact review subject for [governed multi-head reconciliation](REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md).
+Existing `reviewed-workflow` stores continue to use local review. Their historical
 acceptance signatures lack a portable review-cut commitment.
 
 ## Managed checkout
@@ -66,7 +66,9 @@ directory can then use `save` and opt into `managed-register`.
 
 Retry with the same record, placement, key and token. Once activated, the
 retry verifies attachment identity and preserves later working changes. An
-existing destination is refused. If an interruption leaves an unsealed
+existing destination is refused in seeded checkout. A separate explicit
+mode supports [adoption of an existing directory](REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md).
+If an interruption leaves an unsealed
 staging directory, retry preserves it and requires Recovery. Use `copy-out`
 for an ordinary detached directory.
 
