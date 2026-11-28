@@ -17,9 +17,9 @@ separate adoption after publishing its seal. After remount, the original
 request and a Save were refused while the seal, directory entry identity and
 private bytes were preserved. [Guest fixture](../../../python/tests/native_qualification/interrupted_boot_probe.py)
 
-In-place restore can exchange edited ignore programs with the same rule file
-inventory when they preserve the visibility of existing entries and incoming
-target paths. It checks visibility across the actual rule exchange order and
+In-place restore can exchange edits between active ignore programs with the
+same rule file inventory when they preserve the visibility of existing
+entries and incoming target paths. It checks the actual rule exchange order and
 resamples at a rule move. A fixture interrupted the exchange and resumed with
 the original request, preserving ignored bytes and inode. A second fixture
 relocated an exclusion between two rule files. Both complete programs hid
@@ -70,6 +70,11 @@ distinct files and 100 MiB of source. Each receipt matched an independently
 computed State. The median was 4.03 s and nearest-rank p95 was 5.04 s in the
 run pinned to one performance core. This run missed the five-second p95
 target by 0.04 s. Cold first capture was outside the timed series.
+In a separate sequential run with the same affinity, the starting build
+recorded 6.71 s median and 11.50 s p95. The final build recorded 4.22 s
+median and 5.64 s p95. Both runs verified all twelve expected States.
+A third run while legacy checks were active recorded 4.33 s median and
+7.77 s p95. The five-second target remains open across repeated runs.
 
 The encrypted archive installer accepts the governed store's private Save
 projection. It preserves original completed and Pending requests whose
@@ -93,7 +98,7 @@ result in all three systems. Conflict inspection preserved the selected
 revision, and private changes stayed in their workspaces. The same run
 checked exact handoff after one of three participants stopped. The Yeokcham
 composition fixture also interrupted the coordinator immediately before and
-after commit. The run passed 18 tests with Git 2.56.0 and Jujutsu 0.45.1.
+after commit. Two runs each passed 18 tests with Git 2.56.0 and Jujutsu 0.45.1.
 Repeated operator trials and end-to-end measurements on representative
 repositories remain open. [Matched comparison](../../../python/tests/test_git_handoff_baseline.py)
 
@@ -102,3 +107,19 @@ pointer only after allocating. The historical stub failed the allocator
 fixture. The repaired stub returned all 50,000 exact symlink targets. The
 same regression is in the V1 native test suite.
 [Native regression](../../../test/test_snapshot_materialize.ml)
+
+The rebuilt native materialisation suite passed all four cases. The
+eight tests for the historical benchmark runner also passed, including
+linear and branching copy-out with interrupted sampling and exact replay.
+
+## Regression audit
+
+The Python collection contained 1,394 tests. The regression audit matched
+each node ID to a passing receipt across ten groups, including reruns of
+the groups affected by changes during the first pass. Ruff lint and format,
+strict mypy, and documentation link checks passed.
+
+The legacy Dune suite passed from the disposable checkout with OCaml 5.5.0.
+The first legacy run lacked Git metadata for the benchmark runner.
+Re-running with the local Git checkout qualified the benchmark and the
+remaining Dune aliases. OCamlformat 0.29.0 passed for the changed test.
