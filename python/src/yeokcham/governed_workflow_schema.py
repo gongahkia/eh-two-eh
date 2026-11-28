@@ -1,0 +1,44 @@
+"""Peer graph storage with immutable required-review acceptance evidence."""
+
+import sqlite3
+from contextlib import closing
+from functools import cache
+
+from . import reference_peer_schema, review_composed_schema
+from .private_schema import schema_rows
+
+PROFILE = "attached-governed-workflow-v1"
+MARKER = b"YEOKCHAM-PY-PRIVATE\n2\nattached-governed-workflow-v1\n"
+DDL = (
+    review_composed_schema.DDL.replace(
+        f"'{review_composed_schema.PROFILE}'", f"'{PROFILE}'"
+    )
+    + reference_peer_schema.PEERS
+    + """
+CREATE TABLE workflow_review_receipt(
+    record BLOB PRIMARY KEY REFERENCES workflow_basis(record),
+    proof BLOB NOT NULL CHECK(length(proof) BETWEEN 1 AND 4194304)
+) STRICT;
+CREATE TRIGGER workflow_review_receipt_no_update BEFORE UPDATE ON workflow_review_receipt
+BEGIN SELECT RAISE(ABORT,'immutable acceptance review proof'); END;
+CREATE TRIGGER workflow_review_receipt_no_delete BEFORE DELETE ON workflow_review_receipt
+BEGIN SELECT RAISE(ABORT,'immutable acceptance review proof'); END;
+CREATE TRIGGER workflow_advance_has_review BEFORE UPDATE ON workflow_branch
+WHEN NOT EXISTS(SELECT 1 FROM workflow_review_receipt WHERE record=NEW.current)
+BEGIN SELECT RAISE(ABORT,'accepted record needs an exact review receipt'); END;
+CREATE TRIGGER workflow_clone_has_review BEFORE INSERT ON workflow_branch
+WHEN NEW.current!=NEW.genesis AND NOT EXISTS(SELECT 1 FROM workflow_review_receipt WHERE record=NEW.current)
+BEGIN SELECT RAISE(ABORT,'cloned record needs an exact review receipt'); END;
+"""
+)
+
+
+def install(connection: sqlite3.Connection, *, ddl: str = DDL) -> None:
+    review_composed_schema.install(connection, ddl=ddl)
+
+
+@cache
+def expected_schema() -> tuple[tuple[str, str, str, str], ...]:
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+        install(db)
+        return tuple(schema_rows(db))

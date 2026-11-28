@@ -11,11 +11,11 @@ from . import review_composed_schema as composed_schema
 from . import review_workflow_schema as schema
 from .archive_workflow_store import ArchiveWorkflowStore
 from .archive_workflow_store import _Metadata as _ArchiveMetadata
-from .authority_bundle import EpochId
+from .authority_bundle import AuthorityBundle, EpochId
 from .candidate_reference import SignedCandidate, VerifiedBasis
 from .detached_store import UnknownProfile
 from .errors import Code, ContentError, require
-from .identities import RecordId, RepositoryId
+from .identities import RecordId, RepositoryId, SnapshotId
 from .object_files import StoreError
 from .reference_composition import SelectionPreview, compose_selection
 from .reference_workflow_store import (
@@ -49,6 +49,7 @@ _POLICY = b"yeokcham/reference/workflow-review/v2\0"
 _REQUEST = b"yeokcham/reference/workflow-review-request/v2\0"
 _COMPOSE_REQUEST = b"yeokcham/reference/workflow-composition-review/v2\0"
 _COMPOSE_RESULT = b"yeokcham/reference/workflow-composition-review-result/v2\0"
+DecisionRows = tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...]
 
 
 class _Metadata(_ArchiveMetadata):
@@ -286,13 +287,21 @@ def _composed_target(
         "review requires an exact ready composition",
     )
     assert state is not None
-    current = preview.parent
+    return _composed_review_target(preview.parent, preview.selected, state, candidates)
+
+
+def _composed_review_target(
+    current: VerifiedBasis,
+    selected: tuple[RecordId, ...],
+    state: SnapshotId,
+    candidates: tuple[SignedCandidate, ...],
+) -> _ReviewTarget:
     wire = codec.encode(
         [
             current.repository.raw,
             current.record.raw,
             current.state.raw,
-            [item.raw for item in preview.selected],
+            [item.raw for item in selected],
         ]
     )
     request = RecordId(hashlib.sha256(_COMPOSE_REQUEST + wire).digest())
@@ -401,6 +410,27 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
         *,
         expected_parent: VerifiedBasis | None = None,
     ) -> tuple[ReviewSubject, ReviewRoster]:
+        subject, policy, _ = self._review_material(
+            selected, expected_parent=expected_parent
+        )
+        return subject, policy.roster
+
+    def acceptance_review_context(
+        self, selected: tuple[RecordId, ...], *, expected_parent: VerifiedBasis
+    ) -> tuple[ReviewSubject, RecordId]:
+        subject, _, context = self._review_material(
+            selected, expected_parent=expected_parent, signing=True
+        )
+        assert context is not None
+        return subject, context
+
+    def _review_material(
+        self,
+        selected: tuple[RecordId, ...],
+        *,
+        expected_parent: VerifiedBasis | None = None,
+        signing: bool = False,
+    ) -> tuple[ReviewSubject, RequiredReview, RecordId | None]:
         store = self._metadata
         with store._reader():
             if len(selected) == 1:
@@ -410,13 +440,22 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             else:
                 current, target, trust = self._composition_target(selected)
             with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
                 _check_generation(db, trust.generation)
                 if (
                     expected_parent is not None and expected_parent != current
                 ) or _accepted(db, store.repository) != current:
                     raise StoreError("Stale", "review parent advanced")
                 policy = self._policy(db, trust)
-                return target.subject(policy), policy.roster
+                subject = target.subject(policy)
+                if signing and store._governed_history:
+                    rows = self._decisions(db, subject)
+                    return (
+                        subject,
+                        policy,
+                        self._review_guard(policy, rows, _version(db)).context,
+                    )
+                return subject, policy, policy.identity
 
     def record_review(
         self,
@@ -436,6 +475,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             else:
                 current, target, trust = self._composition_target(selected)
             with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
                 policy = self._policy(db, trust)
                 subject = target.subject(policy)
                 rows = self._decisions(db, subject)
@@ -444,7 +484,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                 statement, signature, verified_roster=policy.roster, expected=subject
             )
             if not any(previous[0] == fact.identity.raw for previous in rows):
-                self._assessment(target, policy, trust, rows, pending=fact)
+                self._assessment(target, policy, trust.bundle, rows, pending=fact)
             with store._transaction("workflow-review") as db:
                 _check_generation(db, trust.generation)
                 self._check_review(db, guard)
@@ -475,9 +515,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             return fact.identity
 
     @staticmethod
-    def _decisions(
-        db: sqlite3.Connection, subject: ReviewSubject
-    ) -> tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...]:
+    def _decisions(db: sqlite3.Connection, subject: ReviewSubject) -> DecisionRows:
         rows = db.execute(
             """
             SELECT r.id,r.wire,r.signature,p.id,p.wire,p.signature
@@ -498,14 +536,14 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
     def _assessment(
         target: _ReviewTarget,
         policy: RequiredReview,
-        trust: _Trust,
-        rows: tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...],
+        trust: AuthorityBundle,
+        rows: DecisionRows,
         *,
         pending: ReviewDecision | None = None,
     ) -> bool:
         current = target.subject(policy)
         histories = {policy.identity.raw: (policy, current)}
-        known_epochs = {epoch.identity for epoch in trust.bundle.epochs}
+        known_epochs = {epoch.identity for epoch in trust.epochs}
         decisions = []
         for identity, raw, signature, policy_id, wire, seal in rows:
             found = histories.get(policy_id)
@@ -518,7 +556,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                     Code.INTEGRITY,
                     "historical review policy identity or epoch",
                 )
-                verify_ed25519(trust.bundle.trusted_root, wire, seal)
+                verify_ed25519(trust.trusted_root, wire, seal)
                 found = histories[policy_id] = (
                     prior,
                     target.subject(prior),
@@ -560,23 +598,30 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
 
     def _required_review(self, target: _ReviewTarget, trust: _Trust) -> _ReviewGuard:
         with self._metadata._connection(read_only=False) as db:
+            db.execute("BEGIN")
             policy = self._policy(db, trust)
             subject = target.subject(policy)
             rows = self._decisions(db, subject)
-            guard = _ReviewGuard(policy.identity, _version(db))
+            guard = self._review_guard(policy, rows, _version(db))
         require(
-            self._assessment(target, policy, trust, rows),
+            self._assessment(target, policy, trust.bundle, rows),
             Code.UNAVAILABLE,
             "required exact review is incomplete",
         )
         return guard
 
+    def _review_guard(
+        self, policy: RequiredReview, rows: DecisionRows, serial: int | None
+    ) -> _ReviewGuard:
+        return _ReviewGuard(policy.identity, serial)
+
     def _check_review(self, db: sqlite3.Connection, guard: _ReviewGuard) -> None:
         row = _policy_row(db)
+        policy = guard.policy or guard.context
         if (
-            guard.context is None
+            policy is None
             or row is None
-            or row[1] != guard.context.raw
+            or row[1] != policy.raw
             or _version(db) != guard.serial
         ):
             raise StoreError("Stale", "review policy or decisions changed")

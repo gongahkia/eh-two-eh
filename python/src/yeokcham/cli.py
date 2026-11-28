@@ -70,6 +70,7 @@ def _parser() -> argparse.ArgumentParser:
             "managed-rebind-restore",
             "reference-workflow",
             "reviewed-workflow",
+            "governed-workflow",
         ),
         default="local",
     )

@@ -59,6 +59,7 @@ from .reference_bootstrap import ReferenceBootstrap, bootstrap_intent
 from .reference_composition import SelectionPreview, compose_selection, exact_selection
 from .reference_history import (
     AcceptedRecord,
+    GovernanceEvidence,
     HistoryCheckpoint,
     HistoryControl,
     HistoryGraph,
@@ -127,6 +128,7 @@ class _ComposedReaderMetadata(_ReaderMetadata):
 
 class _PeerMetadata(_ComposedMetadata):
     _seeded_attachment = True
+    _peer_history = True
     profile = peer_schema.PROFILE
     _marker_prefix = peer_schema.MARKER
     _expected_schema = staticmethod(peer_schema.expected_schema)
@@ -135,6 +137,7 @@ class _PeerMetadata(_ComposedMetadata):
 
 class _PeerReaderMetadata(_ComposedReaderMetadata):
     _seeded_attachment = True
+    _peer_history = True
     profile = peer_schema.PROFILE
     _marker_prefix = peer_schema.MARKER
     _expected_schema = staticmethod(peer_schema.expected_schema)
@@ -152,7 +155,7 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
             current = _accepted(db, store.repository)
             return PeerStatus(
                 current,
-                head_set(db, current.record, peer=store.profile == peer_schema.PROFILE),
+                head_set(db, current.record, peer=store._peer_history),
             )
 
     def preview_selection(self, selected: tuple[RecordId, ...]) -> SelectionPreview:
@@ -161,9 +164,9 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
             with store._connection() as db:
                 db.execute("BEGIN")
                 local = _accepted(db, store.repository)
-                if head_set(
-                    db, local.record, peer=store.profile == peer_schema.PROFILE
-                ) != (local.record,):
+                if head_set(db, local.record, peer=store._peer_history) != (
+                    local.record,
+                ):
                     return SelectionPreview(
                         local,
                         exact_selection(selected),
@@ -182,7 +185,7 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
     ) -> ReconciliationPreview:
         store = self._metadata
         require(
-            store.profile == peer_schema.PROFILE,
+            store._peer_history,
             Code.UNSUPPORTED,
             "reconciliation needs the peer profile",
         )
@@ -195,8 +198,10 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
         with store._reader():
             with store._connection() as db:
                 db.execute("BEGIN")
-                status, graph, trust = _reconciliation_inputs(db, store.repository)
-            graph.verify_records(trust.bundle, store._files.read)
+                status, graph, trust = _reconciliation_inputs(
+                    db, store.repository, reviewed=store._governed_history
+                )
+            graph.verify_records(trust.bundle, store._files.read, incremental=True)
             result, snapshot, _ = resolve_history(graph, store._files.read, ())
             exact: list[HeadChoice] = []
             if choices:
@@ -247,6 +252,8 @@ class _Trust:
 class _ReviewGuard:
     context: RecordId | None = None
     serial: int | None = None
+    policy: RecordId | None = None
+    proof: bytes | None = None
 
 
 def _accepted(db: sqlite3.Connection, repository: RepositoryId) -> VerifiedBasis:
@@ -313,9 +320,16 @@ def _check_generation(db: sqlite3.Connection, expected: int | None) -> None:
 def _reconciliation_inputs(
     db: sqlite3.Connection,
     repository: RepositoryId,
+    *,
+    reviewed: bool,
 ) -> tuple[PeerStatus, HistoryGraph, _Trust]:
     current = _accepted(db, repository)
     heads = head_set(db, current.record, peer=True)
+    require(
+        not reviewed or len(heads) == 1,
+        Code.UNSUPPORTED,
+        "divergent governed heads require a reconciliation review",
+    )
     require(
         heads != (current.record,),
         Code.UNAVAILABLE,
@@ -325,7 +339,13 @@ def _reconciliation_inputs(
     require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
     assert trust is not None
     graph = load_graph(
-        db, repository, heads, peer=True, composed=True, incremental=True
+        db,
+        repository,
+        heads,
+        peer=True,
+        composed=True,
+        incremental=True,
+        reviewed=reviewed,
     )
     require(
         current.record in graph.accepted,
@@ -405,7 +425,33 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         return cls(_Metadata.open(path, repository, timeout=timeout))
 
     def _supports_peer_history(self) -> bool:
-        return self._metadata.profile == peer_schema.PROFILE
+        return self._metadata._peer_history
+
+    def _export_governance(
+        self, db: sqlite3.Connection, graph: HistoryGraph
+    ) -> tuple[RecordId | None, GovernanceEvidence | None]:
+        return None, None
+
+    def _governance_head(self, db: sqlite3.Connection) -> RecordId | None:
+        return None
+
+    def _verify_governance(
+        self,
+        graph: HistoryGraph,
+        checkpoint: HistoryCheckpoint,
+        evidence: GovernanceEvidence | None,
+        trust: AuthorityBundle,
+    ) -> None:
+        require(
+            evidence is None,
+            Code.UNSUPPORTED,
+            "governed history requires a governed store",
+        )
+
+    def _install_governance(
+        self, db: sqlite3.Connection, evidence: GovernanceEvidence | None
+    ) -> None:
+        pass
 
     def _require_sole_head(self, db: sqlite3.Connection, selected: RecordId) -> None:
         require(
@@ -598,9 +644,10 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         store = self._metadata
         require(
             store.profile
-            in (schema.PROFILE, composed_schema.PROFILE, peer_schema.PROFILE),
+            in (schema.PROFILE, composed_schema.PROFILE, peer_schema.PROFILE)
+            or (incremental and store._governed_history),
             Code.UNSUPPORTED,
-            "accepted history exchange requires an ungoverned reference store",
+            "accepted history requires a compatible exchange profile",
         )
         peer = self._supports_peer_history()
         with store._reader():
@@ -620,7 +667,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     peer=peer,
                     composed=self._supports_composition(),
                     incremental=incremental,
+                    reviewed=store._governed_history,
                 )
+                policy, governance = self._export_governance(db, graph)
             require(trust is not None, Code.UNAVAILABLE, "missing pinned authority")
             assert trust is not None
             epoch = trust.bundle.heads[0]
@@ -632,8 +681,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
         bound_metadata(trust.records, controls, incremental=incremental)
         checkpoint = HistoryCheckpoint(
-            graph.genesis, current, heads, epoch, signer.public_key
+            graph.genesis, current, heads, epoch, signer.public_key, policy
         )
+        self._verify_governance(graph, checkpoint, governance, trust.bundle)
         signature = signer.sign_exact(checkpoint.signing_bytes())
         with store._reader(), store._connection(read_only=False) as db:
             db.execute("BEGIN")
@@ -641,14 +691,22 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             if (
                 _accepted(db, store.repository) != local
                 or head_set(db, current, peer=peer) != heads
+                or self._governance_head(db) != policy
             ):
                 raise StoreError("Stale", "accepted history changed while signing")
-        return HistoryHeader(checkpoint, signature, trust.records, controls), prepared
+        return HistoryHeader(
+            checkpoint, signature, trust.records, controls, governance=governance
+        ), prepared
 
     def receive_history(
         self, offer: HistoryOffer, *, root: bytes, record: RecordId, epoch: EpochId
     ) -> PeerStatus:
         store = self._metadata
+        require(
+            not store._governed_history,
+            Code.UNSUPPORTED,
+            "governed receipt requires portable review evidence",
+        )
         graph = verify_offer(
             offer, repository=store.repository, root=root, current=record, epoch=epoch
         )
@@ -680,8 +738,14 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         root: bytes,
         record: RecordId,
         epoch: EpochId,
+        policy: RecordId | None = None,
     ) -> PeerStatus:
         store = self._metadata
+        require(
+            store._governed_history == (policy is not None),
+            Code.UNSUPPORTED,
+            "governed receipt requires a pinned policy and governed store",
+        )
         graph, trust = verify_header(
             header,
             repository=store.repository,
@@ -689,7 +753,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             current=record,
             epoch=epoch,
             incremental=True,
+            policy=policy,
         )
+        self._verify_governance(graph, header.checkpoint, header.governance, trust)
 
         def read(identity: StoredObjectId) -> bytes | None:
             retained = store._files.read(identity)
@@ -766,6 +832,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                         install_record(db, row, item)
                     else:
                         _record(db, item)
+                self._install_governance(db, offer.governance)
                 if first is None:
                     db.execute(
                         "INSERT INTO workflow_branch VALUES(1,?,?)",
@@ -781,6 +848,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     peer=True,
                     composed=True,
                     incremental=True,
+                    reviewed=store._governed_history,
                 )
                 return PeerStatus(local, heads)
 
@@ -1151,6 +1219,11 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
     def _check_review(self, db: sqlite3.Connection, guard: _ReviewGuard) -> None:
         pass
 
+    def _seal_review(
+        self, db: sqlite3.Connection, record: RecordId, guard: _ReviewGuard
+    ) -> None:
+        pass
+
     def _supports_composition(self) -> bool:
         return self._metadata.profile in (composed_schema.PROFILE, peer_schema.PROFILE)
 
@@ -1387,6 +1460,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     "INSERT INTO workflow_accepted VALUES(?,?,?,?,?)",
                     (key, record.raw, current.record.raw, candidate.identity.raw, wire),
                 )
+                self._seal_review(db, record, guard)
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
             return result
 
@@ -1456,6 +1530,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     "INSERT INTO workflow_composed_selection VALUES(?,?)",
                     [(record.raw, identity.raw) for identity in intent.selected],
                 )
+                self._seal_review(db, record, guard)
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
             return result
 
@@ -1477,7 +1552,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
         with store._connection(read_only=False) as db:
             db.execute("BEGIN")
-            status, graph, trust = _reconciliation_inputs(db, store.repository)
+            status, graph, trust = _reconciliation_inputs(
+                db, store.repository, reviewed=store._governed_history
+            )
         if status.heads != intent.heads:
             raise StoreError(
                 "Stale", "reconciliation must name every current accepted head"
@@ -1488,7 +1565,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
         if signature is not None:
             verify_ed25519(signer, intent.signing_bytes(), signature)
-        graph.verify_records(trust.bundle, store._files.read)
+        graph.verify_records(trust.bundle, store._files.read, incremental=True)
         result, state, objects = resolve_history(
             graph, store._files.read, intent.choices
         )

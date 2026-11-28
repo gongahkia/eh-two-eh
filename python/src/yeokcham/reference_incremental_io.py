@@ -17,6 +17,7 @@ from .observation import _fd
 from .reference_history import (
     MAX_INCREMENTAL_CONTROLS,
     MAX_INCREMENTAL_METADATA,
+    GovernanceEvidence,
     HistoryCheckpoint,
     HistoryControl,
     HistoryHeader,
@@ -27,6 +28,7 @@ from .reference_workflow_store import ReferenceWorkflowStore
 from .signing_provider import ExternalEd25519Signer
 
 _VERSION = b"yeokcham/reference/incremental-history/v1"
+_GOVERNED_VERSION = b"yeokcham/reference/governed-history/v1"
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -34,26 +36,45 @@ def _write_header(header: HistoryHeader) -> bytes:
     records: list[codec.Value] = [
         [row.identity.raw, int(row.accepted), row.wire] for row in header.controls
     ]
-    return codec.encode(
-        [
-            _VERSION,
-            header.checkpoint.signing_bytes(),
-            header.signature,
-            list(header.authority),
-            records,
-        ]
+    fields: list[codec.Value] = [
+        _VERSION if header.governance is None else _GOVERNED_VERSION,
+        header.checkpoint.signing_bytes(),
+        header.signature,
+        list(header.authority),
+        records,
+    ]
+    if header.governance is not None:
+        fields.extend(
+            (
+                [[wire, sig] for wire, sig in header.governance.policies],
+                [[record.raw, proof] for record, proof in header.governance.receipts],
+            )
+        )
+    raw = codec.encode(fields)
+    require(
+        len(raw) <= MAX_INCREMENTAL_METADATA,
+        Code.RESOURCE_LIMIT,
+        "incremental history header budget",
     )
+    return raw
 
 
 def _read_header(stream: BinaryIO) -> HistoryHeader:
     value = codec.decode(
         stream.read(MAX_INCREMENTAL_METADATA + 1),
         max_bytes=MAX_INCREMENTAL_METADATA,
-        max_items=4 * MAX_INCREMENTAL_CONTROLS + 140,
+        max_items=7 * MAX_INCREMENTAL_CONTROLS + 530,
         max_depth=4,
     )
-    version, wire, signature, authority, controls = content.array(value, 5)
-    require(version == _VERSION, Code.UNSUPPORTED, "incremental history framing")
+    if (
+        type(value) is not list
+        or not value
+        or value[0] not in (_VERSION, _GOVERNED_VERSION)
+    ):
+        raise ContentError(Code.UNSUPPORTED, "incremental history framing")
+    governed = value[0] == _GOVERNED_VERSION
+    fields = content.array(value, 7 if governed else 5)
+    _, wire, signature, authority, controls = fields[:5]
     if (
         type(wire) is not bytes
         or type(signature) is not bytes
@@ -82,9 +103,44 @@ def _read_header(stream: BinaryIO) -> HistoryHeader:
         parsed.append(
             HistoryControl(RecordId(content.reference(record)), role == 1, payload)
         )
+    evidence = _read_governance(fields[5], fields[6]) if governed else None
     return HistoryHeader(
-        HistoryCheckpoint.decode(wire), signature, epochs, tuple(parsed)
+        HistoryCheckpoint.decode(wire),
+        signature,
+        epochs,
+        tuple(parsed),
+        governance=evidence,
     )
+
+
+def _read_governance(
+    policies: codec.Value, receipts: codec.Value
+) -> GovernanceEvidence:
+    if (
+        type(policies) is not list
+        or not 1 <= len(policies) <= 128
+        or type(receipts) is not list
+        or len(receipts) > MAX_INCREMENTAL_CONTROLS
+    ):
+        raise ContentError(Code.RESOURCE_LIMIT, "governed history evidence bounds")
+    chain = []
+    cuts = []
+    for item in policies:
+        wire, signature = content.array(item, 2)
+        if (
+            type(wire) is not bytes
+            or not 1 <= len(wire) <= 65536
+            or type(signature) is not bytes
+            or len(signature) != 64
+        ):
+            raise ContentError(Code.INVALID_ENCODING, "governed policy fields")
+        chain.append((wire, signature))
+    for item in receipts:
+        record, proof = content.array(item, 2)
+        if type(proof) is not bytes or not 1 <= len(proof) <= 4 * 1024 * 1024:
+            raise ContentError(Code.INVALID_ENCODING, "governed receipt fields")
+        cuts.append((RecordId(content.reference(record)), proof))
+    return GovernanceEvidence(tuple(chain), tuple(cuts))
 
 
 @contextmanager

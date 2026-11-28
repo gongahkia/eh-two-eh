@@ -3,7 +3,7 @@
 import hashlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from . import codec, content
@@ -33,6 +33,7 @@ from .signing_provider import verify_ed25519
 from .snapshot_packet import _MAX_BYTES, _MAX_OBJECTS, SnapshotPacket
 
 _DOMAIN = b"yeokcham/reference/accepted-checkpoint/v2\0"
+_GOVERNED_DOMAIN = b"yeokcham/reference/governed-checkpoint/v2\0"
 HISTORY_CAPABILITIES = codec.encode(
     [2, b"path-frontiers-v1", b"line-hunks-v1", b"accepted-history-v1"]
 )
@@ -61,6 +62,7 @@ class HistoryCheckpoint:
     heads: tuple[RecordId, ...]
     epoch: EpochId
     author: bytes
+    policy: RecordId | None = None
 
     def signing_bytes(self) -> bytes:
         require(
@@ -71,32 +73,37 @@ class HistoryCheckpoint:
             Code.INVALID_CONTENT,
             "invalid accepted history checkpoint",
         )
-        return _DOMAIN + codec.encode(
-            {
-                0: 2,
-                1: self.genesis.repository.raw,
-                2: self.genesis.record.raw,
-                3: self.genesis.state.raw,
-                4: self.current.raw,
-                5: [head.raw for head in self.heads],
-                6: self.epoch.raw,
-                7: self.author,
-            }
+        fields: dict[int, codec.Value] = {
+            0: 2,
+            1: self.genesis.repository.raw,
+            2: self.genesis.record.raw,
+            3: self.genesis.state.raw,
+            4: self.current.raw,
+            5: [head.raw for head in self.heads],
+            6: self.epoch.raw,
+            7: self.author,
+        }
+        if self.policy is not None:
+            fields[8] = self.policy.raw
+        return (_DOMAIN if self.policy is None else _GOVERNED_DOMAIN) + codec.encode(
+            fields
         )
 
     @classmethod
     def decode(cls, wire: bytes) -> "HistoryCheckpoint":
+        governed = wire.startswith(_GOVERNED_DOMAIN)
+        domain = _GOVERNED_DOMAIN if governed else _DOMAIN
         require(
-            wire.startswith(_DOMAIN),
+            wire.startswith(domain),
             Code.UNSUPPORTED,
             "accepted history checkpoint domain",
         )
         body = codec.decode(
-            wire[len(_DOMAIN) :], max_bytes=4096, max_items=128, max_depth=3
+            wire[len(domain) :], max_bytes=4096, max_items=128, max_depth=3
         )
         if (
             type(body) is not dict
-            or tuple(body) != tuple(range(8))
+            or tuple(body) != tuple(range(9 if governed else 8))
             or type(body[5]) is not list
         ):
             raise ContentError(
@@ -113,6 +120,7 @@ class HistoryCheckpoint:
             tuple(RecordId(content.reference(head)) for head in body[5]),
             EpochId(content.reference(body[6])),
             content.reference(body[7]),
+            RecordId(content.reference(body[8])) if governed else None,
         )
         require(
             checkpoint.signing_bytes() == wire,
@@ -130,11 +138,18 @@ class HistoryControl:
 
 
 @dataclass(frozen=True)
+class GovernanceEvidence:
+    policies: tuple[tuple[bytes, bytes], ...]
+    receipts: tuple[tuple[RecordId, bytes], ...]
+
+
+@dataclass(frozen=True)
 class HistoryHeader:
     checkpoint: HistoryCheckpoint
     signature: bytes
     authority: tuple[bytes, ...]
     controls: tuple[HistoryControl, ...]
+    governance: GovernanceEvidence | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -179,7 +194,9 @@ class AcceptedRecord:
     state: SnapshotId
 
 
-def parse_control(row: HistoryControl) -> AcceptedRecord | SignedCandidate:
+def parse_control(
+    row: HistoryControl, *, reviewed: bool = False
+) -> AcceptedRecord | SignedCandidate:
     if row.accepted:
         require(
             RecordId(hashlib.sha256(row.wire).digest()) == row.identity,
@@ -192,15 +209,20 @@ def parse_control(row: HistoryControl) -> AcceptedRecord | SignedCandidate:
         )
         if isinstance(signed, SignedReconciliation):
             require(
+                not reviewed,
+                Code.UNSUPPORTED,
+                "governed reconciliation needs a review subject",
+            )
+            require(
                 len(signed.intent.heads) >= 2,
                 Code.INTEGRITY,
                 "local selection receipts are not accepted history facts",
             )
             return AcceptedRecord(signed, signed.intent.heads, (), signed.intent.result)
         require(
-            signed.intent.review_context is None,
+            (signed.intent.review_context is not None) == reviewed,
             Code.UNSUPPORTED,
-            "portable required-review proof unavailable",
+            "accepted record review profile differs",
         )
         selected = (
             (signed.intent.selected,)
@@ -239,6 +261,7 @@ def walk(
     lookup: Callable[[RecordId, bool], HistoryControl],
     *,
     incremental: bool = False,
+    reviewed: bool = False,
 ) -> tuple[tuple[HistoryControl, Parsed], ...]:
     """Return exact dependencies before dependents, with a bounded DFS."""
     seen = {genesis.record: True}
@@ -278,7 +301,7 @@ def walk(
             Code.RESOURCE_LIMIT,
             "accepted control byte budget",
         )
-        parsed = parse_control(row)
+        parsed = parse_control(row, reviewed=reviewed)
         active[identity] = (row, parsed)
         stack.append((identity, accepted, True))
         stack.extend((dep, kind, False) for dep, kind in reversed(dependencies(parsed)))
@@ -642,8 +665,15 @@ def verify_header(
     current: RecordId,
     epoch: EpochId,
     incremental: bool = False,
+    policy: RecordId | None = None,
 ) -> tuple[HistoryGraph, AuthorityBundle]:
     checkpoint = offer.checkpoint
+    require(
+        checkpoint.policy == policy
+        and (offer.governance is not None) == (policy is not None),
+        Code.INTEGRITY,
+        "history governance differs from pinned policy",
+    )
     bound_metadata(offer.authority, offer.controls, incremental=incremental)
     require(
         checkpoint.genesis.repository == repository
@@ -671,7 +701,13 @@ def verify_header(
 
     graph = HistoryGraph(
         checkpoint.genesis,
-        walk(checkpoint.genesis, checkpoint.heads, lookup, incremental=incremental),
+        walk(
+            checkpoint.genesis,
+            checkpoint.heads,
+            lookup,
+            incremental=incremental,
+            reviewed=policy is not None,
+        ),
     )
     require(
         len(graph.records) == len(by_id)

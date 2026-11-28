@@ -1,0 +1,300 @@
+"""Exchange accepted history with exact required-review evidence."""
+
+import sqlite3
+from pathlib import Path
+from typing import Self
+
+from . import governed_workflow_schema as schema
+from .authority_bundle import AuthorityBundle
+from .candidate_reference import SignedCandidate
+from .errors import Code, ContentError, require
+from .identities import RecordId, RepositoryId
+from .object_files import StoreError
+from .reference_acceptance import ComposedIntent
+from .reference_history import (
+    MAX_INCREMENTAL_METADATA,
+    AcceptedRecord,
+    GovernanceEvidence,
+    HistoryCheckpoint,
+    HistoryGraph,
+)
+from .reference_reconcile import ReconcileIntent
+from .reference_workflow_store import _ReviewGuard
+from .review_proof import ReviewProof, review_context
+from .review_workflow_store import (
+    DecisionRows,
+    RequiredReview,
+    ReviewWorkflowReader,
+    ReviewWorkflowStore,
+    _composed_review_target,
+    _direct_target,
+    _policy_row,
+)
+from .review_workflow_store import (
+    _ComposedMetadata as _ReviewMetadata,
+)
+from .review_workflow_store import (
+    _ComposedReaderMetadata as _ReviewReaderMetadata,
+)
+from .signing_provider import verify_ed25519
+
+MAX_POLICIES = 128
+
+
+class _Metadata(_ReviewMetadata):
+    _seeded_attachment = True
+    _peer_history = True
+    _governed_history = True
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+    _install_schema = staticmethod(schema.install)
+
+
+class _ReaderMetadata(_ReviewReaderMetadata):
+    _seeded_attachment = True
+    _peer_history = True
+    _governed_history = True
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+
+
+def _policies(db: sqlite3.Connection) -> tuple[tuple[bytes, bytes], ...]:
+    rows = db.execute(
+        "SELECT wire,signature FROM workflow_policy ORDER BY generation LIMIT ?",
+        (MAX_POLICIES + 1,),
+    ).fetchall()
+    require(
+        len(rows) <= MAX_POLICIES, Code.RESOURCE_LIMIT, "portable policy history bound"
+    )
+    return tuple((wire, sig) for wire, sig in rows)
+
+
+def _retain_receipt(db: sqlite3.Connection, record: RecordId, proof: bytes) -> None:
+    row = db.execute(
+        "SELECT proof FROM workflow_review_receipt WHERE record=?", (record.raw,)
+    ).fetchone()
+    if row is None:
+        db.execute(
+            "INSERT INTO workflow_review_receipt VALUES(?,?)", (record.raw, proof)
+        )
+    elif row != (proof,):
+        raise StoreError("InvalidStore", "original review proof differs")
+
+
+class GovernedWorkflowReader(ReviewWorkflowReader):
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(
+            _ReaderMetadata.open(path, repository, timeout=timeout, read_only=True)
+        )
+
+
+class GovernedWorkflowStore(ReviewWorkflowStore):
+    @classmethod
+    def initialize(
+        cls, path: Path, repository: RepositoryId, *, timeout: float = 1
+    ) -> Self:
+        return cls(_Metadata.initialize(path, repository, timeout=timeout))
+
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        return cls(_Metadata.open(path, repository, timeout=timeout))
+
+    def _supports_composition(self) -> bool:
+        return True
+
+    def _review_guard(
+        self, policy: RequiredReview, rows: DecisionRows, serial: int | None
+    ) -> _ReviewGuard:
+        proof = ReviewProof(
+            policy.identity,
+            tuple(
+                (RecordId(identity), RecordId(rule), wire, sig)
+                for identity, wire, sig, rule, _, _ in sorted(rows)
+            ),
+        ).encode()
+        return _ReviewGuard(review_context(proof), serial, policy.identity, proof)
+
+    def _seal_review(
+        self, db: sqlite3.Connection, record: RecordId, guard: _ReviewGuard
+    ) -> None:
+        if guard.proof is None or guard.context is None:
+            raise StoreError(
+                "InvalidStore", "governed acceptance lacks a frozen review cut"
+            )
+        _retain_receipt(db, record, guard.proof)
+
+    def _governance_head(self, db: sqlite3.Connection) -> RecordId | None:
+        row = _policy_row(db)
+        return None if row is None else RecordId(row[1])
+
+    def _export_governance(
+        self, db: sqlite3.Connection, graph: HistoryGraph
+    ) -> tuple[RecordId | None, GovernanceEvidence | None]:
+        head = self._governance_head(db)
+        require(head is not None, Code.UNAVAILABLE, "missing governed policy chain")
+        policies = _policies(db)
+        size = sum(len(wire) + len(signature) for wire, signature in policies)
+        receipts = []
+        for identity in sorted(
+            graph.accepted.keys() - {graph.genesis.record}, key=lambda item: item.raw
+        ):
+            row = db.execute(
+                "SELECT length(proof) FROM workflow_review_receipt WHERE record=?",
+                (identity.raw,),
+            ).fetchone()
+            if row is None:
+                raise ContentError(
+                    Code.UNAVAILABLE, "accepted record lacks its original review cut"
+                )
+            size += row[0] + 40
+            require(
+                size <= MAX_INCREMENTAL_METADATA,
+                Code.RESOURCE_LIMIT,
+                "portable review evidence budget",
+            )
+            proof = db.execute(
+                "SELECT proof FROM workflow_review_receipt WHERE record=?",
+                (identity.raw,),
+            ).fetchone()
+            assert proof is not None
+            receipts.append((identity, proof[0]))
+        return head, GovernanceEvidence(policies, tuple(receipts))
+
+    def _verify_governance(
+        self,
+        graph: HistoryGraph,
+        checkpoint: HistoryCheckpoint,
+        evidence: GovernanceEvidence | None,
+        trust: AuthorityBundle,
+    ) -> None:
+        require(
+            evidence is not None, Code.UNAVAILABLE, "missing portable review evidence"
+        )
+        assert evidence is not None
+        require(
+            1 <= len(evidence.policies) <= MAX_POLICIES,
+            Code.RESOURCE_LIMIT,
+            "portable policy history bound",
+        )
+        epoch_order = {value.identity: value.serial for value in trust.epochs}
+        policies: dict[RecordId, tuple[int, RequiredReview, bytes, bytes]] = {}
+        parent = None
+        epoch_serial = -1
+        for number, (wire, sig) in enumerate(evidence.policies):
+            policy = RequiredReview.parse(wire)
+            serial = epoch_order.get(policy.roster.epoch, -1)
+            require(
+                policy.roster.repository == trust.repository
+                and policy.parent == parent
+                and serial >= 0
+                and serial >= epoch_serial,
+                Code.INTEGRITY,
+                "review policy chain or authority rollback",
+            )
+            verify_ed25519(trust.trusted_root, wire, sig)
+            parent, epoch_serial = policy.identity, serial
+            policies[parent] = (number, policy, wire, sig)
+        require(
+            parent == checkpoint.policy and policy.roster.epoch == checkpoint.epoch,
+            Code.INTEGRITY,
+            "checkpoint review policy or epoch differs",
+        )
+
+        receipts = dict(evidence.receipts)
+        exact_records = graph.accepted.keys() - {graph.genesis.record}
+        require(
+            tuple(identity for identity, _ in evidence.receipts)
+            == tuple(sorted(exact_records, key=lambda identity: identity.raw)),
+            Code.INTEGRITY,
+            "review cuts must cover exactly the accepted records",
+        )
+        candidates: dict[RecordId, SignedCandidate] = {}
+        accepted_policy = {graph.genesis.record: -1}
+        for row, item in graph.records:
+            if not isinstance(item, AcceptedRecord):
+                candidates[row.identity] = item
+                continue
+            intent = item.signed.intent
+            require(
+                not isinstance(intent, ReconcileIntent),
+                Code.UNSUPPORTED,
+                "governed reconciliation needs an exact review subject",
+            )
+            assert not isinstance(intent, ReconcileIntent)
+            raw = receipts[row.identity]
+            require(
+                review_context(raw) == intent.review_context,
+                Code.INTEGRITY,
+                "review cut differs from signed acceptance",
+            )
+            proof = ReviewProof.decode(raw)
+            admitted = policies.get(proof.policy)
+            require(
+                admitted is not None, Code.UNAVAILABLE, "review receipt policy missing"
+            )
+            assert admitted is not None
+            generation, policy, _, _ = admitted
+            require(
+                generation >= accepted_policy[intent.parent.record]
+                and intent.epoch == policy.roster.epoch,
+                Code.INTEGRITY,
+                "acceptance review policy regresses or differs from signed epoch",
+            )
+            if isinstance(intent, ComposedIntent):
+                target = _composed_review_target(
+                    intent.parent,
+                    intent.selected,
+                    intent.result,
+                    tuple(candidates[identity] for identity in item.selected),
+                )
+            else:
+                target = _direct_target(intent.parent, candidates[intent.selected])
+            rows = []
+            for decision, authorizing, wire, sig in proof.decisions:
+                authorized = policies.get(authorizing)
+                require(
+                    authorized is not None and authorized[0] <= generation,
+                    Code.INTEGRITY,
+                    "review decision uses an unavailable or future policy",
+                )
+                assert authorized is not None
+                rows.append(
+                    (
+                        decision.raw,
+                        wire,
+                        sig,
+                        authorizing.raw,
+                        authorized[2],
+                        authorized[3],
+                    )
+                )
+            require(
+                self._assessment(target, policy, trust, tuple(rows)),
+                Code.UNAVAILABLE,
+                "portable required review is incomplete",
+            )
+            accepted_policy[row.identity] = generation
+
+    def _install_governance(
+        self, db: sqlite3.Connection, evidence: GovernanceEvidence | None
+    ) -> None:
+        assert evidence is not None
+        have = _policies(db)
+        if have != evidence.policies[: len(have)]:
+            raise StoreError(
+                "Stale",
+                "remote policy chain omits or conflicts with locally pinned policy",
+            )
+        for generation, (wire, sig) in enumerate(
+            evidence.policies[len(have) :], start=len(have)
+        ):
+            policy = RequiredReview.parse(wire)
+            db.execute(
+                "INSERT INTO workflow_policy VALUES(?,?,?,?)",
+                (generation, policy.identity.raw, wire, sig),
+            )
+        for record, proof in evidence.receipts:
+            _retain_receipt(db, record, proof)

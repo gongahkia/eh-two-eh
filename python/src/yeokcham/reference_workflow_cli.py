@@ -10,6 +10,7 @@ from .acceptance_reference import AcceptanceIntent
 from .authority_bundle import EpochId
 from .candidate_reference import BasisKind, TopicId, VerifiedBasis
 from .errors import Code, require
+from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
 from .public_projection import Selection
@@ -142,6 +143,11 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         "--epoch", type=EpochId.from_hex, help="independently pinned authority epoch"
     )
     receive.add_argument("--ca-file", type=Path)
+    receive.add_argument(
+        "--policy",
+        type=RecordId.from_hex,
+        help="independently pinned policy for governed history",
+    )
     accept = commands.add_parser(
         "workflow-accept", help="accept the exact externally signed reference selection"
     )
@@ -231,13 +237,20 @@ def _receive(
         raise ValueError("HTTPS receipt requires --record")
     if args.incremental and not args.history:
         raise ValueError("incremental transfer requires --history")
+    if args.policy is not None and not args.incremental:
+        raise ValueError("--policy requires incremental history")
     if args.history:
         if args.root is None or args.epoch is None or args.record is None:
             raise ValueError("accepted history requires --root, --epoch and --record")
         if args.incremental:
             with open_incremental(args.source, ca_file=args.ca_file) as (header, fetch):
                 status = store.receive_incremental(
-                    header, fetch, root=args.root, record=args.record, epoch=args.epoch
+                    header,
+                    fetch,
+                    root=args.root,
+                    record=args.record,
+                    epoch=args.epoch,
+                    policy=args.policy,
                 )
         else:
             history = (
@@ -351,13 +364,20 @@ def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, o
 
 
 def run(args: argparse.Namespace) -> dict[str, object]:
-    reviewed = args.profile == "reviewed-workflow"
+    governed = args.profile == "governed-workflow"
+    reviewed = governed or args.profile == "reviewed-workflow"
     if not reviewed and args.profile != "reference-workflow":
         raise ValueError(
             "workflow commands require a reference or reviewed workflow profile"
         )
-    reader_type = ReviewWorkflowReader if reviewed else ReferenceWorkflowReader
-    store_type = ReviewWorkflowStore if reviewed else ReferenceWorkflowStore
+    reader_type: type[ReferenceWorkflowReader]
+    store_type: type[ReferenceWorkflowStore]
+    if governed:
+        reader_type, store_type = GovernedWorkflowReader, GovernedWorkflowStore
+    elif reviewed:
+        reader_type, store_type = ReviewWorkflowReader, ReviewWorkflowStore
+    else:
+        reader_type, store_type = ReferenceWorkflowReader, ReferenceWorkflowStore
     if args.command == "workflow-status":
         with reader_type.open(args.store, args.repository) as reader:
             if args.reconcile:
@@ -390,13 +410,11 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     ]
                     context = None
                     if reviewed:
-                        with ReviewWorkflowStore.open(
-                            args.store, args.repository
-                        ) as store:
-                            subject, _ = store.review_material(
+                        with store_type.open(args.store, args.repository) as store:
+                            assert isinstance(store, ReviewWorkflowStore)
+                            subject, context = store.acceptance_review_context(
                                 preview.selected, expected_parent=preview.parent
                             )
-                        context = RecordId(subject.context.raw)
                         reply["review_context"] = context.hex()
                         reply["review_request"] = subject.request.hex()
                     if args.epoch is not None:

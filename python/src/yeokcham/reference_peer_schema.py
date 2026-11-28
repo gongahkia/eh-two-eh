@@ -9,11 +9,7 @@ from .private_schema import schema_rows
 
 PROFILE = "attached-reference-workflow-v3"
 MARKER = b"YEOKCHAM-PY-PRIVATE\n2\nattached-reference-workflow-v3\n"
-DDL = (
-    reference_composed_schema.DDL.replace(
-        f"'{reference_composed_schema.PROFILE}'", f"'{PROFILE}'"
-    )
-    + """
+PEERS = """
 CREATE TABLE workflow_peer_record(
     record BLOB PRIMARY KEY REFERENCES workflow_basis(record),
     wire BLOB NOT NULL CHECK(length(wire) BETWEEN 1 AND 65536),
@@ -78,19 +74,20 @@ WHEN NEW.singleton IS NOT OLD.singleton OR NEW.genesis IS NOT OLD.genesis OR (
     )
 )
 BEGIN SELECT RAISE(ABORT,'branch needs exact accepted parent'); END;
-"""
-    + "".join(
-        f"CREATE TRIGGER {table}_no_{operation.lower()} BEFORE {operation} ON {table}\n"
-        "BEGIN SELECT RAISE(ABORT,'immutable accepted history'); END;\n"
-        for table in (
-            "workflow_peer_record",
-            "workflow_peer_parent",
-            "workflow_reconciled",
-            "workflow_checkout",
-        )
-        for operation in ("UPDATE", "DELETE")
+""" + "".join(
+    f"CREATE TRIGGER {table}_no_{operation.lower()} BEFORE {operation} ON {table}\n"
+    "BEGIN SELECT RAISE(ABORT,'immutable accepted history'); END;\n"
+    for table in (
+        "workflow_peer_record",
+        "workflow_peer_parent",
+        "workflow_reconciled",
+        "workflow_checkout",
     )
+    for operation in ("UPDATE", "DELETE")
 )
+DDL = reference_composed_schema.DDL.replace(
+    f"'{reference_composed_schema.PROFILE}'", f"'{PROFILE}'"
+) + PEERS
 
 
 def install(connection: sqlite3.Connection, *, ddl: str = DDL) -> None:

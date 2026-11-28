@@ -52,6 +52,8 @@ class _AttachmentMetadata(DetachedStore):
     _restore_observation_limits = DEFAULT_LIMITS
     _capture_export_limits = DEFAULT_LIMITS
     _seeded_attachment = False
+    _peer_history = False
+    _governed_history = False
 
     """Reuse detached logical reads over a bounded, fd-bound SQLite image."""
 
