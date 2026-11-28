@@ -10,6 +10,17 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+Enrolled Btrfs Spaces can explicitly Keep current after an interrupted
+restore and reboot. The unmoved Prepared case can cancel and rebind.
+New stable adoption claims can finish after reboot
+under the original request. Ignore-rule restore can hide a working leaf
+in place or recreate a target leaf at a verified absent path. A matching
+signed governed checkpoint and encrypted archive of private Saves and
+restore drafts can recover into the same fresh store. The detached pending
+profile can quarantine and explicitly purge verified unreachable objects.
+Review policy signing uses the pinned root over the existing SSH agent
+capability. [Recovery, custody and reclamation qualification](V2_RECOVERY_CUSTODY_QUALIFICATION.md)
+
 The reference CLI can exchange only missing controls and objects, verify
 evolved selections over older accepted bases, and restore edited ignore
 programs while their native scope stays stable. A separate Linux guest
@@ -179,13 +190,14 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 4. Keep historical profiles and stores separate. Continue M3 with bare-metal
-   qualification, explicit cross-boot Recovery after moves or adoption,
-   actual ignore visibility transitions and the distinct-content Save latency
-   target. Continue M4 and M5 with the canonical public registry, custody
-   qualification and broader peer operation. Use the matched M6 fixtures for
-   repeated trials and operator measurements. Continue M7 with broader review,
-   production recovery-key provisioning, whole-repository installation and
-   verified reclamation. The owner deferred M8 packaging and migration.
+   qualification, cross-boot Restore safety or resume of ordinary Applying,
+   proof for directory visibility changes, and the distinct-content Save latency
+   target. Continue M4 and M5 with the canonical public registry, physical
+   custody qualification and broader peer operation. Use the matched M6
+   fixtures for operator measurements. Continue M7 with broader review,
+   production recovery-key provisioning, coverage of pending work and native
+   stages, and reclamation of eligible retained history in managed profiles.
+   The owner deferred M8 packaging and migration.
    [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
