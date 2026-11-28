@@ -170,6 +170,7 @@ class AttachmentClaim:
     wire: bytes
     seeded: bool = False
     adopted: NativeKey | None = None
+    adoption_volume: tuple[bytes, bytes] | None = None
 
     @classmethod
     def from_projection(
@@ -190,7 +191,7 @@ class AttachmentClaim:
     ) -> AttachmentClaim:
         value = _decode(raw, max_bytes=32768, max_items=2060, max_depth=8)
         fields = _array(value)
-        if len(fields) not in (10, 11):
+        if len(fields) not in (10, 11, 12):
             raise ContentError(Code.INVALID_ENCODING, "attachment claim field count")
         tag, version, repo, space, nonce, key, dest, name, stage, initial = fields[:10]
         require(
@@ -200,6 +201,7 @@ class AttachmentClaim:
             and (
                 (len(fields) == 10 and (version == 1 or (seeded and version == 2)))
                 or (len(fields) == 11 and adoption and version == 3)
+                or (len(fields) == 12 and adoption and version == 4)
             ),
             Code.UNSUPPORTED,
             "attachment claim version",
@@ -223,7 +225,16 @@ class AttachmentClaim:
             AttachmentBinding.parse(dest),
             AttachmentBinding.parse(stage),
         )
-        adopted = NativeKey.parse(fields[10], kind=2) if version == 3 else None
+        adopted = NativeKey.parse(fields[10], kind=2) if version in (3, 4) else None
+        adoption_volume = None
+        if version == 4:
+            fsid, subvolume = _array(fields[11], 2)
+            adoption_volume = (_bytes(fsid, 16, 16), _bytes(subvolume, 16, 16))
+            require(
+                bytes(16) not in adoption_volume,
+                Code.INVALID_CONTENT,
+                "empty stable adoption volume",
+            )
         require(
             direct.keys[0] == staging_parent.keys[0]
             and direct.keys[-1] not in staging_parent.keys
@@ -251,6 +262,7 @@ class AttachmentClaim:
             raw,
             version == 2,
             adopted,
+            adoption_volume,
         )
 
 

@@ -146,6 +146,17 @@ def stable_btrfs_identity(fd: int) -> StableBtrfsIdentity:
     return StableBtrfsIdentity(fsid, uuid, native.kind, native.handle)
 
 
+def stable_volume(first: int, *others: int) -> tuple[bytes, bytes]:
+    def identity(fd: int) -> tuple[bytes, bytes]:
+        result = stable_btrfs_identity(fd)
+        return result.filesystem_uuid, result.subvolume_uuid
+
+    volume = identity(first)
+    if any(identity(fd) != volume for fd in others):
+        raise _Mismatch(Placement.RECOVERY_REQUIRED)
+    return volume
+
+
 @contextmanager
 def _anchor_chain(
     binding: AttachmentBinding,

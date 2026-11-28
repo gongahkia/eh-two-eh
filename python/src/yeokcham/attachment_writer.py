@@ -4,7 +4,7 @@ import fcntl
 import hashlib
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -175,7 +175,12 @@ class _WritableMetadata(_AttachmentMetadata):
                     "UncertainCommit", "attachment database sync failed"
                 ) from error
 
-    def activate(self, evidence: AttachmentEvidence) -> AttachmentReceipt:
+    def activate(
+        self,
+        evidence: AttachmentEvidence,
+        *,
+        on_activation: Callable[[sqlite3.Connection], None] | None = None,
+    ) -> AttachmentReceipt:
         seal = evidence.seal
         assert seal is not None
         claim = evidence.claim
@@ -192,6 +197,8 @@ class _WritableMetadata(_AttachmentMetadata):
                             "INSERT INTO attachment_active VALUES(?,?)",
                             (claim.identity.raw, seal.identity.raw),
                         )
+                        if on_activation is not None:
+                            on_activation(db)
                 except BaseException as error:
                     _rollback_after_error(db, error)
                     raise
@@ -225,6 +232,7 @@ class _WritableMetadata(_AttachmentMetadata):
         initial: SnapshotId | None = None,
         *,
         adopted: NativeKey | None = None,
+        adoption_volume: tuple[bytes, bytes] | None = None,
     ) -> AttachmentEvidence:
         left, right = parent.value(), staging.value()
         state = initial or INITIAL_STATE
@@ -242,6 +250,11 @@ class _WritableMetadata(_AttachmentMetadata):
         ]
         if adopted is not None:
             fields.append(adopted.value())
+        if adoption_volume is not None:
+            if adopted is None:
+                raise ValueError("stable adoption volume needs the existing root")
+            fields[1] = 4
+            fields.append(list(adoption_volume))
         wire = codec.encode(fields)
         identity = hashlib.sha256(CLAIM_DOMAIN + wire).digest()
         with self._transaction("attachment-claim") as db:

@@ -145,19 +145,9 @@ def _sample(
                 root, boot, seal, adopted=claim.adopted is not None
             ) as (marker, meta),
         ):
-            samples = tuple(
-                native.stable_btrfs_identity(fd)
-                for fd in (*parent[1:], *staging[1:], root, meta, marker)
+            return scope, native.stable_volume(
+                *parent[1:], *staging[1:], root, meta, marker
             )
-            volume = samples[0].filesystem_uuid, samples[0].subvolume_uuid
-            if any(
-                (item.filesystem_uuid, item.subvolume_uuid) != volume
-                for item in samples
-            ):
-                raise StoreError(
-                    "RecoveryRequired", "attachment crosses stable Btrfs volumes"
-                )
-            return scope, volume
 
 
 def _active(
@@ -259,6 +249,28 @@ def _latest(
     if plan is None or plan.identity.raw != row[1]:
         raise StoreError("InvalidStore", "rebind activation lost its plan")
     return plan
+
+
+def _activate_adoption_rebind(
+    evidence: AttachmentEvidence, scope: Scope, volume: Volume, db: sqlite3.Connection
+) -> None:
+    claim = evidence.claim
+    seal = evidence.seal
+    assert seal is not None and claim.adoption_volume == volume
+    key = b"yeokcham/adoption-rebind/v1\0" + claim.identity.raw
+    plan = _plan(evidence, key, 1, scope, volume)
+    db.execute(
+        "INSERT INTO rebind_enrollment VALUES(?,?,?,?)",
+        (claim.workspace.raw, seal.identity.raw, *volume),
+    )
+    db.execute(
+        "INSERT INTO rebind_plan VALUES(?,?,?,?,?)",
+        (plan.identity.raw, claim.workspace.raw, key, 1, codec.encode(list(scope))),
+    )
+    db.execute(
+        "INSERT INTO rebind_activation VALUES(?,?,?)",
+        (claim.workspace.raw, 1, plan.identity.raw),
+    )
 
 
 class ManagedRebindReader(ManagedCaptureReader):

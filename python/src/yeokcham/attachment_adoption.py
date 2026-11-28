@@ -3,6 +3,7 @@
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 
 from . import _attachment_linux as native
@@ -31,6 +32,7 @@ from .attachment_writer import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import WorkspaceId
+from .managed_rebind import _activate_adoption_rebind, _capture_binding, _project
 from .object_files import StoreError
 
 
@@ -123,6 +125,31 @@ def _survey(
         yield result
 
 
+def _sealed_binding(
+    metadata: _WritableMetadata, evidence: AttachmentEvidence
+) -> AttachmentEvidence:
+    claim = evidence.claim
+    volume = claim.adoption_volume
+    assert volume is not None and evidence.seal is not None
+    boot = native.boot_id()
+    protected = metadata._protected_directories()
+    with (
+        obs._binding(claim.parent.components, protected) as parent,
+        obs._binding(claim.staging.components, protected) as stage,
+        obs._fd(linux.open_at(parent[-1], claim.leaf, linux.DIRECTORY)) as root,
+    ):
+        if native.stable_volume(*parent[1:], *stage[1:], root) != volume:
+            raise StoreError("RecoveryRequired", "pending adoption volume changed")
+        projected = _project(evidence, native._key(parent[-1], boot).scope)
+        assert projected.seal is not None
+        if native.inspect(projected.claim, projected.seal, protected) not in (
+            native.Placement.DESTINATION,
+            native.Placement.STAGING,
+        ):
+            raise StoreError("RecoveryRequired", "pending adoption placement changed")
+        return projected
+
+
 def adopt(
     writer: AttachmentWriter,
     space: WorkspaceId,
@@ -167,9 +194,9 @@ def adopt(
             ):
                 raise StoreError("RecoveryRequired", "overlapping adoption parents")
             with (
-                native._anchor(target, boot, protected) as bound,
-                obs._fd(linux.open_at(bound, leaf, linux.DIRECTORY)) as root,
-                native._anchor(staged, boot, protected) as stage,
+                native._anchor_chain(target, boot, protected) as bound,
+                obs._fd(linux.open_at(bound[-1], leaf, linux.DIRECTORY)) as root,
+                native._anchor_chain(staged, boot, protected) as stage,
             ):
                 native._adoptable_directory(root)
                 obs._check_ancestor(root, protected)
@@ -178,7 +205,12 @@ def adopt(
                     raise StoreError(
                         "RecoveryRequired", "adoption root crosses a native boundary"
                     )
-                _require_absent(stage, token.hex().encode("ascii"))
+                _require_absent(stage[-1], token.hex().encode("ascii"))
+                try:
+                    volume = native.stable_volume(*bound[1:], *stage[1:], root)
+                except native._Mismatch:
+                    # Older qualified layouts can still adopt in the original scope.
+                    volume = None
             with _survey(metadata, target, leaf, root_key) as observed:
                 metadata._publish(
                     observed.snapshot, observed.resolve, reuse_existing=True
@@ -192,6 +224,7 @@ def adopt(
                     leaf,
                     observed.snapshot,
                     adopted=root_key,
+                    adoption_volume=volume,
                 )
         claim = evidence.claim
         if claim.adopted is None or (
@@ -206,14 +239,23 @@ def adopt(
 def resume_adoption(
     metadata: _WritableMetadata, evidence: AttachmentEvidence
 ) -> AttachmentReceipt:
-    claim = evidence.claim
+    active = evidence.phase is RecordedPhase.ACTIVATION
+    volume = evidence.claim.adoption_volume
+    if active:
+        with metadata._connection(read_only=False) as db:
+            binding = _capture_binding(db, evidence)
+        assert binding is not None
+    elif evidence.seal is not None and volume is not None:
+        binding = _sealed_binding(metadata, evidence)
+    else:
+        binding = evidence
+    claim = binding.claim
     root_key = claim.adopted
     assert root_key is not None
     protected = metadata._protected_directories()
     _store_overlap(metadata.path, claim.parent, claim.staging)
     stage_name = claim.token.hex().encode("ascii")
-    seal = evidence.seal
-    active = evidence.phase is RecordedPhase.ACTIVATION
+    seal = binding.seal
     with (
         _parents(claim, protected) as (parent, stage, boot),
         obs._fd(linux.open_at(parent, claim.leaf, linux.DIRECTORY)) as root,
@@ -277,7 +319,21 @@ def resume_adoption(
                 )
     if native.inspect(claim, seal, protected) is not native.Placement.DESTINATION:
         raise StoreError("RecoveryRequired", "adoption placement could not be verified")
-    receipt = metadata.activate(evidence)
+    rebind = None
+    if not active and volume is not None and claim != evidence.claim:
+        if _sealed_binding(metadata, evidence) != binding:
+            raise StoreError("RecoveryRequired", "pending adoption binding changed")
+        rebind = partial(_activate_adoption_rebind, evidence, seal.root.scope, volume)
+    receipt = metadata.activate(evidence, on_activation=rebind)
+    if rebind is not None:
+        with metadata._connection() as db:
+            installed = _capture_binding(
+                db, metadata._claim_evidence(db, claim.workspace)
+            )
+        if installed is None or (installed.claim, installed.seal) != (claim, seal):
+            raise StoreError(
+                "RecoveryRequired", "adoption rebind could not be confirmed"
+            )
     if native.inspect(claim, seal, protected) is not native.Placement.DESTINATION:
         raise StoreError(
             "RecoveryRequired", "adoption placement changed during activation"
