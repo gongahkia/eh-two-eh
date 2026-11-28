@@ -59,6 +59,7 @@ class StageInputs:
     compact_observation: bool = False
     ignore_rules: FixedRules | None = None
     limits: ObservationLimits = DEFAULT_LIMITS
+    before_rules: FixedRules | None = None
 
     @property
     def binding(self) -> AttachmentBinding:

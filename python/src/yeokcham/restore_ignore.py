@@ -4,7 +4,14 @@ from . import content
 from . import observation as obs
 from .errors import Code, ContentError, require
 from .identities import SnapshotId
-from .ignore_rules import IgnoreBudget, IgnoreRule, IgnoreSyntax, parse_rules, winner
+from .ignore_rules import (
+    IgnoreBudget,
+    IgnoreRule,
+    IgnoreSyntax,
+    parse_rules,
+    same_program,
+    winner,
+)
 from .restore_stage import ActionPath, StageState
 
 
@@ -40,21 +47,49 @@ def retained_rules(
 
 
 def check_fixed_scope(
-    rules: obs.FixedRules | None, paths: tuple[ActionPath, ...], target: StageState
+    rules: obs.FixedRules | None,
+    paths: tuple[ActionPath, ...],
+    target: StageState,
+    *,
+    before_rules: obs.FixedRules | None = None,
 ) -> None:
     if rules is None:
         return
     try:
         compiled = {path: parse_rules(path, body) for path, body in rules.items()}
+        require(
+            before_rules is None
+            or (
+                before_rules.keys() == rules.keys()
+                and all(
+                    same_program(base, before_rules[base], body)
+                    for base, body in rules.items()
+                )
+            ),
+            Code.INTEGRITY,
+            "restore changes ignore visibility",
+        )
     except IgnoreSyntax as error:
         raise ContentError(
             Code.INVALID_CONTENT, f"retained restore rule line {error.line}: {error}"
         ) from error
     budget = IgnoreBudget()
     roots = {action.path for action in paths}
+    rule_exchanges = {
+        action.path
+        for action in paths
+        if before_rules is not None
+        and action.path[-1] == obs._IGNORE
+        and rules.get(action.path[:-1]) != before_rules.get(action.path[:-1])
+        and action.before is not None
+        and action.after is not None
+        and action.before.mode in (content.Mode.REGULAR, content.Mode.EXECUTABLE)
+        and action.after.mode in (content.Mode.REGULAR, content.Mode.EXECUTABLE)
+    }
+    protected_moves = roots - rule_exchanges
     require(
         not any(
-            (*base, obs._IGNORE)[:width] in roots
+            (*base, obs._IGNORE)[:width] in protected_moves
             for base in rules
             for width in range(1, len(base) + 2)
         ),

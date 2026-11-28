@@ -301,6 +301,81 @@ def test_fixed_active_scope_refuses_directory_moves_and_late_rule_changes(tmp_pa
         assert rules.read_bytes() == body + b"tracked\n"
 
 
+def test_same_ignore_program_restores_rule_bytes_and_resumes_exact_exchange(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rules = work / ".yeokchamignore"
+        target_rules = b"*.tmp\n/private/\n"
+        edited_rules = b"# explain the local cache\r\n*.tmp\r\n/private/\r\n"
+        rules.write_bytes(target_rules)
+        tracked = work / "tracked"
+        tracked.write_bytes(b"target")
+        target = store.save_attached(SPACE, b"target")
+        hidden = work / "secret.tmp"
+        hidden.write_bytes(b"unselected content")
+        identity = hidden.stat().st_ino
+        tracked.write_bytes(b"working bytes")
+        rules.write_bytes(edited_rules + b"tracked\n")
+        with pytest.raises(StoreError, match="retained restore rules changed"):
+            stage(store, path, work, attachment, target, b"changed-visibility")
+        assert tracked.read_bytes() == b"working bytes"
+        rules.write_bytes(edited_rules)
+        store.save_attached(SPACE, b"different-rule-bytes")
+        planned = stage(store, path, work, attachment, target)
+        assert len(planned.staged.actions) == 2
+        planned.prepare()
+        planned.begin()
+        worker = """
+import os, signal, sys
+from pathlib import Path
+from yeokcham.identities import RepositoryId, WorkspaceId
+from yeokcham.managed_rebind import ReboundRestoreStore
+path, repo, space, key = sys.argv[1:]
+with ReboundRestoreStore.open(Path(path), RepositoryId.from_hex(repo)) as store:
+    def fault(event):
+        if event == "restore-action-renamed":
+            os.kill(os.getpid(), signal.SIGKILL)
+    store._metadata.fault = fault
+    store.apply_next(WorkspaceId.from_hex(space), key=bytes.fromhex(key), expected_serial=2)
+"""
+        killed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                worker,
+                str(path),
+                REPO.hex(),
+                SPACE.hex(),
+                planned.key.hex(),
+            ],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        assert killed.returncode == -signal.SIGKILL, killed.stderr
+        assert rules.read_bytes() == target_rules
+        assert tracked.read_bytes() == b"working bytes"
+        assert (planned.slots / "0").read_bytes() == edited_rules
+        assert planned.apply(2).pair is not None
+        assert planned.apply(3).pair is not None
+        planned.materialize(4)
+        planned.commit(5)
+        assert planned.complete(6).operation.progress.phase is OperationPhase.COMPLETED
+        assert tracked.read_bytes() == b"target"
+        assert rules.read_bytes() == target_rules
+        assert (
+            hidden.stat().st_ino == identity
+            and hidden.read_bytes() == b"unselected content"
+        )
+        assert (planned.slots / "0").read_bytes() == edited_rules
+        assert (planned.slots / "1").read_bytes() == b"working bytes"
+
+
 def test_retained_nested_rules_allow_visible_additions_and_removals(tmp_path):
     with attached(tmp_path, store_type=ReboundRestoreStore) as (
         store,

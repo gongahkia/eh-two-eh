@@ -52,7 +52,11 @@ def _fsync(fd: int) -> None:
 
 
 def _check_restore_rules(
-    directory: int, expected: bytes | None, *, fixed: bool = False
+    directory: int,
+    expected: bytes | None,
+    *,
+    fixed: bool = False,
+    alternate: bytes | None = None,
 ) -> None:
     name = obs._IGNORE
     try:
@@ -73,7 +77,7 @@ def _check_restore_rules(
             obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
         with obs._fd(linux.open_at(directory, name, linux.PIN)) as member:
             obs._same(obs._stamp(os.fstat(member)), stamp, (name,))
-        if fixed and data != expected:
+        if fixed and data not in (expected, alternate):
             raise StoreError("RecoveryRequired", "retained restore rules changed")
         if not fixed and not obs._inert_ignore(data):
             raise StoreError(
@@ -257,6 +261,7 @@ class NativeApplication:
             protected=self.protected,
             include_native_keys=True,
             fixed_rules=self.inputs.ignore_rules,
+            alternate_rules=self.inputs.before_rules,
         ) as result:
             observed = surveyed(result)
             state = load_state(
@@ -404,11 +409,13 @@ class NativeApplication:
         pre: _Survey,
     ) -> None:
         rules = self.inputs.ignore_rules
+        prior = self.inputs.before_rules
         for depth, directory in enumerate(ancestors):
             _check_restore_rules(
                 directory,
                 None if rules is None else rules.get(action.path[:depth]),
                 fixed=rules is not None,
+                alternate=None if prior is None else prior.get(action.path[:depth]),
             )
         # A new member or changed rule inside a moved directory invalidates
         # its sampled inventory. Check both images again at the rename edge.

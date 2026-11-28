@@ -1,6 +1,6 @@
 """Bounded byte-wise TC07 ignore rules for a no-follow tree walk."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .errors import Code, ContentError
 
@@ -211,3 +211,10 @@ def parse_rules(base: Path, data: bytes) -> tuple[IgnoreRule, ...]:
         except ValueError as error:
             raise IgnoreSyntax(number, str(error)) from error
     return tuple(rules)
+
+
+def same_program(base: Path, left: bytes, right: bytes) -> bool:
+    """Compare ordered rule semantics while ignoring source line numbers."""
+    return tuple(replace(rule, line=0) for rule in parse_rules(base, left)) == tuple(
+        replace(rule, line=0) for rule in parse_rules(base, right)
+    )

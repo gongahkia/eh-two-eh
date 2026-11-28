@@ -280,6 +280,7 @@ class RestoreRetentionStore(RestoreOperationStore):
                 fixed_rules=retained_rules(target, metadata._files.read)
                 if metadata._fixed_restore_ignore
                 else None,
+                equivalent_rules=metadata._fixed_restore_ignore,
             ) as observed:
                 if isinstance(observed, ObservationRefused):
                     if isinstance(observed.code, Code):

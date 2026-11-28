@@ -118,15 +118,22 @@ def _stage_inputs(
         raise ContentError(
             Code.INVALID_CONTENT, "restore observation limits for profile"
         )
+    rules = (
+        retained_rules(saved.target, metadata._files.read)
+        if metadata._fixed_restore_ignore
+        else None
+    )
+    prior = (
+        None if rules is None else retained_rules(saved.working, metadata._files.read)
+    )
     return current, StageInputs(
         operation,
         attachment,
         saved,
         compact_observation=metadata._compact_restore_observation,
-        ignore_rules=retained_rules(saved.target, metadata._files.read)
-        if metadata._fixed_restore_ignore
-        else None,
+        ignore_rules=rules,
         limits=limits,
+        before_rules=prior if prior != rules else None,
     )
 
 
@@ -231,10 +238,9 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
         copy_ignore_bytes=inputs.ignore_rules is not None,
         limits=inputs.limits,
     )
-    if (
-        inputs.ignore_rules is not None
-        and retained_rules(checkpoint.working, resolve) != inputs.ignore_rules
-    ):
+    if inputs.ignore_rules is not None and retained_rules(
+        checkpoint.working, resolve
+    ) != (inputs.before_rules or inputs.ignore_rules):
         raise ContentError(
             Code.INTEGRITY, "restore rules are not retained in the working State"
         )
@@ -243,7 +249,9 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     paths, affected = action_paths(working, target)
     if inputs.limits != DEFAULT_LIMITS:
         check_stage_capacity(paths, resolve)
-    check_fixed_scope(inputs.ignore_rules, paths, target)
+    check_fixed_scope(
+        inputs.ignore_rules, paths, target, before_rules=inputs.before_rules
+    )
     check_observation_budget(inputs, working, target, paths)
     return _Scope(working, target, paths, affected)
 
@@ -292,7 +300,7 @@ def _survey_plan(
         include_native_keys=True,
         limits=inputs.limits,
         protected=metadata._protected_directories(),
-        fixed_rules=inputs.ignore_rules,
+        fixed_rules=inputs.before_rules or inputs.ignore_rules,
     ) as live:
         observed = surveyed(live)
         check_fixed_preimage(inputs.ignore_rules, scope.paths, observed.evidence)

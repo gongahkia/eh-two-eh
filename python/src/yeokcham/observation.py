@@ -17,7 +17,14 @@ from . import codec, content
 from .attachment_control import NativeKey
 from .errors import Code, ContentError
 from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
-from .ignore_rules import IgnoreBudget, IgnoreRule, IgnoreSyntax, parse_rules, winner
+from .ignore_rules import (
+    IgnoreBudget,
+    IgnoreRule,
+    IgnoreSyntax,
+    parse_rules,
+    same_program,
+    winner,
+)
 
 RawPath = tuple[bytes, ...]
 FixedRules = dict[RawPath, bytes]
@@ -403,6 +410,8 @@ class _Scan:
         use_ignore_rules: bool = False,
         copy_ignore_bytes: bool = False,
         fixed_rules: FixedRules | None = None,
+        alternate_rules: FixedRules | None = None,
+        equivalent_rules: bool = False,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -413,6 +422,8 @@ class _Scan:
         self.use_ignore_rules = use_ignore_rules
         self.copy_ignore_bytes = copy_ignore_bytes
         self.fixed_rules = fixed_rules
+        self.alternate_rules = alternate_rules
+        self.equivalent_rules = equivalent_rules
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -503,13 +514,26 @@ class _Scan:
                 _same(self._checked_stamp(fd, path), start, path)
             with _fd(native.open_at(parent, _IGNORE, native.PIN)) as member:
                 _same(self._checked_stamp(member, path), start, path)
-        if self.fixed_rules is not None and data != self.fixed_rules.get(base):
-            raise _Refusal("IgnoreUnsupported", path, "retained restore rules changed")
         digest = hashlib.sha256(data).digest()
         if recheck and self.rule_digests[path] != digest:
             raise _Refusal("Unstable", path, "ignore rules changed")
         self.rule_digests[path] = digest
         try:
+            if self.fixed_rules is not None:
+                expected = self.fixed_rules.get(base)
+                alternate = (
+                    None
+                    if self.alternate_rules is None
+                    else self.alternate_rules.get(base)
+                )
+                if data not in (expected, alternate) and not (
+                    self.equivalent_rules
+                    and expected is not None
+                    and same_program(base, data, expected)
+                ):
+                    raise _Refusal(
+                        "IgnoreUnsupported", path, "retained restore rules changed"
+                    )
             return parse_rules(base, data)
         except IgnoreSyntax as error:
             location = os.fsdecode(b"/".join(path))
@@ -732,6 +756,8 @@ def _observe_bound(
     use_ignore_rules: bool = False,
     copy_ignore_bytes: bool = False,
     fixed_rules: FixedRules | None = None,
+    alternate_rules: FixedRules | None = None,
+    equivalent_rules: bool = False,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -752,6 +778,8 @@ def _observe_bound(
                             use_ignore_rules,
                             copy_ignore_bytes,
                             fixed_rules,
+                            alternate_rules,
+                            equivalent_rules,
                         )
                         try:
                             with _operation(()):
