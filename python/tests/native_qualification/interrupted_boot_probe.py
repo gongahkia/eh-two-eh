@@ -12,6 +12,7 @@ from yeokcham.identities import RepositoryId, WorkspaceId
 from yeokcham.managed_rebind import ReboundRestoreReader, ReboundRestoreStore
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.restore_applying_store import _confirmation
+from yeokcham.restore_retention_store import RetainedRole
 
 REPOSITORY = RepositoryId(b"r" * 32)
 SPACE = WorkspaceId(b"s" * 16)
@@ -129,6 +130,7 @@ def probe(root: Path) -> None:
         target = run("restore", "save", SPACE.hex(), "--key", "target")
         member.write_bytes(b"working")
         current = run("restore", "save", SPACE.hex(), "--key", "working")
+        member.write_bytes(b"work written after the last Save")
         preview = run(
             "restore",
             "restore-plan",
@@ -159,7 +161,8 @@ def probe(root: Path) -> None:
         slot = (
             root / "restore" / "staging" / "restore" / pending["operation"] / "0" / "0"
         )
-        assert member.read_bytes() == b"target" and slot.read_bytes() == b"working"
+        assert member.read_bytes() == b"target"
+        assert slot.read_bytes() == b"work written after the last Save"
         original.write_bytes(b"existing private bytes")
         run("adopt", "init")
         cut("adopt")
@@ -195,7 +198,42 @@ def probe(root: Path) -> None:
     refused = run("restore", "rebind-plan", SPACE.hex(), "--key", "blocked", rc=1)
     assert refused["code"] == "Busy", refused
     assert run("restore", "history", SPACE.hex())["cursor"] == saved["save"]
-    assert member.read_bytes() == b"target" and slot.read_bytes() == b"working"
+    with ReboundRestoreReader.open(root / "restore", REPOSITORY) as reader:
+        (checkpoint,) = reader.retention_history(SPACE, b"restore")
+        for role, expected in (
+            (RetainedRole.BASELINE, b"working"),
+            (RetainedRole.TARGET, b"target"),
+            (RetainedRole.WORKING, b"work written after the last Save"),
+        ):
+            tree = reader.read_retained_state(
+                SPACE, b"restore", checkpoint.capture_key, role, max_file_bytes=128
+            )
+            assert tree[(b"tracked",)].data == expected
+    destination = root / "live" / "acknowledged"
+    copy = run(
+        "restore",
+        "copy-out-plan",
+        SPACE.hex(),
+        "--key",
+        "acknowledged",
+        "--save",
+        saved["save"],
+        "--destination",
+        destination,
+    )
+    copy_args = (
+        "copy-out",
+        SPACE.hex(),
+        "--key",
+        "acknowledged",
+        "--plan",
+        copy["plan"],
+    )
+    receipt = run("restore", *copy_args)
+    assert receipt["status"] == "Done" and run("restore", *copy_args) == receipt
+    assert (destination / "tracked").read_bytes() == b"working"
+    assert member.read_bytes() == b"target"
+    assert slot.read_bytes() == b"work written after the last Save"
     assert run("adopt", *adopt, rc=1)["code"] == "RecoveryRequired"
     assert (
         run("adopt", "save", SPACE.hex(), "--key", "blocked", rc=1)["code"]
