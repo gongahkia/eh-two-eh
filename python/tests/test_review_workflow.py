@@ -27,6 +27,7 @@ def test_acceptance_rechecks_durable_membership_and_withdrawal(tmp_path):
     root = external_signer(tmp_path / "root.pem")
     author = external_signer(tmp_path / "author.pem")
     reviewer = external_signer(tmp_path / "reviewer.pem")
+    replacement = external_signer(tmp_path / "replacement.pem")
     genesis = authority_epoch(
         root, REPO, 0, None, sorted([[author.public_key, 1], [reviewer.public_key, 6]])
     )
@@ -34,11 +35,13 @@ def test_acceptance_rechecks_durable_membership_and_withdrawal(tmp_path):
         repository=REPO, trusted_root=root.public_key, records=(genesis,)
     )
     epoch = authority.heads[0]
+    author_member = PrincipalId(b"a" * 32)
+    reviewer_member = PrincipalId(b"r" * 32)
     devices = tuple(
         sorted(
             (
-                (author.public_key, PrincipalId(b"a" * 32)),
-                (reviewer.public_key, PrincipalId(b"r" * 32)),
+                (author.public_key, author_member),
+                (reviewer.public_key, reviewer_member),
             )
         )
     )
@@ -129,17 +132,71 @@ def test_acceptance_rechecks_durable_membership_and_withdrawal(tmp_path):
             signer=reviewer,
             review_context=successor.identity,
         )
-        record(store, reviewer, DecisionKind.APPROVE, 3, (blocker,))
+        prior_approval = record(store, reviewer, DecisionKind.APPROVE, 3, (blocker,))
+        with pytest.raises(ContentError, match="required exact review is incomplete"):
+            store.accept(b"accept", renewed)
+
+        # Replace the reviewer's device while preserving their principal and the
+        # earlier exact blocker. The replacement needs a fresh current approval.
+        rotated = authority_epoch(
+            root,
+            REPO,
+            1,
+            epoch,
+            sorted([[author.public_key, 1], [replacement.public_key, 6]]),
+        )
+        authority = verify_authority_bundle(
+            repository=REPO, trusted_root=root.public_key, records=(genesis, rotated)
+        )
+        rotated_epoch = authority.heads[0]
+        store.set_authority(root.public_key, (genesis, rotated))
+        with pytest.raises(ContentError, match="current authority head changed"):
+            store.accept(b"accept", renewed)
+        roster = ReviewRoster(
+            REPO,
+            rotated_epoch,
+            tuple(
+                sorted(
+                    (
+                        (author.public_key, author_member),
+                        (replacement.public_key, reviewer_member),
+                    )
+                )
+            ),
+        )
+        current_policy = RequiredReview(successor.identity, roster, 1)
+        store.set_review_policy(
+            current_policy, root.sign_exact(current_policy.signing_bytes())
+        )
+        subject = store.review_subject(published.identity)
+        with pytest.raises(ContentError, match="device"):
+            record(store, reviewer, DecisionKind.APPROVE, 4, (blocker,))
+        renewed = sign_acceptance(
+            current=basis,
+            selected=selected,
+            authority=authority,
+            expected_epoch=rotated_epoch,
+            signer=replacement,
+            review_context=current_policy.identity,
+        )
         with pytest.raises(ContentError, match="required exact review is incomplete"):
             store.accept(b"accept", renewed)
         clearance = record(
-            store, reviewer, DecisionKind.CLEAR, 4, (blocker,), clears=blocker
+            store, replacement, DecisionKind.CLEAR, 4, (blocker,), clears=blocker
         )
-        record(store, reviewer, DecisionKind.APPROVE, 5, (clearance,))
+        record(
+            store,
+            replacement,
+            DecisionKind.APPROVE,
+            5,
+            tuple(sorted((clearance, prior_approval), key=lambda item: item.raw)),
+        )
         accepted = store.accept(b"accept", renewed)
         assert store.accepted() == accepted
-        revoked = authority_epoch(root, REPO, 1, epoch, [[author.public_key, 1]])
-        store.set_authority(root.public_key, (genesis, revoked))
+        revoked = authority_epoch(
+            root, REPO, 2, rotated_epoch, [[author.public_key, 1]]
+        )
+        store.set_authority(root.public_key, (genesis, rotated, revoked))
         assert store.accept(b"accept", renewed) == accepted
         with pytest.raises(ContentError, match="current authority epoch"):
             store.set_review_policy(policy, root.sign_exact(policy.signing_bytes()))
