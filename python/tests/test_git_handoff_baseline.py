@@ -8,9 +8,11 @@ import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
+from agent_composition_fixture import EDITS, MERGED, SHARED
 
 _ENV = os.environ | {
     "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -21,10 +23,14 @@ _ENV = os.environ | {
 }
 
 
-def _run(path, *args):
-    result = subprocess.run(
+def _process(path, *args):
+    return subprocess.run(
         args, cwd=path, env=_ENV, capture_output=True, check=False, timeout=20
     )
+
+
+def _run(path, *args):
+    result = _process(path, *args)
     assert result.returncode == 0, result.stderr
     return result.stdout
 
@@ -256,3 +262,92 @@ def test_local_exact_selection_reaches_peer_before_explicit_acceptance(tmp_path,
         assert _jj_revision(recipient, "accepted").decode() == exact
     assert (sender / "private").read_bytes() == b"private bytes"
     assert not (recipient / "private").exists()
+
+
+@pytest.mark.parametrize("tool", ("git", "jj"))
+def test_three_exact_revisions_conflict_and_compose(tmp_path, tool):
+    if tool == "jj" and shutil.which("jj") is None:
+        pytest.skip("Jujutsu binary unavailable")
+    root = tmp_path / tool
+    root.mkdir()
+    if tool == "git":
+        _git(root, "init", "-q", "-b", "accepted")
+    else:
+        _jj(root, "git", "init", "--no-colocate")
+    (root / "shared").write_bytes(SHARED)
+    if tool == "git":
+        _git(root, "add", "shared")
+        _git(root, "commit", "-qm", "agreed base")
+        base = _git(root, "rev-parse", "accepted").strip().decode()
+    else:
+        _jj(root, "describe", "-m", "agreed base")
+        base = _jj_revision(root, "@").decode()
+        _jj(root, "bookmark", "create", "accepted", "-r", base)
+
+    revisions = []
+    agents = []
+    for role, edit in zip("ABC", EDITS, strict=True):
+        work = tmp_path / role
+        if tool == "git":
+            _git(root, "worktree", "add", "-qb", role, str(work), base)
+        else:
+            _jj(root, "workspace", "add", "--name", role, "-r", base, str(work))
+        (work / "shared").write_bytes(edit)
+        (work / "private").write_bytes(role.encode() + b" private")
+        if tool == "git":
+            _git(work, "commit", "-qm", "selected revision", "shared")
+            exact = _git(work, "rev-parse", "HEAD").strip().decode()
+        else:
+            _jj(work, "commit", "-m", "selected revision", "shared")
+            exact = _jj_revision(work, "@-").decode()
+        revisions.append(exact)
+        agents.append((role, work))
+    a, b, c = revisions
+    if tool == "git":
+        started = time.monotonic()
+        conflict = _process(
+            root, "git", "merge-tree", "--write-tree", "--name-only", a, c
+        )
+        assert conflict.returncode == 1 and b"shared" in conflict.stdout.splitlines()
+        assert _git(root, "rev-parse", "accepted").strip().decode() == base
+        merged_tree = _git(root, "merge-tree", "--write-tree", a, b).strip().decode()
+        assert _git(root, "show", f"{merged_tree}:shared") == MERGED
+        preview_seconds = time.monotonic() - started
+        combined = (
+            _git(
+                root,
+                "commit-tree",
+                merged_tree,
+                "-p",
+                a,
+                "-p",
+                b,
+                "-m",
+                "selected pair",
+            )
+            .strip()
+            .decode()
+        )
+        _git(root, "update-ref", "refs/heads/accepted", combined, base)
+        assert _git(root, "ls-tree", "--name-only", "accepted").splitlines() == [
+            b"shared"
+        ]
+        assert (root / "shared").read_bytes() == SHARED
+    else:
+        reviewer = tmp_path / "reviewer"
+        _jj(root, "workspace", "add", "--name", "reviewer", "-r", base, str(reviewer))
+        started = time.monotonic()
+        _jj(reviewer, "new", "-m", "inspect conflicting pair", a, c)
+        conflicts = _jj(reviewer, "resolve", "--list").splitlines()
+        assert len(conflicts) == 1 and conflicts[0].startswith(b"shared ")
+        assert _jj_revision(root, "accepted").decode() == base
+        _jj(reviewer, "new", "-m", "selected pair", a, b)
+        assert _jj(reviewer, "file", "show", "shared") == MERGED
+        preview_seconds = time.monotonic() - started
+        _jj(reviewer, "bookmark", "set", "accepted", "-r", "@")
+        assert _jj(root, "file", "list", "-r", "accepted").splitlines() == [b"shared"]
+        assert (root / "shared").read_bytes() == SHARED
+
+    for role, work in agents:
+        assert (work / "private").read_bytes() == role.encode() + b" private"
+    print(f"{tool} previews including CLI and validation: {preview_seconds:.3f}s")
