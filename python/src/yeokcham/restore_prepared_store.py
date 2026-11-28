@@ -22,6 +22,7 @@ from .restore_ignore import (
     check_fixed_preimage,
     check_fixed_scope,
     check_rule_visibility,
+    hidden_leaves,
     retained_rules,
 )
 from .restore_operation_progress import (
@@ -139,6 +140,9 @@ def _stage_inputs(
         ignore_rules=rules,
         limits=limits,
         before_rules=prior if prior != rules else None,
+        hidden_on_restore=hidden_leaves(
+            saved.working, metadata._files.read, prior, rules
+        ),
     )
 
 
@@ -252,6 +256,15 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     if checkpoint.baseline not in (checkpoint.working, checkpoint.target):
         metadata._verify(checkpoint.baseline)
     paths, affected = action_paths(working, target)
+    hidden = inputs.hidden_on_restore
+    if hidden:
+        if not hidden <= {action.path for action in paths if action.after is None}:
+            raise ContentError(
+                Code.INTEGRITY, "retained rules hide a leaf under a restore action"
+            )
+        # A rule can hide an existing leaf without deleting or moving it.
+        paths = tuple(action for action in paths if action.path not in hidden)
+        affected = tuple(path for path in affected if path not in hidden)
     if inputs.limits != DEFAULT_LIMITS:
         check_stage_capacity(paths, resolve)
     check_fixed_scope(
@@ -314,6 +327,7 @@ def _survey_plan(
                 inputs.ignore_rules,
                 observed.evidence,
                 paths=scope.paths,
+                hidden=inputs.hidden_on_restore,
             )
         check_fixed_preimage(inputs.ignore_rules, scope.paths, observed.evidence)
         proof_stage = staged

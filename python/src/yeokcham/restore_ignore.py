@@ -157,12 +157,34 @@ def _visibility(
     return visible
 
 
+def hidden_leaves(
+    working: SnapshotId,
+    resolve: obs.Resolver,
+    before: obs.FixedRules | None,
+    after: obs.FixedRules | None,
+) -> frozenset[obs.RawPath]:
+    if (
+        before is None
+        or after is None
+        or before == after
+        or before.keys() != after.keys()
+    ):
+        return frozenset()
+    visible = _visibility(after)
+    return frozenset(
+        path
+        for path, entry in content.Verifier(resolve).snapshot_structure(working).items()
+        if entry.content is not None and not visible(path, False)
+    )
+
+
 def check_rule_visibility(
     before: obs.FixedRules | None,
     after: obs.FixedRules | None,
     evidence: obs.ObservationEvidence,
     *,
     paths: tuple[ActionPath, ...] = (),
+    hidden: frozenset[obs.RawPath] = frozenset(),
 ) -> None:
     if before == after:
         return
@@ -183,18 +205,24 @@ def check_rule_visibility(
     for program in chain(_intermediate(before, after, paths), (after,)):
         visible = _visibility(program, budget=budget)
         for entry in evidence.entries:
+            directory = entry.byte_digest is None
             require(
-                visible(entry.path, entry.byte_digest is None),
+                visible(entry.path, directory)
+                or (not directory and entry.path in hidden),
                 Code.INTEGRITY,
                 "retained restore rules changed visibility of a working entry",
             )
         for path in evidence.omitted:
             if path[-1] in obs._RESERVED:
                 continue
+            allowed = path in hidden
             require(
                 all(
-                    original(path, directory) == visible(path, directory)
+                    was == will or (allowed and was and not will)
                     for directory in (False, True)
+                    for was, will in (
+                        (original(path, directory), visible(path, directory)),
+                    )
                 ),
                 Code.INTEGRITY,
                 "retained restore rules changed visibility of an ignored entry",

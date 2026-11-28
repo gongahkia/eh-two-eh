@@ -60,6 +60,7 @@ class StageInputs:
     ignore_rules: FixedRules | None = None
     limits: ObservationLimits = DEFAULT_LIMITS
     before_rules: FixedRules | None = None
+    hidden_on_restore: frozenset[RawPath] = frozenset()
 
     @property
     def binding(self) -> AttachmentBinding:

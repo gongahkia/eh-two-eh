@@ -270,6 +270,7 @@ class NativeApplication:
                     self.inputs.before_rules,
                     self.inputs.ignore_rules,
                     observed.evidence,
+                    hidden=self.inputs.hidden_on_restore,
                 )
             state = load_state(
                 observed.snapshot, observed.resolve, limits=self.inputs.limits
@@ -430,7 +431,10 @@ class NativeApplication:
             )
             assert actual is not None
             check_rule_visibility(
-                actual, actual | {base: rules[base]}, observed.evidence
+                actual,
+                actual | {base: rules[base]},
+                observed.evidence,
+                hidden=self.inputs.hidden_on_restore,
             )
         for depth, directory in enumerate(ancestors):
             _check_restore_rules(

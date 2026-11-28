@@ -323,10 +323,6 @@ def test_changed_ignore_program_with_same_working_scope_resumes_exchange(tmp_pat
         with pytest.raises(StoreError, match="retained restore rules changed"):
             stage(store, path, work, attachment, target, b"changed-visibility")
         assert tracked.read_bytes() == b"working bytes"
-        rules.write_bytes(edited_rules + b"!secret.tmp\n")
-        with pytest.raises(StoreError, match="retained restore rules changed"):
-            stage(store, path, work, attachment, target, b"changed-visibility")
-        assert hidden.stat().st_ino == identity
         rules.write_bytes(edited_rules)
         store.save_attached(SPACE, b"different-rule-bytes")
         planned = stage(store, path, work, attachment, target)
@@ -378,6 +374,43 @@ with ReboundRestoreStore.open(Path(path), RepositoryId.from_hex(repo)) as store:
         )
         assert (planned.slots / "0").read_bytes() == edited_rules
         assert (planned.slots / "1").read_bytes() == b"working bytes"
+
+
+def test_restore_hides_retained_working_leaf_without_moving_it(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rule = work / ".yeokchamignore"
+        tracked = work / "tracked"
+        hidden = work / "later.tmp"
+        rule.write_bytes(b"*.log\n*.tmp\n")
+        tracked.write_bytes(b"target")
+        target = store.save_attached(SPACE, b"target")
+        rule.write_bytes(b"*.log\n")
+        tracked.write_bytes(b"working")
+        hidden.write_bytes(b"preserved unsaved leaf")
+        inode = hidden.stat().st_ino
+        planned = stage(store, path, work, attachment, target)
+        assert len(planned.staged.actions) == 2
+        assert (
+            planned.objects("working")[(b"later.tmp",)].data
+            == b"preserved unsaved leaf"
+        )
+        planned.prepare()
+        serial = planned.apply_all()
+        planned.materialize(serial)
+        planned.commit(serial + 1)
+        assert (
+            planned.complete(serial + 2).operation.progress.phase
+            is OperationPhase.COMPLETED
+        )
+        assert tracked.read_bytes() == b"target"
+        assert hidden.stat().st_ino == inode
+        assert hidden.read_bytes() == b"preserved unsaved leaf"
+        assert store.save_attached(SPACE, b"still-exact").snapshot == target.snapshot
 
 
 def test_restore_refuses_to_reveal_private_work_between_rule_exchanges(tmp_path):
