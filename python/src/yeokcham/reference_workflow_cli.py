@@ -5,7 +5,8 @@ import os
 import stat
 from pathlib import Path
 
-from .acceptance_reference import SignedAcceptance
+from . import codec
+from .acceptance_reference import AcceptanceIntent, SignedAcceptance
 from .authority_bundle import EpochId
 from .candidate_reference import BasisKind, TopicId, VerifiedBasis
 from .errors import Code, require
@@ -23,6 +24,13 @@ from .reference_offer_io import (
     write_offer,
 )
 from .reference_workflow_store import ReferenceWorkflowReader, ReferenceWorkflowStore
+from .review_policy import DecisionKind
+from .review_reference import ReviewStatement
+from .review_workflow_store import (
+    RequiredReview,
+    ReviewWorkflowReader,
+    ReviewWorkflowStore,
+)
 from .signing_provider import ExternalEd25519Signer
 from .ssh_agent_signer import ssh_agent_signer
 
@@ -115,6 +123,25 @@ def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
         help="detached signature when SOURCE is a composed intent",
     )
     _keys(accept)
+    policy = commands.add_parser(
+        "workflow-policy", help="install a signed review policy"
+    )
+    policy.add_argument("source", type=Path)
+    policy.add_argument("--signature", required=True, type=Path)
+    review = commands.add_parser(
+        "workflow-review", help="sign or preview a decision on an exact selection"
+    )
+    review.add_argument("decision", type=DecisionKind, choices=tuple(DecisionKind))
+    review.add_argument(
+        "--select", action="append", type=RecordId.from_hex, required=True
+    )
+    review.add_argument("--author", type=bytes.fromhex, required=True)
+    review.add_argument("--serial", type=int, default=0)
+    review.add_argument("--parent", action="append", type=RecordId.from_hex, default=[])
+    review.add_argument("--clears", type=RecordId.from_hex)
+    provider = review.add_mutually_exclusive_group()
+    provider.add_argument("--signature", type=Path)
+    provider.add_argument("--signer-socket", type=Path)
 
 
 def _small_file(path: Path, limit: int) -> bytes:
@@ -196,11 +223,44 @@ def _receive(
     return {"status": "Received", "record": record.hex()}
 
 
+def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, object]:
+    selected = tuple(args.select)
+    subject, roster = store.review_material(selected)
+    statement = ReviewStatement(
+        roster.identity,
+        args.author,
+        subject,
+        args.decision,
+        args.serial,
+        tuple(sorted(args.parent, key=lambda option: option.raw)),
+        args.clears,
+    )
+    wire = statement.signing_bytes()
+    if args.signature is None and args.signer_socket is None:
+        return {
+            "status": "Prepared",
+            "request": subject.request.hex(),
+            "signing_bytes_hex": wire.hex(),
+        }
+    signature = _provider(args).sign_exact(wire)
+    result = store.record_review(
+        statement,
+        signature,
+        selected=None if len(selected) == 1 else selected,
+    )
+    return {"status": "Recorded", "record": result.hex()}
+
+
 def run(args: argparse.Namespace) -> dict[str, object]:
-    if args.profile != "reference-workflow":
-        raise ValueError("workflow commands require --profile reference-workflow")
+    reviewed = args.profile == "reviewed-workflow"
+    if not reviewed and args.profile != "reference-workflow":
+        raise ValueError(
+            "workflow commands require a reference or reviewed workflow profile"
+        )
+    reader_type = ReviewWorkflowReader if reviewed else ReferenceWorkflowReader
+    store_type = ReviewWorkflowStore if reviewed else ReferenceWorkflowStore
     if args.command == "workflow-status":
-        with ReferenceWorkflowReader.open(args.store, args.repository) as reader:
+        with reader_type.open(args.store, args.repository) as reader:
             if args.select:
                 if (args.epoch is None) != (args.author is None):
                     raise ValueError("signing requires both --epoch and --author")
@@ -225,14 +285,37 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                         for path in preview.changes
                         for raw in (b"/".join(path),)
                     ]
+                    context = None
+                    if reviewed:
+                        with ReviewWorkflowStore.open(
+                            args.store, args.repository
+                        ) as store:
+                            subject, _ = store.review_material(
+                                preview.selected, expected_parent=preview.parent
+                            )
+                        context = RecordId(subject.context.raw)
+                        reply["review_context"] = context.hex()
+                        reply["review_request"] = subject.request.hex()
                     if args.epoch is not None:
-                        intent = ComposedIntent(
-                            preview.parent,
-                            preview.selected,
-                            preview.state,
-                            args.epoch,
-                            args.author,
-                        )
+                        intent: AcceptanceIntent | ComposedIntent
+                        if len(preview.selected) == 1:
+                            intent = AcceptanceIntent(
+                                preview.parent,
+                                preview.selected[0],
+                                preview.state,
+                                args.epoch,
+                                args.author,
+                                context,
+                            )
+                        else:
+                            intent = ComposedIntent(
+                                preview.parent,
+                                preview.selected,
+                                preview.state,
+                                args.epoch,
+                                args.author,
+                                context,
+                            )
                         reply["signing_bytes_hex"] = intent.signing_bytes().hex()
                 return reply
             if args.epoch is not None or args.author is not None:
@@ -243,7 +326,15 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             "record": basis.record.hex(),
             "state": basis.state.hex(),
         }
-    with ReferenceWorkflowStore.open(args.store, args.repository) as store:
+    with store_type.open(args.store, args.repository) as store:
+        if args.command in ("workflow-policy", "workflow-review"):
+            if not isinstance(store, ReviewWorkflowStore):
+                raise ValueError("review commands require --profile reviewed-workflow")
+            if args.command == "workflow-review":
+                return _review(store, args)
+            policy = RequiredReview.parse(_small_file(args.source, 65536))
+            record = store.set_review_policy(policy, _small_file(args.signature, 64))
+            return {"status": "Pinned", "record": record.hex()}
         if args.command == "workflow-pin-authority":
             require(
                 len(args.epochs) <= 128, Code.RESOURCE_LIMIT, "authority epoch budget"
@@ -287,14 +378,11 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             return _receive(store, args)
         if args.command == "workflow-accept":
             raw = _small_file(args.source, MAX_BYTES)
-            signed = (
-                SignedComposition(
-                    ComposedIntent.decode(raw), _small_file(args.signature, 64)
-                )
-                if args.signature is not None
-                else SignedComposition.decode_if_composed(raw)
-                or SignedAcceptance.decode(raw)
-            )
+            if args.signature is not None:
+                raw = codec.encode([raw, _small_file(args.signature, 64)])
+            signed = SignedComposition.decode_if_composed(
+                raw
+            ) or SignedAcceptance.decode(raw)
             basis = store.accept(args.key, signed)
             return {
                 "status": "Accepted",

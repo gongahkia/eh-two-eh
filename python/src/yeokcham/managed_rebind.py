@@ -608,4 +608,8 @@ def managed_store_types(
         )
 
         return ReferenceWorkflowStore, ReferenceWorkflowReader
+    if profile == "reviewed-workflow":
+        from .review_workflow_store import ReviewWorkflowReader, ReviewWorkflowStore
+
+        return ReviewWorkflowStore, ReviewWorkflowReader
     raise ValueError("a managed profile is required")

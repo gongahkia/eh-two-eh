@@ -19,12 +19,16 @@ from .identities import RecordId, RepositoryId
 from .object_files import StoreError
 from .reference_composition import SelectionPreview, compose_selection
 from .reference_workflow_store import (
+    ReferenceWorkflowReader,
     _accepted,
     _check_generation,
     _read_candidate,
     _ReviewGuard,
     _selection,
     _Trust,
+)
+from .reference_workflow_store import (
+    _ReaderMetadata as _ReferenceReaderMetadata,
 )
 from .review_policy import (
     DecisionKind,
@@ -59,6 +63,33 @@ class _ComposedMetadata(_Metadata):
     _marker_prefix = composed_schema.MARKER
     _expected_schema = staticmethod(composed_schema.expected_schema)
     _install_schema = staticmethod(composed_schema.install)
+
+
+class _ReviewReaderMetadata(_ReferenceReaderMetadata):
+    profile = schema.PROFILE
+    _marker_prefix = schema.MARKER
+    _expected_schema = staticmethod(schema.expected_schema)
+
+
+class _ComposedReaderMetadata(_ReviewReaderMetadata):
+    profile = composed_schema.PROFILE
+    _marker_prefix = composed_schema.MARKER
+    _expected_schema = staticmethod(composed_schema.expected_schema)
+
+
+class ReviewWorkflowReader(ReferenceWorkflowReader):
+    @classmethod
+    def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
+        metadata: _ReviewReaderMetadata
+        try:
+            metadata = _ComposedReaderMetadata.open(
+                path, repository, timeout=timeout, read_only=True
+            )
+        except UnknownProfile:
+            metadata = _ReviewReaderMetadata.open(
+                path, repository, timeout=timeout, read_only=True
+            )
+        return cls(metadata)
 
 
 @dataclass(frozen=True)
@@ -362,14 +393,30 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
     def composition_review_subject(
         self, selected: tuple[RecordId, ...]
     ) -> ReviewSubject:
+        return self.review_material(selected)[0]
+
+    def review_material(
+        self,
+        selected: tuple[RecordId, ...],
+        *,
+        expected_parent: VerifiedBasis | None = None,
+    ) -> tuple[ReviewSubject, ReviewRoster]:
         store = self._metadata
         with store._reader():
-            current, target, trust = self._composition_target(selected)
+            if len(selected) == 1:
+                current, trust = self.accepted(), self._trust()
+                with store._connection(read_only=False) as db:
+                    target = _direct_target(current, _read_candidate(db, selected[0]))
+            else:
+                current, target, trust = self._composition_target(selected)
             with store._connection(read_only=False) as db:
                 _check_generation(db, trust.generation)
-                if _accepted(db, store.repository) != current:
+                if (
+                    expected_parent is not None and expected_parent != current
+                ) or _accepted(db, store.repository) != current:
                     raise StoreError("Stale", "review parent advanced")
-                return target.subject(self._policy(db, trust))
+                policy = self._policy(db, trust)
+                return target.subject(policy), policy.roster
 
     def record_review(
         self,

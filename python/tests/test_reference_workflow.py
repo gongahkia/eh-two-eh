@@ -33,7 +33,7 @@ def fail_if_called(_):
     raise AssertionError("durable replay asked the provider to sign")
 
 
-def cli(path, *args, rc=0):
+def cli(path, *args, rc=0, profile="reference-workflow"):
     result = subprocess.run(
         [
             sys.executable,
@@ -41,7 +41,7 @@ def cli(path, *args, rc=0):
             "-m",
             "yeokcham",
             "--profile",
-            "reference-workflow",
+            profile,
             "--store",
             str(path),
             "--repository",

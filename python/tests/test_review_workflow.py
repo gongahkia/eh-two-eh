@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
+from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE, attached
 from yeokcham import content
 from yeokcham.acceptance_reference import sign_acceptance
@@ -66,7 +67,21 @@ def test_required_review_binds_entire_composition_and_rechecks_at_commit(tmp_pat
     ):
         store.set_authority(root.public_key, (epoch_wire,))
         store.seed(base, freeze_snapshot(base_id, objects.get))
-        store.set_review_policy(policy, root.sign_exact(policy.signing_bytes()))
+        policy_path, signature_path = tmp_path / "policy", tmp_path / "policy.sig"
+        policy_path.write_bytes(policy.signing_bytes())
+        signature_path.write_bytes(root.sign_exact(policy.signing_bytes()))
+        profile = "reviewed-workflow"
+        assert (
+            cli(
+                path,
+                "workflow-policy",
+                policy_path,
+                "--signature",
+                signature_path,
+                profile=profile,
+            )["record"]
+            == policy.identity.hex()
+        )
         selected = []
         for entry, signer in ((b"a", first), (b"b", second)):
             (work / entry.decode()).write_bytes(entry)
@@ -95,6 +110,21 @@ def test_required_review_binds_entire_composition_and_rechecks_at_commit(tmp_pat
         )
         signed = SignedComposition(intent, reviewer.sign_exact(intent.signing_bytes()))
         subject = store.composition_review_subject(selection)
+        selectors = [
+            value for record in selection for value in ("--select", record.hex())
+        ]
+        combined = cli(
+            path,
+            "workflow-status",
+            *selectors,
+            "--epoch",
+            epoch.hex(),
+            "--author",
+            reviewer.public_key.hex(),
+            profile=profile,
+        )
+        assert combined["review_request"] == subject.request.hex()
+        assert combined["signing_bytes_hex"] == intent.signing_bytes().hex()
         assert subject == store.composition_review_subject(tuple(reversed(selection)))
         assert subject.authors == {PrincipalId(b"a" * 32), PrincipalId(b"b" * 32)}
 
@@ -128,7 +158,27 @@ def test_required_review_binds_entire_composition_and_rechecks_at_commit(tmp_pat
         decide(second)
         with pytest.raises(ContentError, match="required exact review is incomplete"):
             store.accept(b"take", signed)
-        approval = decide(reviewer)
+        review_signature = tmp_path / "review.sig"
+        review_args = (
+            "workflow-review",
+            "approve",
+            "--author",
+            reviewer.public_key.hex(),
+            *selectors,
+        )
+        preview = cli(path, *review_args, profile=profile)
+        review_signature.write_bytes(
+            reviewer.sign_exact(bytes.fromhex(preview["signing_bytes_hex"]))
+        )
+        approval = RecordId.from_hex(
+            cli(
+                path,
+                *review_args,
+                "--signature",
+                review_signature,
+                profile=profile,
+            )["record"]
+        )
         missing = replace(intent, review_context=None)
         with pytest.raises(ContentError, match="current review context"):
             store.accept(
@@ -155,7 +205,21 @@ def test_required_review_binds_entire_composition_and_rechecks_at_commit(tmp_pat
         with pytest.raises(ContentError, match="required exact review is incomplete"):
             store.accept(b"take", signed)
         decide(reviewer, serial=2, parents=(withdrawal,))
-        result = store.accept(b"take", signed)
+        exact_wire, exact_sig = tmp_path / "accept", tmp_path / "accept.sig"
+        exact_wire.write_bytes(intent.signing_bytes())
+        exact_sig.write_bytes(signed.signature)
+        reply = cli(
+            path,
+            "workflow-accept",
+            exact_wire,
+            "--signature",
+            exact_sig,
+            "--key",
+            "take",
+            profile=profile,
+        )
+        result = store.accepted()
+        assert reply["record"] == result.record.hex()
         assert result.state == exact
         assert store.accept(b"take", signed) == result
 
