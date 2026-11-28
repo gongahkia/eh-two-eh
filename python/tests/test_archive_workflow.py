@@ -1,6 +1,7 @@
 """Qualify backup-destination pins, receipt readback and durable archive replay."""
 
 import hashlib
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -17,7 +18,10 @@ from yeokcham.archive_crypto import (
     ArchiveScope,
     seal_archive_blob,
 )
+from yeokcham.archive_install import install_archive_history
+from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
+from yeokcham.detached_store import DetachedStore
 from yeokcham.errors import ContentError
 from yeokcham.object_files import StoreError
 from yeokcham.snapshot_packet import freeze_snapshot
@@ -37,8 +41,11 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
         _,
     ):
         member = work / "member"
+        member.write_bytes(b"earlier Save")
+        first = store.save_attached(SPACE, b"first")
         member.write_bytes(b"only in the finished backup")
         old = store.save_attached(SPACE, b"old")
+        unchanged = store.save_attached(SPACE, b"same bytes")
 
         def interrupt(event):
             if event == "archive-image-copied":
@@ -57,7 +64,10 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
 
     with ArchiveWorkflowStore.open(path, REPO) as reopened:
         prepared = reopened.prepare_archive(key, scope, signer.public_key)
-        assert tuple(item.capture for item in prepared.history.saves) == (old.capture,)
+        assert tuple(item.capture for item in prepared.history.saves) == (
+            first.capture,
+            old.capture,
+        )
         assert reopened.workspace(SPACE).cursor != old.capture
         with pytest.raises(StoreError, match="original archive key"):
             reopened.prepare_archive(
@@ -79,10 +89,14 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
             return identity
 
         meta = seal(ArchiveBlobKind.INDEX, image)
-        packet = freeze_snapshot(old.snapshot, reopened._metadata._files.read)
+        members = {}
+        for saved in (first, old):
+            members.update(
+                freeze_snapshot(saved.snapshot, reopened._metadata._files.read).objects
+            )
         inventory = [
             [obj.raw, seal(ArchiveBlobKind.OBJECT, data).raw]
-            for obj, data in packet.objects
+            for obj, data in sorted(members.items(), key=lambda item: item[0].raw)
         ]
         raw_manifest = seal_archive_blob(
             scope,
@@ -92,7 +106,10 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
                     1,
                     prepared.history.metadata_digest.raw,
                     meta.raw,
-                    [[SPACE.raw, old.capture.sequence, old.snapshot.raw]],
+                    [
+                        [SPACE.raw, saved.capture.sequence, saved.snapshot.raw]
+                        for saved in (first, old)
+                    ],
                     inventory,
                 ]
             ),
@@ -135,5 +152,39 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(tmp_pat
         with reopened._metadata._connection(read_only=False) as db:
             assert db.execute(
                 "SELECT space,seq,snapshot FROM archive_save_pin"
-            ).fetchall() == [(SPACE.raw, old.capture.sequence, old.snapshot.raw)]
+            ).fetchall() == [
+                (SPACE.raw, saved.capture.sequence, saved.snapshot.raw)
+                for saved in (first, old)
+            ]
             assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    recovery_key = os.urandom(32)
+    wrapped = wrap_epoch_key(
+        replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, epoch_key
+    )
+    destination = tmp_path / "recovered"
+    inputs = {
+        "expected_completion": completion,
+        "trusted_receipt_key": signer.public_key,
+        "signature": signature,
+        "recovery_key": recovery_key,
+        "wrapped_key": wrapped,
+        "expected": prepared.history,
+        "encrypted_manifest": raw_manifest,
+        "read": encrypted.get,
+    }
+    with pytest.raises(ContentError, match="missing exact archive ciphertext"):
+        install_archive_history(destination, **(inputs | {"read": lambda _: None}))
+    assert not destination.exists()
+    install_archive_history(destination, **inputs)
+    install_archive_history(destination, **inputs)
+    with DetachedStore.open(destination, REPO, read_only=True) as fresh:
+        assert fresh.workspace(SPACE).cursor == old.capture
+        assert [entry.identity for entry in fresh.history(SPACE)] == [
+            first.capture,
+            old.capture,
+        ]
+        old_tree = fresh.read_snapshot(old.capture, max_file_bytes=128)
+        assert old_tree[(b"member",)].data == b"only in the finished backup"
+        assert fresh.inspect_request(SPACE, b"old").result == old
+        assert fresh.inspect_request(SPACE, b"same bytes").result == unchanged

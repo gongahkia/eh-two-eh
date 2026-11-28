@@ -14,7 +14,7 @@ from .archive_coverage import (
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
 from .archive_recovery_key import recover_epoch_key
 from .errors import Code, require
-from .identities import CaptureId, RepositoryId
+from .identities import CaptureId, RepositoryId, StoredObjectId
 from .signing_provider import verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot
 
@@ -88,16 +88,13 @@ def recover_archived_save(
     read: Callable[[CiphertextId], bytes | None],
 ) -> SnapshotPacket:
     """Recover one exact Save using a pinned receipt and a separately held key."""
-    verify_ed25519(trusted_receipt_key, expected_completion.signing_bytes(), signature)
-    scope = expected_completion.scope
-    key = recover_epoch_key(
-        replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, wrapped_key
-    )
-    coverage, objects = _verified_objects(
-        scope=scope,
-        key=key,
+    coverage, objects, _ = _recover_archive(
+        expected_completion=expected_completion,
+        trusted_receipt_key=trusted_receipt_key,
+        signature=signature,
+        recovery_key=recovery_key,
+        wrapped_key=wrapped_key,
         expected=expected,
-        acknowledged_manifest=expected_completion.manifest,
         encrypted_manifest=encrypted_manifest,
         read=read,
     )
@@ -111,3 +108,29 @@ def recover_archived_save(
     )
     assert selected is not None
     return freeze_snapshot(selected.state, objects.get)
+
+
+def _recover_archive(
+    *,
+    expected_completion: ArchiveCompletion,
+    trusted_receipt_key: bytes,
+    signature: bytes,
+    recovery_key: bytes,
+    wrapped_key: bytes,
+    expected: ArchiveHistory,
+    encrypted_manifest: bytes,
+    read: Callable[[CiphertextId], bytes | None],
+) -> tuple[VerifiedHistoryCoverage, dict[StoredObjectId, bytes], bytes]:
+    verify_ed25519(trusted_receipt_key, expected_completion.signing_bytes(), signature)
+    scope = expected_completion.scope
+    key = recover_epoch_key(
+        replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, wrapped_key
+    )
+    return _verified_objects(
+        scope=scope,
+        key=key,
+        expected=expected,
+        acknowledged_manifest=expected_completion.manifest,
+        encrypted_manifest=encrypted_manifest,
+        read=read,
+    )

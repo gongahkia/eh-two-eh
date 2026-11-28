@@ -1,0 +1,274 @@
+"""Install a verified linear private Save history on an empty local destination."""
+
+import os
+import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractContextManager, closing, suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import _observation_linux as linux
+from . import archive_workflow_schema, review_composed_schema, review_workflow_schema
+from .archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId
+from .archive_receipt import ArchiveCompletion, _recover_archive
+from .attachment_writer import _RENAME_NOREPLACE
+from .detached_store import DetachedStore, SpaceState
+from .errors import Code, require
+from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .object_files import StoreError, check_runtime, checked_path
+from .observation import _binding, _components, _fd, _recheck_binding
+from .private_schema import APPLICATION_ID, schema_rows
+from .private_store import _arguments
+
+
+@dataclass(frozen=True)
+class _SaveRequest:
+    before: SpaceState
+    key: bytes
+    snapshot: SnapshotId
+    sequence: int
+    after_version: int
+    changed: bool
+
+
+@dataclass(frozen=True)
+class _History:
+    states: tuple[SpaceState, ...]
+    requests: tuple[_SaveRequest, ...]
+
+
+def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
+    spaces = []
+    requests = []
+    saves = []
+    save_rows = []
+    rows = db.execute(
+        "SELECT id,version,cursor,next_seq FROM space ORDER BY id LIMIT 4097"
+    ).fetchall()
+    require(len(rows) <= 4096, Code.RESOURCE_LIMIT, "archive Space count")
+    count = db.execute("SELECT count(*) FROM save_request").fetchone()[0]
+    require(count <= 16384, Code.RESOURCE_LIMIT, "archive Save request count")
+    for raw, version, cursor, next_seq in rows:
+        space = WorkspaceId(raw)
+        state = SpaceState(space, 0, None, 0)
+        current = None
+        for (
+            key,
+            digest,
+            before,
+            parent,
+            snapshot,
+            phase,
+            changed,
+            seq,
+            result,
+        ) in db.execute(
+            """
+            SELECT key,digest,expected_version,parent,snapshot,state,changed,result_seq,result_version
+            FROM save_request WHERE space=? ORDER BY expected_version,changed,key
+            """,
+            (raw,),
+        ):
+            snapshot = SnapshotId(snapshot)
+            parent_seq = None if state.cursor is None else state.cursor.sequence
+            advances = current != snapshot
+            sequence = state.next_sequence if advances else parent_seq
+            require(
+                phase == "completed"
+                and sequence is not None
+                and (before, parent, changed, seq, result)
+                == (
+                    state.version,
+                    parent_seq,
+                    int(advances),
+                    sequence,
+                    state.version + int(advances),
+                )
+                and digest == _arguments(space, state.version, parent_seq, snapshot),
+                Code.UNSUPPORTED,
+                "archive contains a pending or nonlinear Save request",
+            )
+            assert sequence is not None
+            requests.append(
+                _SaveRequest(state, key, snapshot, sequence, result, advances)
+            )
+            if advances:
+                capture = CaptureId(space, sequence)
+                saves.append(ArchivedSave(capture, snapshot))
+                save_rows.append((raw, sequence, parent_seq, snapshot.raw, key))
+                current = snapshot
+                state = SpaceState(space, result, capture, sequence + 1)
+        require(
+            (
+                state.version,
+                None if state.cursor is None else state.cursor.sequence,
+                state.next_sequence,
+            )
+            == (version, cursor, next_seq),
+            Code.UNSUPPORTED,
+            "archive Space has a cursor transition outside linear Saves",
+        )
+        spaces.append(state)
+    require(
+        len(requests) == count and tuple(saves) == expected.saves,
+        Code.INTEGRITY,
+        "archive metadata Save projection differs from its verified history",
+    )
+    require(
+        db.execute(
+            "SELECT space,seq,parent,snapshot,key FROM save ORDER BY space,seq"
+        ).fetchall()
+        == save_rows,
+        Code.INTEGRITY,
+        "archive Save ancestry or original request keys differ",
+    )
+    return _History(tuple(spaces), tuple(requests))
+
+
+def _read_image(raw: bytes, repo: RepositoryId, expected: ArchiveHistory) -> _History:
+    profiles = {
+        module.PROFILE: module.expected_schema
+        for module in (
+            archive_workflow_schema,
+            review_workflow_schema,
+            review_composed_schema,
+        )
+    }
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+        db.deserialize(raw)
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        require(
+            db.execute("PRAGMA application_id").fetchone() == (APPLICATION_ID,)
+            and db.execute("PRAGMA user_version").fetchone() == (2,),
+            Code.UNSUPPORTED,
+            "archive is not a qualified SQLite image",
+        )
+        found = db.execute("SELECT singleton,id,profile FROM repository").fetchall()
+        require(
+            len(found) == 1
+            and found[0][:2] == (1, repo.raw)
+            and found[0][2] in profiles
+            and tuple(schema_rows(db)) == profiles[found[0][2]](),
+            Code.UNSUPPORTED,
+            "archive SQLite profile or repository differs",
+        )
+        require(
+            db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            and db.execute("PRAGMA foreign_key_check").fetchone() is None,
+            Code.INTEGRITY,
+            "archive SQLite image is inconsistent",
+        )
+        require(
+            db.execute("SELECT 1 FROM restore_active_owner LIMIT 1").fetchone() is None,
+            Code.UNSUPPORTED,
+            "archive has an active in-place restore",
+        )
+        return _history(db, expected)
+
+
+def install_archive_history(
+    destination: Path,
+    *,
+    expected_completion: ArchiveCompletion,
+    trusted_receipt_key: bytes,
+    signature: bytes,
+    recovery_key: bytes,
+    wrapped_key: bytes,
+    expected: ArchiveHistory,
+    encrypted_manifest: bytes,
+    read: Callable[[CiphertextId], bytes | None],
+) -> None:
+    """Recover exact Save occurrences and original requests in a detached store."""
+    destination = checked_path(destination)
+    check_runtime(destination)
+    repository = expected_completion.scope.repository
+    _, objects, image = _recover_archive(
+        expected_completion=expected_completion,
+        trusted_receipt_key=trusted_receipt_key,
+        signature=signature,
+        recovery_key=recovery_key,
+        wrapped_key=wrapped_key,
+        expected=expected,
+        encrypted_manifest=encrypted_manifest,
+        read=read,
+    )
+    try:
+        history = _read_image(image, repository, expected)
+    except sqlite3.Error as error:
+        raise StoreError("InvalidStore", "invalid archived SQLite image") from error
+
+    def verify(store: DetachedStore) -> None:
+        with store._reader():
+            with store._connection() as db:
+                require(
+                    _history(db, expected) == history,
+                    Code.INTEGRITY,
+                    "installed archive history differs",
+                )
+            for root in {item.state for item in expected.saves}:
+                store._verify(root)
+
+    def bind() -> AbstractContextManager[tuple[int, ...]]:
+        return _binding(_components(os.fsencode(destination.parent)), frozenset())
+
+    with bind() as chain:
+        parent = chain[-1]
+        leaf = os.fsencode(destination.name)
+        try:
+            os.stat(leaf, follow_symlinks=False, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        else:
+            with DetachedStore.open(
+                destination, repository, read_only=True
+            ) as installed:
+                verify(installed)
+            _recheck_binding(chain, bind)
+            os.fsync(parent)
+            return
+
+        temp = f".yeokcham-archive-{os.urandom(16).hex()}"
+        os.mkdir(temp, 0o700, dir_fd=parent)
+        _recheck_binding(chain, bind)
+        with _fd(os.open(temp, linux.DIRECTORY, dir_fd=parent)) as stage:
+            path = destination.parent / temp / "history"
+            with DetachedStore.initialize(path, repository) as store:
+                for space in history.states:
+                    store.register_workspace(space.workspace)
+                for item in history.requests:
+                    result = store.append_capture(
+                        item.before.workspace,
+                        item.snapshot,
+                        objects.get,
+                        expected=item.before,
+                        key=item.key,
+                    )
+                    require(
+                        (result.capture.sequence, result.version, result.changed)
+                        == (item.sequence, item.after_version, item.changed),
+                        Code.INTEGRITY,
+                        "installed Save receipt differs",
+                    )
+                verify(store)
+                binding = os.fstat(store._files.root)
+            _recheck_binding(chain, bind)
+            actual = os.stat("history", follow_symlinks=False, dir_fd=stage)
+            require(
+                (actual.st_dev, actual.st_ino) == (binding.st_dev, binding.st_ino),
+                Code.INTEGRITY,
+                "verified archive stage was replaced",
+            )
+            linux._checked(
+                linux._LIBC.renameat2(
+                    stage, b"history", parent, leaf, _RENAME_NOREPLACE
+                )
+            )
+            os.fsync(parent)
+            os.fsync(stage)
+        _recheck_binding(chain, bind)
+        with DetachedStore.open(destination, repository, read_only=True) as installed:
+            verify(installed)
+        with suppress(OSError):
+            os.rmdir(temp, dir_fd=parent)
+            os.fsync(parent)
