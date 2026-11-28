@@ -10,6 +10,16 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+The reference CLI can exchange only missing controls and objects, verify
+evolved selections over older accepted bases, and restore edited ignore
+programs while their native scope stays stable. A separate Linux guest
+verified incremental HTTPS receipt. The reboot fixture preserved displaced
+unsaved work after an interrupted restore and recovered the acknowledged
+Save by copy-out. Encrypted private archives can restore covered Pending
+requests, including from governed stores. The historical OCaml readlink
+defect is repaired and has an allocator-pressure regression.
+[Local continuation qualification](V2_LOCAL_CONTINUATION_QUALIFICATION.md)
+
 Governed peers can review and reconcile their exact divergent heads.
 The signed acceptance commits to the review cut, and peers verify that
 proof on receipt. `attach --adopt` claims an existing qualified directory
@@ -168,6 +178,14 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. Keep historical profiles and stores separate. Continue M3 with bare-metal qualification, cross-boot Recovery after moves, ignore visibility changes and distinct-content Save latency. Continue M4 with canonical public records and further custody qualification. M5 still needs control transfer negotiation and operational qualification across real peers. Use the qualified clone and reconciliation workflows for the full M6 comparison. Continue M7 with broader review, production recovery-key provisioning, whole-repository installation and verified reclamation. The OCaml V1 parity issue remains open and isolated from Python copy-out. The owner deferred M8 packaging and migration. [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
+4. Keep historical profiles and stores separate. Continue M3 with bare-metal
+   qualification, explicit cross-boot Recovery after moves or adoption,
+   actual ignore visibility transitions and the distinct-content Save latency
+   target. Continue M4 and M5 with the canonical public registry, custody
+   qualification and broader peer operation. Use the matched M6 fixtures for
+   repeated trials and operator measurements. Continue M7 with broader review,
+   production recovery-key provisioning, whole-repository installation and
+   verified reclamation. The owner deferred M8 packaging and migration.
+   [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.

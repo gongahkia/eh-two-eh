@@ -1,5 +1,9 @@
 # M2.0 historical copy-out diagnosis
 
+The local continuation repaired the OCaml stub and exercised the before
+and after builds with a 50,000-read minor-collection fixture.
+[Correction and qualification](V2_LOCAL_CONTINUATION_QUALIFICATION.md#cli-evaluation-and-v1)
+
 **BASELINE-COPYOUT-20261116 — REPRODUCED · ROOT_CAUSE_SUPPORTED.**
 
 The historical OCaml binary reproduced the refusal in both fixture shapes.

@@ -7,28 +7,42 @@ These workflows apply to the Linux/Btrfs reference profiles. [Established histor
 ## Incremental history
 
 Add `--history --incremental` to `workflow-offer HEAD DIRECTORY --author KEY --signer-socket SOCKET`.
-The resulting directory contains a signed checkpoint and control header at
-`history`. The objects it references are under `objects/`, named by exact
-stored identity. Deliver the directory as files or serve it under an
+The resulting directory contains a signed checkpoint at `history`, signed
+controls under `controls/`, and State objects under `objects/`. Each member
+name below those directories is the lowercase hex of its exact record or
+object ID. Deliver the directory as files or serve it under an
 operator-controlled HTTPS path. The source publishes the complete directory
 with a no-replace rename.
 
 Use `workflow-receive SOURCE --history --incremental --record HEAD --root ROOT --epoch EPOCH`.
 `SOURCE` is the local directory or HTTPS base URL. Get the pins independently
-of the source. A recipient validates the checkpoint and control dependencies
-before fetching objects. It walks the exact referenced closure, verifies each
-object, and reuses retained objects by identity. Replay can resume after a
-stopped transfer or reuse objects from a previous history. Authority,
+of the source. A recipient verifies the checkpoint against those pins before
+requesting controls. It starts from the signed heads and checks each dependency
+in its expected role and identity before discovering the next dependencies.
+Known controls are read from the recipient's verified repository and fetched
+by record ID only when absent. The recipient then reads and verifies the exact
+State closure, fetching missing objects by stored identity. Replay can resume
+after a stopped transfer or reuse controls and objects from a previous history. Authority,
 accepted metadata and the initial selection commit together after complete
 verification. A stopped import can leave durable, unreferenced objects for
 resume. Reclamation stays subject to the store's retention rules.
 
-The incremental format allows 8,192 controls, a 16 MiB header, and up to
-262,144 objects or 4 GiB of unique object bytes. Per-object, per-snapshot and
-aggregate verification work have their own bounds. The normalizer keeps its
-D4 limits for composed and divergent history. HTTPS uses one request per
-missing object. Fresh peers still need the complete control header, and
-transfer negotiation for skipping known controls remains open.
+New offers use the addressed v2 framing. Existing v1 offers with inline
+controls remain readable and replay with their original bytes. The checkpoint
+signature covers the same closure roots in both framings. Governed policy chains
+and review cuts travel in the bounded header. The addressed header uses the
+`yeokcham/reference/addressed-history/v2` or
+`yeokcham/reference/addressed-governed-history/v2` framing tag and an empty inline
+control array. The checkpoint declares the heads. The role of each subsequent
+control follows from its verified dependency edge. The recipient sends no
+inventory of its repository.
+
+The incremental format allows up to 8,192 controls, a 16 MiB header, and up
+to 262,144 objects or 4 GiB of unique object bytes. Control bytes, per-object
+and per-snapshot work, and aggregate verification also have limits. The
+normalizer keeps its D4 limits for composed and divergent history. HTTPS uses
+one request for the checkpoint and one per missing control or object. A
+fresh peer verifies the complete referenced closure before it admits history.
 
 ## Governed history
 
