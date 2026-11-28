@@ -17,16 +17,18 @@ from .detached_store import UnknownProfile
 from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId, SnapshotId
 from .object_files import StoreError
-from .reference_composition import SelectionPreview, compose_selection
+from .reference_composition import SelectionPreview
 from .reference_history_db import head_set
 from .reference_reconcile import ReconcileIntent
 from .reference_workflow_store import (
     ReferenceWorkflowReader,
     _accepted,
     _check_generation,
+    _compose_exact,
     _read_candidate,
     _ReviewGuard,
     _selection,
+    _selection_history,
     _Trust,
 )
 from .reference_workflow_store import (
@@ -398,7 +400,8 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
         with store._connection(read_only=False) as db:
             db.execute("BEGIN")
             current, candidates, trust = _selection(db, store.repository, selected)
-        preview, _ = compose_selection(current, candidates, store._files.read)
+            history = _selection_history(db, store, current, candidates)
+        preview, _ = _compose_exact(store, current, candidates, trust, history)
         return current, _composed_target(preview, candidates), trust
 
     def composition_review_subject(

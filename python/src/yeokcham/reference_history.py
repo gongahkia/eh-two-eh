@@ -255,6 +255,29 @@ def dependencies(record: Parsed) -> tuple[tuple[RecordId, bool], ...]:
     return (basis,) if intent.previous is None else (basis, (intent.previous, False))
 
 
+def verify_reviewed_contributors(
+    selected: tuple[SignedCandidate, ...], candidates: dict[RecordId, SignedCandidate]
+) -> None:
+    """Every newly incorporated contributor must be excluded from approval."""
+    authors = {item.intent.author for item in selected}
+    pending = [item.identity for item in selected]
+    seen: set[RecordId] = set()
+    while pending:
+        identity = pending.pop()
+        if identity in seen:
+            continue
+        item = candidates[identity]
+        require(
+            item.intent.author in authors,
+            Code.INTEGRITY,
+            "reviewed composition includes a contributor outside the selected authors",
+        )
+        seen.add(identity)
+        pending.extend(
+            ancestor for ancestor, accepted in dependencies(item) if not accepted
+        )
+
+
 def walk(
     genesis: VerifiedBasis,
     heads: tuple[RecordId, ...],
@@ -543,18 +566,12 @@ class HistoryGraph:
                         choices = tuple(candidates[item] for item in record.selected)
                         require(
                             len({choice.intent.topic for choice in choices})
-                            == len(choices)
-                            and (
-                                statement.review_context is None
-                                or all(
-                                    choice.intent.previous is None
-                                    and choice.intent.basis == parent
-                                    for choice in choices
-                                )
-                            ),
+                            == len(choices),
                             Code.INTEGRITY,
                             "history composition requires independent Topics",
                         )
+                        if statement.review_context is not None:
+                            verify_reviewed_contributors(choices, candidates)
             states[row.identity] = record_state(record)
 
         if any(

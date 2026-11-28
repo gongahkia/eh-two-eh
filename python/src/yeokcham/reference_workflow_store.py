@@ -85,6 +85,7 @@ from .reference_history import (
     verify_header,
     verify_incremental_content,
     verify_offer,
+    verify_reviewed_contributors,
 )
 from .reference_history_db import (
     PeerStatus,
@@ -405,7 +406,6 @@ def _selection_history(
 ) -> HistoryGraph | None:
     if (
         not store._peer_history
-        or store._governed_history
         or len(candidates) < 2
         or directly_based(parent, candidates)
         or not distinct_topics(candidates)
@@ -418,6 +418,7 @@ def _selection_history(
         peer=True,
         composed=True,
         incremental=True,
+        reviewed=store._governed_history,
         selected=tuple(item.identity for item in candidates),
     )
 
@@ -433,6 +434,15 @@ def _compose_exact(
     if history is None:
         return compose_selection(parent, candidates, read)
     history.verify_records(trust.bundle, read, incremental=True)
+    if store._governed_history:
+        verify_reviewed_contributors(
+            candidates,
+            {
+                row.identity: item
+                for row, item in history.records
+                if isinstance(item, SignedCandidate)
+            },
+        )
     facts = history.facts(read)
     selected = exact_selection(tuple(item.identity for item in candidates))
     baseline = next(fact.tree for fact in facts if fact.identity == parent.record)
