@@ -1,9 +1,9 @@
-"""Install a verified linear private Save history on an empty local destination."""
+"""Install verified private Saves and an optional governed checkpoint."""
 
 import os
 import sqlite3
-from collections.abc import Callable
-from contextlib import AbstractContextManager, closing, suppress
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,13 +17,35 @@ from . import (
 from .archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId
 from .archive_receipt import ArchiveCompletion, _recover_archive
 from .attachment_writer import _RENAME_NOREPLACE
+from .authority_bundle import AuthorityBundle, EpochId
 from .detached_store import DetachedStore, SpaceState
 from .errors import Code, require
-from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
+from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError, check_runtime, checked_path
 from .observation import _binding, _components, _fd, _recheck_binding
 from .private_schema import APPLICATION_ID, schema_rows
 from .private_store import CaptureResult, _arguments
+from .reference_history import (
+    HistoryControl,
+    HistoryGraph,
+    HistoryHeader,
+    Resolver,
+    verify_header,
+    verify_incremental_content,
+)
+from .reference_history_db import control_at, head_set, load_graph
+from .reference_workflow_store import _accepted, _authority
+
+
+@dataclass(frozen=True)
+class ArchivedPeerHistory:
+    header: HistoryHeader
+    fetch: Resolver
+    root: bytes
+    record: RecordId
+    epoch: EpochId
+    policy: RecordId
 
 
 @dataclass(frozen=True)
@@ -154,7 +176,71 @@ def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
     return _History(tuple(spaces), tuple(requests))
 
 
-def _read_image(raw: bytes, repo: RepositoryId, expected: ArchiveHistory) -> _History:
+def _verify_peer(
+    db: sqlite3.Connection,
+    repo: RepositoryId,
+    peer: ArchivedPeerHistory,
+) -> tuple[HistoryGraph, AuthorityBundle]:
+    def control(identity: RecordId, accepted: bool) -> HistoryControl:
+        return control_at(db, identity, accepted, peer=True, composed=True)
+
+    graph, trust = verify_header(
+        peer.header,
+        repository=repo,
+        root=peer.root,
+        current=peer.record,
+        epoch=peer.epoch,
+        policy=peer.policy,
+        incremental=True,
+        retained=control,
+    )
+    current = _accepted(db, repo)
+    authority = _authority(db, repo)
+    require(
+        current.record == peer.record
+        and graph.accepted[peer.record] == current.state
+        and authority is not None
+        and authority.bundle.trusted_root == peer.root
+        and authority.records == peer.header.authority,
+        Code.INTEGRITY,
+        "archive and governed checkpoint select different history or authority",
+    )
+    heads = head_set(db, current.record, peer=True)
+    require(
+        heads == peer.header.checkpoint.heads
+        and graph
+        == load_graph(
+            db, repo, heads, peer=True, composed=True, incremental=True, reviewed=True
+        ),
+        Code.INTEGRITY,
+        "archived accepted graph differs from the checkpoint",
+    )
+    governance = peer.header.governance
+    assert governance is not None
+    require(
+        tuple(
+            db.execute("SELECT wire,signature FROM workflow_policy ORDER BY generation")
+        )
+        == governance.policies
+        and tuple(
+            (RecordId(record), proof)
+            for record, proof in db.execute(
+                "SELECT record,proof FROM workflow_review_receipt ORDER BY record"
+            )
+        )
+        == governance.receipts,
+        Code.INTEGRITY,
+        "archived review evidence differs from the checkpoint",
+    )
+    return graph, trust
+
+
+def _read_image(
+    raw: bytes,
+    repo: RepositoryId,
+    expected: ArchiveHistory,
+    peer: ArchivedPeerHistory | None = None,
+) -> _History:
     profiles = {
         module.PROFILE: module.expected_schema
         for module in (
@@ -194,6 +280,13 @@ def _read_image(raw: bytes, repo: RepositoryId, expected: ArchiveHistory) -> _Hi
             Code.UNSUPPORTED,
             "archive has an active in-place restore",
         )
+        if peer is not None:
+            require(
+                found[0][2] == governed_workflow_schema.PROFILE,
+                Code.UNSUPPORTED,
+                "governed recovery requires a governed archive image",
+            )
+            _verify_peer(db, repo, peer)
         return _history(db, expected)
 
 
@@ -208,8 +301,9 @@ def install_archive_history(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    peer: ArchivedPeerHistory | None = None,
 ) -> None:
-    """Recover exact Save occurrences and original requests in a detached store."""
+    """Recover private Saves, optionally alongside the same governed checkpoint."""
     destination = checked_path(destination)
     check_runtime(destination)
     repository = expected_completion.scope.repository
@@ -224,24 +318,57 @@ def install_archive_history(
         read=read,
     )
     try:
-        history = _read_image(image, repository, expected)
+        history = _read_image(image, repository, expected, peer)
     except sqlite3.Error as error:
         raise StoreError("InvalidStore", "invalid archived SQLite image") from error
 
     def verify(store: DetachedStore) -> None:
         with store._reader():
+            verified = None
             with store._connection() as db:
                 require(
                     _history(db, expected) == history,
                     Code.INTEGRITY,
                     "installed archive history differs",
                 )
+                if peer is not None:
+                    verified = _verify_peer(db, repository, peer)
+            if verified is not None:
+                graph, trust = verified
+                verify_incremental_content(graph, store._files.read, lambda *_: None)
+                graph.verify_records(trust, store._files.read, incremental=True)
             for root in {item.state for item in expected.saves}:
                 store._verify(root)
             store._files.check_binding()
 
     def bind() -> AbstractContextManager[tuple[int, ...]]:
         return _binding(_components(os.fsencode(destination.parent)), frozenset())
+
+    @contextmanager
+    def open_installed() -> Iterator[DetachedStore]:
+        if peer is None:
+            with DetachedStore.open(destination, repository, read_only=True) as store:
+                yield store
+        else:
+            with GovernedWorkflowReader.open(destination, repository) as reader:
+                yield reader._metadata
+
+    @contextmanager
+    def initialize(path: Path) -> Iterator[DetachedStore]:
+        if peer is None:
+            with DetachedStore.initialize(path, repository) as store:
+                yield store
+        else:
+            with GovernedWorkflowStore.initialize(path, repository) as store:
+                store.receive_incremental(
+                    peer.header,
+                    peer.fetch,
+                    root=peer.root,
+                    record=peer.record,
+                    epoch=peer.epoch,
+                    policy=peer.policy,
+                )
+                yield store._metadata
 
     with bind() as chain:
         parent = chain[-1]
@@ -251,9 +378,7 @@ def install_archive_history(
         except FileNotFoundError:
             pass
         else:
-            with DetachedStore.open(
-                destination, repository, read_only=True
-            ) as installed:
+            with open_installed() as installed:
                 verify(installed)
             _recheck_binding(chain, bind)
             os.fsync(parent)
@@ -264,7 +389,7 @@ def install_archive_history(
         _recheck_binding(chain, bind)
         with _fd(os.open(temp, linux.DIRECTORY, dir_fd=parent)) as stage:
             path = destination.parent / temp / "history"
-            with DetachedStore.initialize(path, repository) as store:
+            with initialize(path) as store:
                 for space in history.states:
                     store.register_workspace(space.workspace)
                 for item in history.requests:
@@ -303,7 +428,7 @@ def install_archive_history(
             os.fsync(parent)
             os.fsync(stage)
         _recheck_binding(chain, bind)
-        with DetachedStore.open(destination, repository, read_only=True) as installed:
+        with open_installed() as installed:
             verify(installed)
         with suppress(OSError):
             os.rmdir(temp, dir_fd=parent)

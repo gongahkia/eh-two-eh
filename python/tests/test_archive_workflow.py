@@ -7,9 +7,11 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
-from ed25519_fixture import external_signer
+from ed25519_fixture import authority_epoch, external_signer
+from test_public_projection import state
 from test_restore_executor_qualification import REPO, SPACE, attached
 from yeokcham import codec
+from yeokcham.acceptance_reference import AcceptanceIntent
 from yeokcham.archive_coverage import CiphertextId
 from yeokcham.archive_crypto import (
     AccountId,
@@ -18,13 +20,24 @@ from yeokcham.archive_crypto import (
     ArchiveScope,
     seal_archive_blob,
 )
-from yeokcham.archive_install import _read_image, install_archive_history
+from yeokcham.archive_install import (
+    ArchivedPeerHistory,
+    _read_image,
+    install_archive_history,
+)
 from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
+from yeokcham.authority_bundle import verify_authority_bundle
+from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
 from yeokcham.detached_store import DetachedStore
 from yeokcham.errors import ContentError
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
+from yeokcham.identities import RecordId
 from yeokcham.object_files import StoreError
+from yeokcham.public_projection import Selection
+from yeokcham.review_policy import PrincipalId
+from yeokcham.review_reference import ReviewRoster
+from yeokcham.review_workflow_store import RequiredReview
 from yeokcham.snapshot_packet import freeze_snapshot
 
 
@@ -73,6 +86,7 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
     )
     key = b"backup"
     epoch_key = bytes(range(32))
+    earlier_peer = archived_peer = None
     with attached(tmp_path / "repo", store_type=store_type) as (
         store,
         path,
@@ -82,6 +96,63 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
         member = work / "member"
         member.write_bytes(b"earlier Save")
         first = store.save_attached(SPACE, b"first")
+        if isinstance(store, GovernedWorkflowStore):
+            authority = authority_epoch(signer, REPO, 0, None, [[signer.public_key, 7]])
+            epoch = verify_authority_bundle(
+                repository=REPO, trusted_root=signer.public_key, records=(authority,)
+            ).heads[0]
+            genesis_state, objects = state({})
+            genesis = VerifiedBasis(
+                REPO, BasisKind.ACCEPTED, RecordId(b"g" * 32), genesis_state
+            )
+            roster = ReviewRoster(
+                REPO, epoch, ((signer.public_key, PrincipalId(b"p" * 32)),)
+            )
+            policy = RequiredReview(None, roster, 0)
+            store.set_authority(signer.public_key, (authority,))
+            store.seed(genesis, freeze_snapshot(genesis_state, objects.get))
+            store.set_review_policy(policy, signer.sign_exact(policy.signing_bytes()))
+
+            def offered(record):
+                frames = {}
+                header = store.offer_incremental(record, signer, frames.__setitem__)
+                return ArchivedPeerHistory(
+                    header,
+                    frames.get,
+                    signer.public_key,
+                    record,
+                    epoch,
+                    policy.identity,
+                )
+
+            earlier_peer = offered(genesis.record)
+            store.reserve(
+                first.capture,
+                b"publish",
+                topic=TopicId(b"p" * 16),
+                previous=None,
+                basis=genesis,
+                selections=(Selection((b"member",)),),
+                epoch=epoch,
+                author=signer.public_key,
+            )
+            candidate = store.publish(SPACE, b"publish", signer)
+            _, review = store.acceptance_review_context(
+                (candidate.identity,), expected_parent=genesis
+            )
+            accepted = store.accept_intent(
+                b"accept",
+                AcceptanceIntent(
+                    genesis,
+                    candidate.identity,
+                    candidate.intent.state,
+                    epoch,
+                    signer.public_key,
+                    review_context=review,
+                ),
+                signer,
+            )
+            archived_peer = offered(accepted.record)
 
         def retain_pending(key):
             def cut(event):
@@ -255,3 +326,31 @@ def test_archive_pins_exact_completed_image_and_replays_verified_receipt(
             key=b"eligible",
         )
         assert resumed == unchanged
+    if archived_peer is not None:
+        combined = tmp_path / "recovered-governed"
+        with pytest.raises(ContentError, match="different history or authority"):
+            install_archive_history(combined, **inputs, peer=earlier_peer)
+        assert not combined.exists()
+        install_archive_history(combined, **inputs, peer=archived_peer)
+        install_archive_history(
+            combined,
+            **inputs,
+            peer=replace(
+                archived_peer,
+                fetch=lambda _: pytest.fail("existing peer fetched objects"),
+            ),
+        )
+        with GovernedWorkflowStore.open(combined, REPO) as fresh:
+            assert fresh.accepted() == accepted
+            assert fresh.workspace(SPACE).cursor == old.capture
+            assert fresh._metadata.inspect_request(SPACE, b"eligible").eligible
+            assert fresh._metadata.history(SPACE)[-1].snapshot == old.snapshot
+            with fresh._metadata._connection() as db:
+                assert fresh._metadata._claim_evidence(db, SPACE) is None
+        absent = (
+            combined / "objects" / archived_peer.header.checkpoint.genesis.state.hex()
+        )
+        absent.unlink()
+        with pytest.raises(ContentError, match="missing object"):
+            install_archive_history(combined, **inputs, peer=archived_peer)
+        assert not absent.exists()
