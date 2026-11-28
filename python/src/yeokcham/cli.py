@@ -96,6 +96,11 @@ def _parser() -> argparse.ArgumentParser:
     attach.add_argument("--staging", required=True, type=Path)
     attach.add_argument("--leaf", required=True, type=os.fsencode)
     attach.add_argument("--token", required=True, type=AttachmentToken.from_hex)
+    attach.add_argument(
+        "--record",
+        type=RecordId.from_hex,
+        help="seed a new managed directory from an accepted record",
+    )
     command("save", "save the attached working directory", key=True)
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
@@ -673,15 +678,30 @@ def _write(
     space, key = args.space, args.key
     match args.command:
         case "attach":
-            store.register_workspace(space)
-            receipt = store.attach(
-                space,
-                parent=args.parent,
-                staging=args.staging,
-                leaf=args.leaf,
-                key=key,
-                token=args.token,
-            )
+            if args.record is None:
+                store.register_workspace(space)
+                receipt = store.attach(
+                    space,
+                    parent=args.parent,
+                    staging=args.staging,
+                    leaf=args.leaf,
+                    key=key,
+                    token=args.token,
+                )
+            else:
+                if not isinstance(store, ReferenceWorkflowStore):
+                    raise ValueError(
+                        "accepted-record attachment requires a peer workflow profile"
+                    )
+                receipt = store.attach_checkout(
+                    space,
+                    args.record,
+                    parent=args.parent,
+                    staging=args.staging,
+                    leaf=args.leaf,
+                    key=key,
+                    token=args.token,
+                )
             return {
                 "status": "Attached",
                 "claim": receipt.claim.hex(),

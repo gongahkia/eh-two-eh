@@ -168,6 +168,7 @@ class AttachmentClaim:
     staging: AttachmentBinding
     initial_state: SnapshotId
     wire: bytes
+    seeded: bool = False
 
     @classmethod
     def from_projection(
@@ -183,13 +184,17 @@ class AttachmentClaim:
         leaf: bytes,
         staging: bytes,
         state: bytes,
+        seeded: bool = False,
     ) -> AttachmentClaim:
         value = _decode(raw, max_bytes=32768, max_items=2060, max_depth=8)
         tag, version, repo, space, nonce, key, dest, name, stage, initial = _array(
             value, 10
         )
         require(
-            type(tag) is int and tag == 12 and type(version) is int and version == 1,
+            type(tag) is int
+            and tag == 12
+            and type(version) is int
+            and (version == 1 or (seeded and version == 2)),
             Code.UNSUPPORTED,
             "attachment claim version",
         )
@@ -200,7 +205,8 @@ class AttachmentClaim:
             and _bytes(nonce, 16, 16) == token
             and _bytes(key, 1, 128) == request
             and _component(name, first=True) == leaf
-            and _bytes(initial, 32, 32) == state == INITIAL_STATE.raw
+            and _bytes(initial, 32, 32) == state
+            and (version == 2 or state == INITIAL_STATE.raw)
             and codec.encode(dest) == parent
             and codec.encode(stage) == staging
             and claim_id.raw == identity,
@@ -227,8 +233,9 @@ class AttachmentClaim:
             direct,
             leaf,
             staging_parent,
-            INITIAL_STATE,
+            SnapshotId(state),
             raw,
+            version == 2,
         )
 
 

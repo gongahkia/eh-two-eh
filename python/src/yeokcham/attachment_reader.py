@@ -51,6 +51,7 @@ class _AttachmentMetadata(DetachedStore):
     _fixed_restore_ignore = False
     _restore_observation_limits = DEFAULT_LIMITS
     _capture_export_limits = DEFAULT_LIMITS
+    _seeded_attachment = False
 
     """Reuse detached logical reads over a bounded, fd-bound SQLite image."""
 
@@ -207,6 +208,7 @@ class _AttachmentMetadata(DetachedStore):
                 leaf=leaf,
                 staging=staging,
                 state=state,
+                seeded=self._seeded_attachment,
             )
             seal_id, root, metadata, marker_key, marker, activation = row[8:]
             if seal_id is None:

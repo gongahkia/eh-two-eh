@@ -24,6 +24,7 @@ from .attachment_control import (
     AttachmentSeal,
     AttachmentSealId,
     AttachmentToken,
+    NativeKey,
     _component,
 )
 from .attachment_reader import (
@@ -34,7 +35,7 @@ from .attachment_reader import (
 )
 from .detached_store import DB, DetachedStore, SpaceState, _configured
 from .errors import Code, ContentError
-from .identities import RepositoryId, TreeId, WorkspaceId
+from .identities import RepositoryId, SnapshotId, TreeId, WorkspaceId
 from .object_files import StoreError, private_stat
 from .private_store import _key, _rollback_after_error
 
@@ -220,12 +221,14 @@ class _WritableMetadata(_AttachmentMetadata):
         parent: AttachmentBinding,
         staging: AttachmentBinding,
         leaf: bytes,
+        initial: SnapshotId | None = None,
     ) -> AttachmentEvidence:
         left, right = parent.value(), staging.value()
+        state = initial or INITIAL_STATE
         wire = codec.encode(
             [
                 12,
-                1,
+                1 if initial is None else 2,
                 self.repository.raw,
                 space.raw,
                 token.raw,
@@ -233,7 +236,7 @@ class _WritableMetadata(_AttachmentMetadata):
                 left,
                 leaf,
                 right,
-                INITIAL_STATE.raw,
+                state.raw,
             ]
         )
         identity = hashlib.sha256(CLAIM_DOMAIN + wire).digest()
@@ -250,7 +253,7 @@ class _WritableMetadata(_AttachmentMetadata):
                         codec.encode(left),
                         codec.encode(right),
                         leaf,
-                        INITIAL_STATE.raw,
+                        state.raw,
                         wire,
                     ),
                 )
@@ -327,20 +330,68 @@ def _exact_image(
     name: bytes,
     boot: bytes,
     seal: AttachmentSeal,
+    *,
+    empty: bool,
 ) -> Iterator[tuple[int, int, int]]:
     with (
         obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as root,
         native._marker_evidence(root, boot, seal) as (marker, metadata),
     ):
-        with os.scandir(root) as entries:
-            first = next(entries, None)
-            if (
-                first is None
-                or os.fsencode(first.name) != native._META
-                or next(entries, None)
-            ):
-                raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
+        if empty:
+            with os.scandir(root) as entries:
+                first = next(entries, None)
+                if (
+                    first is None
+                    or os.fsencode(first.name) != native._META
+                    or next(entries, None)
+                ):
+                    raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
         yield marker, metadata, root
+
+
+def _verify_seed(
+    metadata: _WritableMetadata,
+    claim: AttachmentClaim,
+    parent: int,
+    leaf: bytes,
+    boot: bytes,
+    seal: AttachmentSeal,
+    *,
+    sync: bool,
+) -> None:
+    from .restore_stage import _check_stage_permissions, _sync_stage_tree, surveyed
+    from .restore_staged_plan import _keys
+
+    @contextmanager
+    def bind() -> Iterator[tuple[int, ...]]:
+        with (
+            obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+            _exact_image(parent, leaf, boot, seal, empty=False) as (_, _, root),
+        ):
+            if native._present(root, b".git"):
+                raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
+            yield system, parent, root
+
+    def key(fd: int) -> NativeKey:
+        return native._key(fd, boot, allow_symlink=True)
+
+    with obs._observe_bound(
+        b"seeded attachment",
+        bind,
+        metadata._capture_export_limits,
+        frozenset(),
+        root_metadata=native._META,
+        native_key=key,
+        copy_ignore_bytes=True,
+    ) as observed:
+        verified = surveyed(observed)
+        if verified.snapshot != claim.initial_state:
+            raise StoreError("RecoveryRequired", "seeded attachment State differs")
+        _check_stage_permissions(verified.evidence)
+        _keys(verified.evidence, seal.root)
+        if sync:
+            with bind() as chain:
+                _sync_stage_tree(chain[-1], verified.evidence, key)
 
 
 def _require_absent(parent: int, leaf: bytes) -> None:
@@ -349,15 +400,31 @@ def _require_absent(parent: int, leaf: bytes) -> None:
 
 
 def _stage_image(
+    metadata: _WritableMetadata,
     claim: AttachmentClaim,
     protected: frozenset[obs.NativeIdentity],
 ) -> AttachmentSeal:
+    from .restore_stage import _write_entry, load_copy_out_state
+
+    empty = not claim.seeded
+    target = (
+        None
+        if empty
+        else load_copy_out_state(
+            claim.initial_state,
+            metadata._files.read,
+            limits=metadata._capture_export_limits,
+        )
+    )
     stage_name = claim.token.hex().encode("ascii")
     with _parents(claim, protected) as (parent, staging, boot):
         _require_absent(parent, claim.leaf)
         # A surviving unsealed stage is retained for recovery.
         os.mkdir(stage_name, 0o700, dir_fd=staging)
         with obs._fd(linux.open_at(staging, stage_name, linux.DIRECTORY)) as root:
+            if target is not None:
+                for path in target.children.get((), ()):
+                    _write_entry(root, path[-1], target, path)
             root_key = native._key(root, boot)
             seal_wire = codec.encode([11, 2, claim.identity.raw, root_key.value()])
             identity = hashlib.sha256(SEAL_DOMAIN + seal_wire).digest()
@@ -374,12 +441,12 @@ def _stage_image(
             os.mkdir(native._META, 0o700, dir_fd=root)
             with obs._fd(
                 linux.open_at(root, native._META, linux.DIRECTORY)
-            ) as metadata:
+            ) as marker_parent:
                 flags = (
                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
                 )
                 with obs._fd(
-                    os.open(native._MARKER, flags, 0o400, dir_fd=metadata)
+                    os.open(native._MARKER, flags, 0o400, dir_fd=marker_parent)
                 ) as marker:
                     if os.write(marker, marker_bytes) != len(marker_bytes):
                         raise OSError("short attachment marker write")
@@ -387,18 +454,21 @@ def _stage_image(
                         claim,
                         identity,
                         codec.encode(root_key.value()),
-                        codec.encode(native._key(metadata, boot).value()),
+                        codec.encode(native._key(marker_parent, boot).value()),
                         codec.encode(native._key(marker, boot).value()),
                         marker_bytes,
                     )
-                    for fd in (marker, metadata, root, staging):
+                    for fd in (marker, marker_parent, root, staging):
                         os.fsync(fd)
-        with _exact_image(staging, stage_name, boot, seal):
+        with _exact_image(staging, stage_name, boot, seal, empty=empty):
             pass
+        if not empty:
+            _verify_seed(metadata, claim, staging, stage_name, boot, seal, sync=False)
     return seal
 
 
 def _publish_staged(
+    metadata: _WritableMetadata,
     evidence: AttachmentEvidence,
     protected: frozenset[obs.NativeIdentity],
 ) -> None:
@@ -411,16 +481,22 @@ def _publish_staged(
         if evidence.phase is not RecordedPhase.SEALED:
             raise native._Mismatch(native.Placement.FOREIGN_OR_SUBSTITUTED)
         _require_absent(parent, claim.leaf)
-        with _exact_image(staging, stage_name, boot, seal):
+        empty = not claim.seeded
+        if not empty:
+            _verify_seed(metadata, claim, staging, stage_name, boot, seal, sync=False)
+        with _exact_image(staging, stage_name, boot, seal, empty=empty):
             # RENAME_NOREPLACE arbitrates the destination slot across stores.
             linux._checked(
                 linux._LIBC.renameat2(
                     staging, stage_name, parent, claim.leaf, _RENAME_NOREPLACE
                 )
             )
+        if not empty:
+            metadata._event("attachment-seed-published")
 
 
 def _verify_installed(
+    metadata: _WritableMetadata,
     evidence: AttachmentEvidence,
     protected: frozenset[obs.NativeIdentity],
     *,
@@ -430,7 +506,10 @@ def _verify_installed(
     assert seal is not None
     with _parents(claim, protected) as (parent, staging, boot):
         _require_absent(staging, claim.token.hex().encode("ascii"))
-        with _exact_image(parent, claim.leaf, boot, seal) as native_files:
+        empty = not claim.seeded
+        if not empty and evidence.phase is RecordedPhase.SEALED:
+            _verify_seed(metadata, claim, parent, claim.leaf, boot, seal, sync=sync)
+        with _exact_image(parent, claim.leaf, boot, seal, empty=empty) as native_files:
             if sync:
                 for fd in (*native_files, staging, parent):
                     os.fsync(fd)
@@ -515,9 +594,32 @@ class AttachmentWriter:
         token: AttachmentToken,
     ) -> AttachmentReceipt:
         """Attach a new child directory, or replay its exact original request."""
+        return self._attach(
+            space,
+            parent=parent,
+            staging=staging,
+            leaf=leaf,
+            key=key,
+            token=token,
+            initial=None,
+        )
+
+    def _attach(
+        self,
+        space: WorkspaceId,
+        *,
+        parent: Path,
+        staging: Path,
+        leaf: bytes,
+        key: bytes,
+        token: AttachmentToken,
+        initial: SnapshotId | None,
+    ) -> AttachmentReceipt:
         self._validate_request(key, token)
         _component(leaf, first=True)
         metadata = self._metadata
+        if initial is not None and not metadata._seeded_attachment:
+            raise ContentError(Code.UNSUPPORTED, "seeded attachment profile required")
         with metadata._writer(space), _native_errors():
             parent_parts = obs._components(os.fsencode(parent))
             stage_parts = obs._components(os.fsencode(staging))
@@ -544,18 +646,24 @@ class AttachmentWriter:
                 ):
                     _require_absent(destination, leaf)
                     _require_absent(scratch, token.hex().encode("ascii"))
-                tree = content.encode_tree([])
-                tree_id = codec.object_id(tree)
-                snapshot = content.encode_snapshot(TreeId(tree_id.raw))
-                objects = {tree_id: tree, codec.object_id(snapshot): snapshot}
-                metadata._publish(INITIAL_STATE, objects.get)
-                evidence = metadata.claim(space, key, token, target, stage, leaf)
+                if initial is None:
+                    tree = content.encode_tree([])
+                    tree_id = codec.object_id(tree)
+                    snapshot = content.encode_snapshot(TreeId(tree_id.raw))
+                    objects = {tree_id: tree, codec.object_id(snapshot): snapshot}
+                    metadata._publish(INITIAL_STATE, objects.get)
+                else:
+                    metadata._verify(initial)
+                evidence = metadata.claim(
+                    space, key, token, target, stage, leaf, initial
+                )
             original = evidence.claim
             if (
                 original.parent.components,
                 original.staging.components,
                 original.leaf,
-            ) != (parent_parts, stage_parts, leaf):
+                original.initial_state if original.seeded else None,
+            ) != (parent_parts, stage_parts, leaf, initial):
                 raise StoreError(
                     "RequestMismatch", "original attachment placement required"
                 )
@@ -589,10 +697,12 @@ class AttachmentWriter:
         _store_overlap(metadata.path, claim.parent, claim.staging)
         metadata._verify(claim.initial_state)
         if evidence.seal is None:
-            evidence = metadata.record_seal(evidence, _stage_image(claim, protected))
-        _publish_staged(evidence, protected)
-        _verify_installed(evidence, protected, sync=True)
-        _verify_installed(evidence, protected, sync=False)
+            evidence = metadata.record_seal(
+                evidence, _stage_image(metadata, claim, protected)
+            )
+        _publish_staged(metadata, evidence, protected)
+        _verify_installed(metadata, evidence, protected, sync=True)
+        _verify_installed(metadata, evidence, protected, sync=False)
         result = metadata.activate(evidence)
-        _verify_installed(evidence, protected, sync=False)
+        _verify_installed(metadata, evidence, protected, sync=False)
         return result

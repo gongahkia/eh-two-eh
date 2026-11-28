@@ -12,6 +12,8 @@ from . import reference_peer_schema as peer_schema
 from . import reference_workflow_schema as schema
 from .acceptance_reference import AcceptanceIntent, SignedAcceptance, verify_acceptance
 from .acceptance_reference import _intent as _direct_intent
+from .attachment_control import AttachmentToken
+from .attachment_writer import AttachmentReceipt
 from .authority_bundle import (
     AuthorityBundle,
     EpochId,
@@ -119,6 +121,7 @@ class _ComposedReaderMetadata(_ReaderMetadata):
 
 
 class _PeerMetadata(_ComposedMetadata):
+    _seeded_attachment = True
     profile = peer_schema.PROFILE
     _marker_prefix = peer_schema.MARKER
     _expected_schema = staticmethod(peer_schema.expected_schema)
@@ -126,6 +129,7 @@ class _PeerMetadata(_ComposedMetadata):
 
 
 class _PeerReaderMetadata(_ComposedReaderMetadata):
+    _seeded_attachment = True
     profile = peer_schema.PROFILE
     _marker_prefix = peer_schema.MARKER
     _expected_schema = staticmethod(peer_schema.expected_schema)
@@ -677,6 +681,34 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 return PeerStatus(local, heads)
 
     def capture_checkout(self, space: WorkspaceId, record: RecordId) -> CaptureResult:
+        return self._capture_checkout(space, record, detached=True)
+
+    def attach_checkout(
+        self,
+        space: WorkspaceId,
+        record: RecordId,
+        *,
+        parent: Path,
+        staging: Path,
+        leaf: bytes,
+        key: bytes,
+        token: AttachmentToken,
+    ) -> AttachmentReceipt:
+        self._validate_request(key, token)
+        saved = self._capture_checkout(space, record, detached=False)
+        return self._attach(
+            space,
+            parent=parent,
+            staging=staging,
+            leaf=leaf,
+            key=key,
+            token=token,
+            initial=saved.snapshot,
+        )
+
+    def _capture_checkout(
+        self, space: WorkspaceId, record: RecordId, *, detached: bool
+    ) -> CaptureResult:
         require(
             self._supports_peer_history(),
             Code.UNSUPPORTED,
@@ -706,9 +738,12 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                         "RequestMismatch",
                         "checkout Space names another accepted record",
                     )
-                if db.execute(
-                    "SELECT 1 FROM attachment_claim WHERE space=?", (space.raw,)
-                ).fetchone():
+                if (
+                    detached
+                    and db.execute(
+                        "SELECT 1 FROM attachment_claim WHERE space=?", (space.raw,)
+                    ).fetchone()
+                ):
                     raise StoreError(
                         "RequestMismatch", "checkout Space has an attachment claim"
                     )
