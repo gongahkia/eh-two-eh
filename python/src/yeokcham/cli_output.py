@@ -6,6 +6,7 @@ import sys
 from collections.abc import Iterator
 from typing import Never, cast
 
+from .diff_presentation import render_patch
 from .terminal import Terminal, cells
 
 Fields = dict[str, object]
@@ -120,27 +121,31 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
     yield from terminal.wrap("Working files can change after the last Save or check.")
 
 
-def _diff(result: Fields) -> Iterator[str]:
+def _diff(result: Fields, terminal: Terminal) -> Iterator[str]:
     left, right = (cast(Fields, result[side]) for side in ("from", "to"))
-    yield f"Save #{left['save']} → #{right['save']}"
+    yield from terminal.wrap(f"Save #{left['save']} → #{right['save']}")
     changes = _rows(result["changes"])
     if not changes:
         yield "No changes."
     for change in changes:
-        yield f"{change['change']}  {_safe(change['path'])}"
+        for title in terminal.wrap(f"{change['change']}  {_safe(change['path'])}"):
+            yield terminal.paint(title, "1")
         if change.get("patch"):
-            for line in cast(list[str], change["patch"]):
-                yield line.rstrip("\n")
-                if not line.endswith("\n"):
-                    yield "\\ No newline at end of file"
+            yield from render_patch(cast(list[str], change["patch"]), terminal)
         else:
             for side in ("before", "after"):
                 item = cast(Fields | None, change[side])
                 if item is not None:
                     kind = item["mode"] or item["kind"]
-                    yield f"  {side:<6} {kind} {item['content'] or ''}".rstrip()
+                    label = f"  {side:<6} {kind}"
+                    if item["content"]:
+                        yield from _identity(label, item["content"], terminal)
+                    else:
+                        yield label
     if result["next_after_path_hex"]:
-        yield f"Next page: --after-path-hex {result['next_after_path_hex']}"
+        yield from _identity(
+            "Next page (--after-path-hex)", result["next_after_path_hex"], terminal
+        )
 
 
 def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
@@ -185,10 +190,14 @@ def _identity(label: str, value: object, terminal: Terminal) -> Iterator[str]:
 def _history(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
     yield from _identity("History for Space", space, terminal)
     rows = _rows(result["saves"])
-    if not rows:
-        yield "No Saves yet."
-        return
     visible = {cast(int, row["save"]) for row in rows}
+    cursor = result["cursor"]
+    if cursor is not None and cursor not in visible:
+        for line in terminal.wrap(f"|> #{cursor}  current (outside this page)"):
+            yield terminal.paint(line, "1;36")
+    if not rows:
+        yield "No Saves on this page." if cursor is not None else "No Saves yet."
+        return
     lanes: list[int | None] = []
     for row in sorted(rows, key=lambda item: cast(int, item["save"]), reverse=True):
         save, parent = cast(int, row["save"]), cast(int | None, row["parent"])
@@ -198,7 +207,7 @@ def _history(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
             else:
                 lanes.append(save)
         lane = lanes.index(save)
-        current = save == result["cursor"]
+        current = save == cursor
         marker = "|>" if current else "o"
         gutter = ["|  " if occupied is not None else "   " for occupied in lanes]
         gutter[lane] = f"{marker:<3}"
@@ -214,8 +223,8 @@ def _history(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
             target = lanes.index(parent)
             start, end = sorted((lane, target))
             if not compact:
-                for column in range(start, end):
-                    gutter[column] = gutter[column][0] + "--"
+                for column in range(start + 1, end):
+                    gutter[column] = "|--" if lanes[column] is not None else "---"
                 gutter[target] = "+--" if target == start else "+  "
                 gutter[lane] = "/  " if lane == end else "\\--"
                 yield terminal.paint("".join(gutter).rstrip(), "2")
@@ -235,7 +244,7 @@ def human(
         case "history":
             yield from _history(result, space, terminal)
         case "diff":
-            yield from _diff(result)
+            yield from _diff(result, terminal)
         case "restore-plan":
             yield from _restore_preview(result, space, terminal)
         case "save" | "init" | "attach" | "clone":

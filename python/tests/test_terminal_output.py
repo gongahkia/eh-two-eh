@@ -24,6 +24,11 @@ def test_history_draws_both_children_and_flags_the_current_save():
     assert output[-2:] == ["Reference:", result["reference"]]
     assert all(cells(line) <= 48 for line in output[:-1])
 
+    page = result | {"saves": [{"save": 1, "parent": 0, "state": "b" * 64}]}
+    assert "|> #2  current (outside this page)" in list(
+        human("history", page, "1" * 32, Terminal(48))
+    )
+
 
 def test_restore_confirmation_still_copies_as_one_command():
     result = {
@@ -53,3 +58,48 @@ def test_restore_confirmation_still_copies_as_one_command():
 
 def test_wrap_preserves_wide_characters_and_combining_marks():
     assert list(Terminal(4).wrap("a語e\u0301語")) == ["a語e\u0301", "語"]
+
+
+def test_duplicate_block_stays_visible_with_its_original_indentation():
+    from difflib import unified_diff
+
+    from yeokcham.diff_presentation import render_patch
+
+    before = [
+        "def rebuild():\n",
+        "    if skipped:\n",
+        "        audit()\n",
+        "        write()\n",
+        "    else:\n",
+        "        audit()\n",
+        "        write()\n",
+        "    finish()\n",
+    ]
+    after = [
+        "def rebuild():\n",
+        "    audit()\n",
+        "    write()\n",
+        "    finish()\n",
+    ]
+    patch = list(unified_diff(before, after))[2:]
+    output = list(render_patch(patch, Terminal(60)))
+    assert output.count("-~         audit()") == 1
+    assert output.count("-        audit()") == 1
+    assert output.count("+~     audit()") == 1
+    assert "-    if skipped:" in output
+    assert "-    else:" in output
+    assert "\x1b" not in "\n".join(output)
+
+
+def test_diff_adapts_its_gutter_and_colours_to_the_terminal():
+    from yeokcham.diff_presentation import render_patch
+
+    patch = ["@@ -13,2 +21,2 @@\n", "-first\n", "+second\n", " " + "語" * 40]
+    wide = list(render_patch(patch, Terminal(104, color=True)))
+    assert "\x1b[31m13    | -first\x1b[0m" in wide
+    assert "\x1b[32m   21 | +second\x1b[0m" in wide
+    narrow = list(render_patch(patch, Terminal(38)))
+    assert narrow[1:3] == ["-first", "+second"]
+    assert any(line.startswith("> ") for line in narrow)
+    assert narrow[-1] == "\\ No newline at end of file"
+    assert all(cells(line) <= 38 for line in narrow)
