@@ -52,7 +52,11 @@ def _interrupt(fixture: Path, kind: str) -> None:
 
 
 def probe(
-    root: Path, *, adoption_cut: str = "published", prepared_only: bool = False
+    root: Path,
+    *,
+    adoption_cut: str = "published",
+    prepared_only: bool = False,
+    resume_applying: bool = False,
 ) -> None:
     if root == Path("/home") or not root.is_relative_to("/home"):
         raise ValueError("fixture must be a disposable directory below /home")
@@ -245,14 +249,47 @@ def probe(
         )
         return
     slot = Path(saved["slot"])
-    result = run(
-        "restore",
+    displaced = slot.parent.parent / "displaced-for-check"
+    slot.rename(displaced)
+    slot.write_bytes(displaced.read_bytes())
+    assert slot.stat().st_ino != displaced.stat().st_ino
+    restore = (
         "restore",
         SPACE.hex(),
         "--key",
         "restore",
         "--confirm",
         saved["confirm"],
+    )
+    if resume_applying:
+        installed = member.stat().st_ino
+        original = displaced.stat().st_ino
+        result = run("restore", *restore, rc=1)
+        assert result["status"] == "paused", result
+        assert run("restore", "history", SPACE.hex())["cursor"] == saved["save"]
+        resume = (
+            "restore-resume",
+            SPACE.hex(),
+            "--key",
+            "restore",
+            "--serial",
+            result["serial"],
+        )
+        assert run("restore", *resume, rc=1)["code"] == "RecoveryRequired"
+        assert slot.read_bytes() == displaced.read_bytes()
+        slot.unlink()
+        displaced.rename(slot)
+        done = run("restore", *resume)
+        assert done["status"] == "Done" and run("restore", *restore) == done
+        assert member.stat().st_ino == installed and slot.stat().st_ino == original
+        assert member.read_bytes() == b"target"
+        assert slot.read_bytes() == b"work written after the last Save"
+        assert run("restore", "history", SPACE.hex())["cursor"] != saved["save"]
+        print("CROSS_BOOT_APPLYING_COMPLETED", saved["boot"], boot, flush=True)
+        return
+    result = run(
+        "restore",
+        *restore,
         rc=1,
     )
     assert result["status"] == "paused", result
@@ -305,10 +342,6 @@ def probe(
         "--mode",
         "keep-current",
     )
-    displaced = slot.parent.parent / "displaced-for-check"
-    slot.rename(displaced)
-    slot.write_bytes(displaced.read_bytes())
-    assert slot.stat().st_ino != displaced.stat().st_ino
     assert run("restore", *plan_args, rc=1)["code"] == "RecoveryRequired"
     assert slot.read_bytes() == displaced.read_bytes()
     slot.unlink()
@@ -397,4 +430,5 @@ if __name__ == "__main__":
             fixture,
             adoption_cut=mode,
             prepared_only=sys.argv[2:] == ["--prepared-restore"],
+            resume_applying=sys.argv[2:] == ["--resume-applying"],
         )

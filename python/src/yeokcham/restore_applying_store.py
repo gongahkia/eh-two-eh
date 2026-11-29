@@ -5,7 +5,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
+from . import _attachment_linux as linux
 from . import content, restore_applying_schema
+from .attachment_control import NativeKey
 from .attachment_reader import _AttachmentMetadata
 from .detached_store import SpaceState
 from .errors import Code, ContentError
@@ -342,7 +344,26 @@ def _publish_observation(
 
 def _native(metadata: _AttachmentMetadata, context: _Application) -> NativeApplication:
     _check_reserved(context.state, context.inputs, context.prepared)
-    return NativeApplication(metadata, context.inputs, context.prepared.staged)
+    return NativeApplication(
+        metadata,
+        context.inputs,
+        context.prepared.staged,
+        physical=_confirmed_projection(metadata, context),
+    )
+
+
+def _confirmed_projection(
+    metadata: _AttachmentMetadata, context: _Application
+) -> tuple[StageInputs, NativeKey] | None:
+    if (
+        context.started is None
+        or not context.inputs.compact_observation
+        or context.prepared.staged.stage.boot == linux.boot_id()
+    ):
+        return None
+    from .managed_rebind import _stable_restore_projection
+
+    return _stable_restore_projection(metadata, context)
 
 
 def _blocker(error: StoreError | ContentError | OSError) -> PauseReason:
@@ -661,7 +682,10 @@ class RestoreApplyingStore(RestorePreparedStore):
                     )
                 _check_reserved(active.state, active.inputs, active.prepared)
                 NativeMaterialization(
-                    metadata, active.inputs, active.prepared.staged
+                    metadata,
+                    active.inputs,
+                    active.prepared.staged,
+                    physical=_confirmed_projection(metadata, active),
                 ).verify(
                     active.inputs.checkpoint.target,
                     tuple(active.action(ordinal) for ordinal in range(active.total)),

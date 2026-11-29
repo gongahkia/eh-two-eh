@@ -19,6 +19,7 @@ from .restore_applying_store import (
     _Application,
     _ApplyingReaderMetadata,
     _ApplyingWriterMetadata,
+    _confirmed_projection,
     _equal,
     _load_pair,
     _lookup,
@@ -276,7 +277,12 @@ def _native(
     metadata: _AttachmentMetadata, context: _Application
 ) -> NativeMaterialization:
     try:
-        return NativeMaterialization(metadata, context.inputs, context.prepared.staged)
+        return NativeMaterialization(
+            metadata,
+            context.inputs,
+            context.prepared.staged,
+            physical=_confirmed_projection(metadata, context),
+        )
     except StoreError as error:
         if error.code != "RecoveryRequired":
             raise

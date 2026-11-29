@@ -83,6 +83,9 @@ class NativeKey:
     def scope(self) -> tuple[bytes, bytes, int, int]:
         return self.boot, self.mount, self.major, self.minor
 
+    def in_scope(self, scope: tuple[bytes, bytes, int, int]) -> NativeKey:
+        return NativeKey(*scope, self.kind, self.handle)
+
     def value(self) -> list[codec.Value]:
         return [
             0,

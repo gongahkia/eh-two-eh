@@ -4,7 +4,7 @@ import os
 import stat
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import _observation_linux as linux
 from . import content
@@ -151,8 +151,13 @@ class NativeApplication:
         staged: StagedRestore | MoveStage,
         *,
         retained_only: bool = False,
+        physical: tuple[StageInputs, NativeKey] | None = None,
     ):
         self.metadata = metadata
+        self.historical = inputs
+        if physical is not None:
+            inputs, physical_stage = physical
+            staged = replace(staged, stage=physical_stage)
         self.inputs = inputs
         self.staged = (
             MoveStage(staged.stage, staged.nonce, staged.observation, 0)
@@ -171,6 +176,41 @@ class NativeApplication:
         self.root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
         self.binding = _attachment_binding(claim, seal, self.root, self.protected)
         self.originals = _original_keys(staged.observation)
+        if physical is not None:
+            self.originals = {
+                path: key.in_scope(physical_stage.scope)
+                for path, key in self.originals.items()
+            }
+
+    def _physical_action(self, action: RestoreAction) -> RestoreAction:
+        if self.inputs is self.historical:
+            return action
+        scope = self.staged.stage.scope
+
+        def project(image: NativeImage | None) -> NativeImage | None:
+            return (
+                None if image is None else replace(image, key=image.key.in_scope(scope))
+            )
+
+        return replace(
+            action,
+            parent=action.parent.in_scope(scope),
+            before=project(action.before),
+            after=project(action.after),
+        )
+
+    def _proof(
+        self,
+        state: StageState,
+        observed: obs.ObservedDirectory,
+        keys: dict[obs.RawPath, NativeKey],
+    ) -> bytes:
+        scope = self.historical.binding.keys[-1].scope
+        if self.inputs is not self.historical:
+            keys = {path: key.in_scope(scope) for path, key in keys.items()}
+        return encode_observation(
+            self.historical, _observation(self.historical, state, observed, keys)
+        )
 
     @contextmanager
     def _descriptors(
@@ -391,6 +431,7 @@ class NativeApplication:
         verify(parent, name, ())
 
     def classify(self, action: RestoreAction) -> PairClass:
+        action = self._physical_action(action)
         with _native_errors(), self._survey(action) as survey:
             return self._classify(action, survey)
 
@@ -486,6 +527,8 @@ class NativeApplication:
 
     def advance(self, action: RestoreAction, proof_serial: int) -> AppliedPair:
         event = self.metadata._event
+        historical_action = action
+        action = self._physical_action(action)
         with _native_errors(), self._survey(action) as pre:
             classification = self._classify(action, pre)
             if classification is PairClass.UNVERIFIED:
@@ -515,13 +558,11 @@ class NativeApplication:
                     Code.INTEGRITY, "restore post-pair verification failed"
                 )
             observed = post.observation
-            proof = encode_observation(
-                self.inputs, _observation(self.inputs, post.state, observed, post.keys)
-            )
+            proof = self._proof(post.state, observed, post.keys)
             self.metadata._publish(observed.snapshot, observed.resolve)
             return post_pair(
                 self.inputs.operation.identity,
-                action,
+                historical_action,
                 proof_serial,
                 observed.snapshot,
                 proof,

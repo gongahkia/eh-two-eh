@@ -23,7 +23,7 @@ from .restore_apply_native import (
     _Sample,
 )
 from .restore_stage import StageState, load_state, surveyed
-from .restore_staged_plan import _keys, _observation, encode_observation
+from .restore_staged_plan import _keys
 
 
 class MaterializationProblem(StoreError):
@@ -207,6 +207,7 @@ class NativeMaterialization(NativeApplication):
             obs._same(obs._stamp(os.fstat(generation)), retained.root, ())
 
     def verify_retention(self, actions: tuple[RestoreAction, ...]) -> None:
+        actions = tuple(map(self._physical_action, actions))
         retained = self._retained(actions, sync=True)
         self.metadata._event("restore-retention-synced")
         self._recheck_retained(retained)
@@ -218,6 +219,7 @@ class NativeMaterialization(NativeApplication):
         *,
         sync: bool,
     ) -> bytes:
+        actions = tuple(map(self._physical_action, actions))
         with self._target(target, actions) as before:
             if sync:
                 self._sync_target(before)
@@ -235,7 +237,4 @@ class NativeMaterialization(NativeApplication):
                         "target", "whole target changed during retained survey"
                     )
                 self._recheck_retained(retained)
-                return encode_observation(
-                    self.inputs,
-                    _observation(self.inputs, fresh.state, fresh.observed, fresh.keys),
-                )
+                return self._proof(fresh.state, fresh.observed, fresh.keys)

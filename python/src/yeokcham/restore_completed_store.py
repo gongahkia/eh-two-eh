@@ -12,7 +12,13 @@ from .errors import ContentError
 from .identities import RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
-from .restore_applying_store import _Application, _lookup, _ProofRow, _required
+from .restore_applying_store import (
+    _Application,
+    _confirmed_projection,
+    _lookup,
+    _ProofRow,
+    _required,
+)
 from .restore_committed_store import (
     CommitResult,
     RestoreCommittedReader,
@@ -140,7 +146,11 @@ def _verify_completion(
         metadata._verify(root)
     try:
         native = NativeMaterialization(
-            metadata, context.inputs, context.prepared.staged, retained_only=True
+            metadata,
+            context.inputs,
+            context.prepared.staged,
+            retained_only=True,
+            physical=_confirmed_projection(metadata, context),
         )
     except StoreError as error:
         if error.code != "RecoveryRequired":

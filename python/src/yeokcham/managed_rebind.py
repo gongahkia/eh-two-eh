@@ -78,8 +78,7 @@ class _WriterMetadata(_ManagedWriterMetadata):
 
 
 def _project_key(key: NativeKey, scope: Scope) -> NativeKey:
-    boot, mount, major, minor = scope
-    return replace(key, boot=boot, mount=mount, major=major, minor=minor)
+    return key.in_scope(scope)
 
 
 def _project(evidence: AttachmentEvidence, scope: Scope) -> AttachmentEvidence:
