@@ -15,9 +15,10 @@ operate on the same exact history.
    Space can override the default within the same repository. Status distinguishes
    durable history, outstanding work, accepted revisions and recovery blocks.
    Show text changes as a readable diff and binary changes by exact identity.
-   Before a restore, show affected paths and identify the Save that retains the
-   displaced work. Qualify the guide with one newcomer at 80 columns with color
-   disabled. The newcomer must complete a Save, a comparison, and a restore
+   Before a restore, show affected paths and identify the retained working
+   State that preserves the displaced work. Qualify the guide with one
+   newcomer at 80 columns with color disabled. They must complete a Save, a
+   comparison, and a restore
    preview using the CLI help and guide alone.
 3. **Scripts and handoff.** The same commands provide versioned JSON, stable
    outcomes, exact immutable identifiers and explicit choices under closed stdin.

@@ -33,6 +33,9 @@ I wanted `Yeokcham` to be as joyful as possible. It [currently](https://github.c
 
 ## Usage
 
+For the experimental Python V2 on Linux/Btrfs, see the
+[V2 quickstart](docs/v2/QUICKSTART.md).
+
 > [!NOTE]  
 > For installation instructions, refer to [INSTALL.md](docs/INSTALL.md).
 

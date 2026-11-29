@@ -1,0 +1,85 @@
+# V2 CLI workflows and results
+
+[Local quickstart](QUICKSTART.md) covers everyday use on the qualified
+Linux/Btrfs profile. For advanced commands, run `yeokcham-v2 COMMAND --help`.
+
+## Local history and handoff
+
+- `status [--space ID]` reports durable history, pending Save requests,
+  automatic checks, accepted history and any recorded restore. Working files
+  can change after a Save or check.
+- `history [--space ID]` lists Saves and their parents. `diff A B` compares
+  exact Save numbers in the selected Space. Both operands can also be exact
+  references. Bounded UTF-8 text has a unified diff. Other changes carry
+  exact content IDs and modes. For paginated comparisons, use the returned
+  `next_after_path_hex` with `--after-path-hex`.
+- `restore SAVE --key REQUEST` freezes the preview and retains the earlier
+  working State under the restore operation. The confirmation command is
+  `restore --key REQUEST --confirm PLAN`. Follow the supplied command when
+  Yeokcham chose the key, or provide the same `--key-hex`. Inspect an
+  interrupted operation with `restore-status` and its original key.
+- An exact reference has the form `yc2:REPOSITORY:SPACE:SAVE:STATE`.
+  From any directory with access to that local repository, use `diff REF`
+  to compare it with its starting point and `attach DESTINATION --from REF`
+  to continue it in a distinct Space. For a Space started with `attach`,
+  the base identifies the original source Save. For an adopted project, the
+  base is its initial Save. The first Save of an adopted project has no
+  earlier base. A reference identifies private history within the same
+  authorized local store. To send a selected change to another peer, use the
+  signed [publication and exchange primitives](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
+
+`--json` emits one version-1 envelope on stdout for a single result, including
+`command`, `outcome`, `repository`, the selected `space` when applicable, and
+`result`. Results use `ok`, `paused` or `choice_required`. Errors are a
+version-1 object on stderr with outcome `error` and a stable `code`. Exit
+status is 0 for a completed command, 1 for an error or a result that requires
+action, and 2 for invalid CLI syntax. A read such as `status` can succeed
+and report a blocked operation. Explicit invocations with `--store`,
+`--repository` and no `--json` retain their original output.
+
+## Encrypted backup and recovery
+
+Use an operator-controlled Ed25519 signer loaded into a local OpenSSH agent.
+Use its raw 32-byte public key as hex for `RECEIPT_KEY`, and pass the explicit
+signer socket as `SOCKET`. Keep `OFFLINE_KEY` in a separate owner-only mode
+`0700` directory outside the project and the archive. The first backup
+provisions this recovery key at mode `0600`.
+
+```sh
+yeokcham-v2 backup create ARCHIVE --key BACKUP_REQUEST \
+  --signer-socket SOCKET --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY
+```
+
+Record the returned manifest ID and receipt public key separately from the
+archive. Retry with the original key and paths to complete and verify the
+same backup. On a fresh qualified device, place the archive and offline key
+in separate directories. Recover using the independently recorded pins.
+
+```sh
+yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY
+yeokcham-v2 attach NEW_DIRECTORY --from RECOVERED_REFERENCE
+```
+
+Whole-history installation covers the linear private Save projection and
+the original covered requests. If the archive has shared history, supply the
+exact incremental peer bundle and independent pins using `--peer-checkpoint`,
+`--root`, `--epoch`, `--record`, and `--policy`. Installation checks those
+pins against the archived governed history. A nonlinear local cursor or an
+active native restore requires selective recovery instead of whole-history
+installation. Native continuations remain bound to their original volume.
+
+After a Done restore, stop processes writing in the workspace and verify
+that the exact stage is in a completed backup. The following command
+authorizes permanent deletion of the displaced native bytes.
+
+```sh
+yeokcham-v2 backup purge ARCHIVE --manifest MANIFEST \
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY \
+  --archive-key BACKUP_REQUEST --key RESTORE_REQUEST --confirm-quiesced
+```
+
+Use the operation and retained State returned by that command to recover a
+displaced working State as an ordinary Save. Pass `--operation OPERATION` and
+`--state STATE` to `backup recover`, then use the returned exact reference
+with `attach`.

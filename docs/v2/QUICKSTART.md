@@ -1,0 +1,53 @@
+# Use Yeokcham V2 locally
+
+Use the [qualified Linux x86-64 runtime](implementation/M2_0_NATIVE_QUALIFICATION.md)
+with CPython 3.14.8, the admitted SQLite 3.54.0 binaries, and a local
+`noatime` Btrfs mount under `/home`. The project's parent must be yours with
+mode `0700`. Keep that parent separate from `XDG_STATE_HOME` (normally
+`~/.local/state`). Start with an existing directory free of other VCS metadata.
+
+From the source checkout, run the qualified Python in a virtual environment.
+
+```sh
+python3.14 -m venv "$HOME/.local/yeokcham-v2-env"
+. "$HOME/.local/yeokcham-v2-env/bin/activate"
+python -m pip install -e ./python
+yeokcham-v2 --help
+```
+
+Try a disposable project before adopting your own.
+
+```sh
+mkdir -m 700 "$HOME/yeokcham-projects"
+mkdir "$HOME/yeokcham-projects/demo"
+cd "$HOME/yeokcham-projects/demo"
+printf 'first version\n' > note.txt
+yeokcham-v2 init                           # Save 0
+printf 'second version\n' > note.txt
+yeokcham-v2 save                           # Save 1
+yeokcham-v2 status
+yeokcham-v2 history
+yeokcham-v2 diff 0 1
+yeokcham-v2 restore 0                      # preview and preserve working State
+```
+
+Read the paths in the restore preview, then run the confirmation command it
+prints. `status`, `history`, `diff`, and `restore` also work from a child
+directory. Use `--space ID` to explicitly choose another Space in the same
+repository. See `space-list` for IDs. Starting `service-run` in a second
+terminal enables automatic private Saves for registered Spaces in this
+repository. It uses `XDG_RUNTIME_DIR` unless you specify `--runtime-dir`.
+Check that it reports Ready before relying on automatic Saves.
+
+To hand off work, give the next person or agent the **Reference** printed by
+`save` or `history`. With the same local repository, they can run
+`yeokcham-v2 diff REFERENCE` to compare it with its exact starting point,
+then `yeokcham-v2 attach ../next --from REFERENCE` to work in a separate
+directory. The new Space starts from the Save you handed off. Any later
+work in your directory stays there. For another device, use verified
+[peer exchange and clone](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
+
+Use `--json` for versioned results and exact references in scripts. Keep
+the original `--key` on retries of `save`, restore preview and confirmation,
+and other operations that accept a request key. Details on the
+[CLI contract and encrypted backups](CLI_WORKFLOWS.md).

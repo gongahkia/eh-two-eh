@@ -70,6 +70,20 @@ acceptance signatures lack a portable review-cut commitment.
 
 ## Managed checkout
 
+With the contextual CLI, one command verifies an incremental governed
+checkpoint from a directory or HTTPS URL and attaches the exact accepted
+revision in an absent destination. Obtain all five pins independently.
+
+```sh
+yeokcham-v2 clone SOURCE DIRECTORY --repository-id REPO --root ROOT \
+  --epoch EPOCH --record HEAD --policy POLICY
+```
+
+The clone registers the new Space for automatic Saves. Use the same
+`workflow-receive --history --incremental` operation from inside the cloned
+directory to receive later verified history. Review and select shared work
+with the existing workflow commands.
+
 After history receipt, use
 `attach SPACE --record RECORD --parent PARENT --staging STAGING --leaf NAME --token TOKEN --key KEY`.
 Supply a fresh Space ID, an absent destination leaf and distinct private
