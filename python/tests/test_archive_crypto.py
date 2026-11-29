@@ -1,5 +1,7 @@
 """Exercise exact scope authentication for TC03 private archive blobs."""
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
@@ -12,9 +14,15 @@ from yeokcham.archive_crypto import (
     open_archive_blob,
     seal_archive_blob,
 )
-from yeokcham.archive_recovery_key import recover_epoch_key, wrap_epoch_key
+from yeokcham.archive_recovery_key import (
+    load_recovery_key,
+    provision_recovery_key,
+    recover_epoch_key,
+    wrap_epoch_key,
+)
 from yeokcham.errors import ContentError
 from yeokcham.identities import RepositoryId
+from yeokcham.observation import _fd
 
 SCOPE = ArchiveScope(
     AccountId(b"a" * 32),
@@ -22,6 +30,51 @@ SCOPE = ArchiveScope(
     ArchiveEpochId(b"e" * 32),
     ArchiveBlobKind.MANIFEST,
 )
+
+
+def test_provision_recovery_key_publishes_one_private_key_and_replays(
+    tmp_path, monkeypatch
+):
+    scope = replace(SCOPE, kind=ArchiveBlobKind.RECOVERY_KEY)
+    destination = tmp_path / "offline"
+    destination.mkdir(mode=0o700)
+    with _fd(os.open(destination, os.O_RDONLY | os.O_DIRECTORY)) as directory:
+        real_sync = os.fsync
+
+        def lose_reply(fd):
+            if fd == directory:
+                raise OSError("interrupted before directory sync")
+            real_sync(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", lose_reply)
+            with pytest.raises(OSError, match="interrupted"):
+                provision_recovery_key(directory, b"recovery", scope)
+        key = load_recovery_key(directory, b"recovery", scope)
+        assert provision_recovery_key(directory, b"recovery", scope) == key
+        successor = replace(scope, epoch=ArchiveEpochId(b"n" * 32))
+        assert load_recovery_key(directory, b"recovery", successor) == key
+        assert recover_epoch_key(
+            successor, key, wrap_epoch_key(successor, key, bytes(32))
+        ) == bytes(32)
+        with pytest.raises(ContentError, match="account or repository"):
+            provision_recovery_key(
+                directory,
+                b"recovery",
+                replace(scope, repository=RepositoryId(bytes(32))),
+            )
+        assert load_recovery_key(directory, b"recovery", scope) == key
+
+        def create(_):
+            return provision_recovery_key(directory, b"other-key", scope)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            keys = set(pool.map(create, range(8)))
+        assert len(keys) == 1 and key not in keys
+        assert sorted(p.name for p in destination.iterdir()) == [
+            "other-key",
+            "recovery",
+        ]
 
 
 def test_private_archive_blob_round_trip_key_epoch_and_purpose():
