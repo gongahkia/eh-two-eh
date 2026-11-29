@@ -315,6 +315,8 @@ def _read_image(
     expected: ArchiveHistory,
     peer: ArchivedPeerHistory | None = None,
     objects: set[StoredObjectId] | None = None,
+    *,
+    require_peers: bool = False,
 ) -> _History:
     with archive_image(raw, repo) as (db, profile):
         require(
@@ -329,6 +331,12 @@ def _read_image(
                 "governed recovery requires a governed archive image",
             )
             _verify_peer(db, repo, peer)
+        elif require_peers:
+            require(
+                db.execute("SELECT 1 FROM workflow_branch").fetchone() is None,
+                Code.UNAVAILABLE,
+                "shared archive requires its independently pinned peer checkpoint",
+            )
         return _history(db, expected, objects)
 
 
@@ -344,6 +352,7 @@ def install_archive_history(
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
     peer: ArchivedPeerHistory | None = None,
+    managed: bool = False,
 ) -> None:
     """Recover private Saves, optionally alongside the same governed checkpoint."""
     destination = checked_path(destination)
@@ -360,7 +369,9 @@ def install_archive_history(
         read=read,
     )
     inventory = set(objects)
-    history = _read_image(image, repository, expected, peer, inventory)
+    history = _read_image(
+        image, repository, expected, peer, inventory, require_peers=managed
+    )
 
     def verify(store: DetachedStore) -> None:
         with store._reader():
@@ -388,7 +399,7 @@ def install_archive_history(
 
     @contextmanager
     def open_installed() -> Iterator[DetachedStore]:
-        if peer is None:
+        if peer is None and not managed:
             with DetachedStore.open(destination, repository, read_only=True) as store:
                 yield store
         else:
@@ -397,19 +408,20 @@ def install_archive_history(
 
     @contextmanager
     def initialize(path: Path) -> Iterator[DetachedStore]:
-        if peer is None:
+        if peer is None and not managed:
             with DetachedStore.initialize(path, repository) as store:
                 yield store
         else:
             with GovernedWorkflowStore.initialize(path, repository) as store:
-                store.receive_incremental(
-                    peer.header,
-                    peer.fetch,
-                    root=peer.root,
-                    record=peer.record,
-                    epoch=peer.epoch,
-                    policy=peer.policy,
-                )
+                if peer is not None:
+                    store.receive_incremental(
+                        peer.header,
+                        peer.fetch,
+                        root=peer.root,
+                        record=peer.record,
+                        epoch=peer.epoch,
+                        policy=peer.policy,
+                    )
                 yield store._metadata
 
     with bind() as chain:

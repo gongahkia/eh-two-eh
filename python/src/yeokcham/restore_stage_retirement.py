@@ -37,6 +37,7 @@ from .signing_provider import verify_ed25519
 class StageRetirement:
     operation: RestoreOperationId
     retained: SnapshotId
+    working: SnapshotId
     archive: CiphertextId
     status: Literal["Quarantined", "Purged"]
 
@@ -180,6 +181,7 @@ def retire_restore_stage(
     read: Callable[[CiphertextId], bytes | None],
     purge: bool = False,
     quiesced: bool = False,
+    quarantine_first: bool = False,
 ) -> StageRetirement:
     """Quarantine an archived stage or explicitly purge it after writers stop."""
     _key(key)
@@ -250,7 +252,7 @@ def retire_restore_stage(
                     "RecoveryRequired", "ambiguous or missing retirement stage"
                 )
             leaf = matches[0]
-            if purge and leaf == b"0":
+            if purge and leaf == b"0" and not quarantine_first:
                 raise StoreError("Stale", "purge requires a quarantined stage")
             if not purge and leaf == purging:
                 raise StoreError("Stale", "stage already has a purge intent")
@@ -258,40 +260,42 @@ def retire_restore_stage(
                 private, leaf, generation, expected, keys, partial=leaf == purging
             )
             destination = purging if purge else quarantine
-            if leaf != destination:
-                with private._generation(parent, leaf, generation):
-                    linux._checked(
-                        linux._LIBC.renameat2(
-                            parent,
-                            leaf,
-                            parent,
-                            destination,
-                            _RENAME_NOREPLACE,
-                        )
-                    )
-            # A retry may see the new name before its parent was synced.
-            os.fsync(parent)
-            if leaf != destination:
-                metadata._event(
-                    "restore-stage-purge-authorized"
-                    if purge
-                    else "restore-stage-quarantined"
-                )
-            evidence = _survey_retirement(
-                private,
-                destination,
-                generation,
-                expected,
-                keys,
-                partial=leaf == purging,
+            steps = (
+                (quarantine, destination) if purge and leaf == b"0" else (destination,)
             )
-            if purge:
-                with private._generation(parent, destination, generation) as stage:
-                    _empty_stage(store, private, stage, evidence)
+            partial = leaf == purging
+            for successor in steps:
+                if leaf != successor:
+                    with private._generation(parent, leaf, generation):
+                        linux._checked(
+                            linux._LIBC.renameat2(
+                                parent,
+                                leaf,
+                                parent,
+                                successor,
+                                _RENAME_NOREPLACE,
+                            )
+                        )
+                # A retry may see the new name before its parent was synced.
+                os.fsync(parent)
+                if leaf != successor:
+                    metadata._event(
+                        "restore-stage-purge-authorized"
+                        if successor == purging
+                        else "restore-stage-quarantined"
+                    )
+                evidence = _survey_retirement(
+                    private, successor, generation, expected, keys, partial=partial
+                )
+                if successor == purging:
+                    with private._generation(parent, successor, generation) as stage:
+                        _empty_stage(store, private, stage, evidence)
+                leaf = successor
             os.fsync(parent)
         return StageRetirement(
             operation,
             receipt.retained_state,
+            context.inputs.checkpoint.working,
             archive,
             "Purged" if purge else "Quarantined",
         )

@@ -1,0 +1,366 @@
+"""Back up, recover and retire workspace data through the archive protocol."""
+
+import argparse
+import hashlib
+import os
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import TypedDict
+
+from . import cli_context, codec
+from .archive_artifact import ArchiveArtifact, open_archive, write_archive
+from .archive_coverage import ArchiveHistory, CiphertextId, _read_manifest
+from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
+from .archive_install import ArchivedPeerHistory, install_archive_history
+from .archive_receipt import (
+    ArchiveCompletion,
+    recover_archived_restore,
+    verify_completed_history_coverage,
+)
+from .archive_recovery_key import (
+    load_recovery_key,
+    provision_recovery_key,
+    recover_epoch_key,
+)
+from .authority_bundle import EpochId
+from .detached_store import SpaceState
+from .errors import Code, require
+from .governed_workflow_store import GovernedWorkflowStore
+from .identities import RecordId, SnapshotId, WorkspaceId
+from .object_files import StoreError, checked_path
+from .observation import _fd
+from .private_store import _key
+from .reference_incremental_io import _DIR, open_incremental
+from .restore_operation_progress import RestoreOperationId
+from .restore_stage_retirement import retire_restore_stage
+from .save_reference import SaveReference
+from .signing_provider import verify_ed25519
+from .ssh_agent_signer import ssh_agent_signer
+
+
+class _RecoveryInputs(TypedDict):
+    expected_completion: ArchiveCompletion
+    trusted_receipt_key: bytes
+    signature: bytes
+    recovery_key: bytes
+    wrapped_key: bytes
+    expected: ArchiveHistory
+    encrypted_manifest: bytes
+    read: Callable[[CiphertextId], bytes | None]
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    operations = parser.add_subparsers(
+        dest="backup_mode", required=True, metavar="MODE"
+    )
+    create = operations.add_parser(
+        "create", help="write and verify an encrypted archive"
+    )
+    recover = operations.add_parser(
+        "recover", help="install verified private history on this device"
+    )
+    purge = operations.add_parser(
+        "purge", help="purge archived bytes displaced by a Done restore"
+    )
+    for operation in (create, recover, purge):
+        operation.add_argument("archive", type=Path)
+        operation.add_argument("--recovery-key", type=Path, required=True)
+        operation.add_argument("--receipt-key", type=bytes.fromhex, required=True)
+        operation.add_argument(
+            "--json",
+            dest="json",
+            action="store_true",
+            default=argparse.SUPPRESS,
+        )
+    create.add_argument(
+        "--key", type=os.fsencode, required=True, help="stable backup request key"
+    )
+    create.add_argument("--signer-socket", type=Path, required=True)
+    recover.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
+    recover.add_argument("--peer-checkpoint", type=Path)
+    recover.add_argument("--root", type=bytes.fromhex)
+    recover.add_argument("--epoch", type=EpochId.from_hex)
+    recover.add_argument("--record", type=RecordId.from_hex)
+    recover.add_argument("--policy", type=RecordId.from_hex)
+    recover.add_argument("--operation", type=RestoreOperationId.from_hex)
+    recover.add_argument("--state", type=SnapshotId.from_hex)
+    purge.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
+    purge.add_argument("--archive-key", type=os.fsencode, required=True)
+    purge.add_argument(
+        "--key", type=os.fsencode, required=True, help="original restore request key"
+    )
+    purge.add_argument("--space", type=WorkspaceId.from_hex)
+    purge.add_argument(
+        "--confirm-quiesced",
+        action="store_true",
+        required=True,
+        help="authorize permanent purge after all workspace writers have stopped",
+    )
+
+
+def _recovery_key(path: Path, scope: ArchiveScope, *, create: bool) -> bytes:
+    operation = provision_recovery_key if create else load_recovery_key
+    with _fd(os.open(path.parent, _DIR)) as parent:
+        return operation(
+            parent,
+            os.fsencode(path.name),
+            replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY),
+        )
+
+
+def _readback(
+    artifact: ArchiveArtifact,
+    *,
+    manifest: CiphertextId,
+    receipt_key: bytes,
+    key_path: Path,
+) -> tuple[bytes, bytes, ArchiveHistory]:
+    completion = artifact.completion
+    require(
+        completion.manifest == manifest,
+        Code.INTEGRITY,
+        "archive differs from pinned manifest",
+    )
+    verify_ed25519(receipt_key, completion.signing_bytes(), artifact.signature)
+    recovery = _recovery_key(key_path, completion.scope, create=False)
+    epoch_key = recover_epoch_key(
+        replace(completion.scope, kind=ArchiveBlobKind.RECOVERY_KEY),
+        recovery,
+        artifact.wrapped,
+    )
+    _, history, _, _ = _read_manifest(
+        completion.scope, epoch_key, manifest, artifact.encrypted_manifest
+    )
+    return recovery, epoch_key, history
+
+
+def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
+    archive = checked_path(args.archive.absolute())
+    key = checked_path(args.recovery_key.absolute())
+    if key in (archive, *archive.parents) or archive in key.parents:
+        raise ValueError("keep the recovery key outside the archive directory")
+    return archive, key
+
+
+def _bind_destination(
+    store: GovernedWorkflowStore,
+    request: bytes,
+    archive: Path,
+    key: Path,
+) -> None:
+    _key(request)
+    directory = store._metadata.path.parent / "backup-requests"
+    cli_context._private_directory(directory)
+    name = hashlib.sha256(request).hexdigest().encode("ascii")
+    expected = hashlib.sha256(
+        codec.encode([os.fsencode(archive), os.fsencode(key)])
+    ).digest()
+    with _fd(os.open(directory, _DIR)) as bound:
+        cli_context._publish_locator(bound, name, expected)
+        if cli_context._read_small(bound, name, private=True) != expected:
+            raise StoreError(
+                "RequestMismatch", "original backup and recovery key paths required"
+            )
+        os.fsync(bound)
+
+
+def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, object]:
+    project = args.context_root
+    if any(project in path.parents for path in (archive, key)) or project == archive:
+        raise ValueError(
+            "place both the archive and recovery key outside the workspace"
+        )
+    if any(args.store in path.parents for path in (archive, key)):
+        raise ValueError(
+            "place both the archive and recovery key outside the private store"
+        )
+    signer = ssh_agent_signer(args.signer_socket, args.receipt_key)
+    repository = args.repository
+    scope = ArchiveScope(
+        AccountId(
+            hashlib.sha256(
+                b"yeokcham/cli/archive/account/v1\0" + repository.raw
+            ).digest()
+        ),
+        repository,
+        ArchiveEpochId(
+            hashlib.sha256(b"yeokcham/cli/archive/epoch/v1\0" + args.key).digest()
+        ),
+        ArchiveBlobKind.MANIFEST,
+    )
+    with GovernedWorkflowStore.open(args.store, repository) as store:
+        _bind_destination(store, args.key, archive, key)
+        prepared = store.prepare_archive(args.key, scope, signer.public_key)
+        if not archive.exists():
+            recovery = _recovery_key(key, scope, create=True)
+            write_archive(archive, store, prepared, args.key, recovery, signer)
+        with _fd(os.open(archive.parent, _DIR)) as parent:
+            os.fsync(parent)
+        with open_archive(archive) as artifact:
+            completion = artifact.completion
+            require(
+                (completion.scope, completion.generation)
+                == (prepared.scope, prepared.generation),
+                Code.INTEGRITY,
+                "directory contains a different backup request",
+            )
+            _, epoch_key, history = _readback(
+                artifact,
+                manifest=completion.manifest,
+                receipt_key=signer.public_key,
+                key_path=key,
+            )
+            require(
+                history == prepared.history,
+                Code.INTEGRITY,
+                "backup differs from pinned history",
+            )
+            verified = verify_completed_history_coverage(
+                expected_completion=completion,
+                trusted_receipt_key=signer.public_key,
+                signature=artifact.signature,
+                key=epoch_key,
+                expected=history,
+                encrypted_manifest=artifact.encrypted_manifest,
+                read=artifact.read,
+            )
+            store.begin_archive_upload(args.key, completion.manifest)
+            store.complete_archive(
+                args.key,
+                signature=artifact.signature,
+                epoch_key=epoch_key,
+                encrypted_manifest=artifact.encrypted_manifest,
+                read=artifact.read,
+            )
+    return {
+        "status": "Backed up",
+        "archive": str(archive),
+        "manifest": completion.manifest.hex(),
+        "generation": completion.generation,
+        "objects": verified.objects,
+        "saves": len(history.saves),
+        "receipt_key": signer.public_key.hex(),
+    }
+
+
+def _recover(
+    args: argparse.Namespace,
+    artifact: ArchiveArtifact,
+    key: Path,
+) -> dict[str, object]:
+    completion = artifact.completion
+    args.repository = completion.scope.repository
+    recovery, _, history = _readback(
+        artifact,
+        manifest=args.manifest,
+        receipt_key=args.receipt_key,
+        key_path=key,
+    )
+    context = cli_context.Context(Path.cwd(), args.repository, WorkspaceId(bytes(16)))
+    recover_input: _RecoveryInputs = {
+        "expected_completion": completion,
+        "trusted_receipt_key": args.receipt_key,
+        "signature": artifact.signature,
+        "recovery_key": recovery,
+        "wrapped_key": artifact.wrapped,
+        "expected": history,
+        "encrypted_manifest": artifact.encrypted_manifest,
+        "read": artifact.read,
+    }
+    peer = (args.peer_checkpoint, args.root, args.epoch, args.record, args.policy)
+    if any(value is not None for value in peer) and not all(
+        value is not None for value in peer
+    ):
+        raise ValueError(
+            "provide the peer checkpoint together with root, epoch, record and policy"
+        )
+    if (args.operation is None) != (args.state is None):
+        raise ValueError("recover a displaced State with both --operation and --state")
+    if args.operation is not None and args.peer_checkpoint is not None:
+        raise ValueError("recover a displaced State separately from peer history")
+    cli_context._private_directory(cli_context.state_root())
+    cli_context._private_directory(context.store.parent)
+    if args.operation is not None:
+        rescued = recover_archived_restore(
+            operation=args.operation, snapshot=args.state, **recover_input
+        )
+        if not context.store.exists():
+            cli_context._initialize_store(context)
+        operation = (
+            b"yeokcham/cli/rescued-state/v1\0" + args.operation.raw + rescued.state.raw
+        )
+        space = WorkspaceId(hashlib.sha256(operation).digest()[:16])
+        with GovernedWorkflowStore.open(context.store, args.repository) as store:
+            store.register_workspace(space)
+            saved = store.append_capture(
+                space,
+                rescued.state,
+                dict(rescued.objects).get,
+                expected=SpaceState(space, 0, None, 0),
+                key=operation,
+            )
+        return {
+            "status": "Recovered working State",
+            "reference": str(
+                SaveReference(args.repository, saved.capture, saved.snapshot)
+            ),
+        }
+    if args.peer_checkpoint is not None:
+        with open_incremental(str(args.peer_checkpoint)) as (header, fetch):
+            pins = ArchivedPeerHistory(
+                header, fetch, args.root, args.record, args.epoch, args.policy
+            )
+            install_archive_history(
+                context.store, managed=True, peer=pins, **recover_input
+            )
+    else:
+        install_archive_history(context.store, managed=True, **recover_input)
+    return {
+        "status": "Recovered history",
+        "manifest": completion.manifest.hex(),
+        "saves": [
+            str(SaveReference(args.repository, row.capture, row.state))
+            for row in history.saves
+        ],
+    }
+
+
+def run(args: argparse.Namespace) -> dict[str, object]:
+    archive, key = _paths(args)
+    if args.backup_mode == "create":
+        return _create(args, archive, key)
+    with open_archive(archive) as artifact:
+        if args.backup_mode == "recover":
+            return _recover(args, artifact, key)
+        require(
+            artifact.completion.scope.repository == args.repository,
+            Code.INTEGRITY,
+            "backup names a different repository",
+        )
+        _, epoch_key, _ = _readback(
+            artifact,
+            manifest=args.manifest,
+            receipt_key=args.receipt_key,
+            key_path=key,
+        )
+        with GovernedWorkflowStore.open(args.store, args.repository) as store:
+            result = retire_restore_stage(
+                store,
+                args.space,
+                key=args.key,
+                archive_key=args.archive_key,
+                epoch_key=epoch_key,
+                encrypted_manifest=artifact.encrypted_manifest,
+                read=artifact.read,
+                purge=True,
+                quiesced=args.confirm_quiesced,
+                quarantine_first=True,
+            )
+    return {
+        "status": result.status,
+        "operation": result.operation.hex(),
+        "archive_manifest": result.archive.hex(),
+        "retained_working_state": result.working.hex(),
+        "retained_stage_state": result.retained.hex(),
+    }

@@ -30,6 +30,27 @@ def error(code: str, message: str, *, versioned: bool, legacy: bool) -> None:
         print(f"Error: {_safe(message)}", file=sys.stderr)
 
 
+def envelope(
+    command: str,
+    result: Fields,
+    *,
+    outcome: str = "ok",
+    repository: str | None = None,
+    space: str | None = None,
+) -> Fields:
+    value: Fields = {
+        "version": 1,
+        "command": command,
+        "outcome": outcome,
+        "result": result,
+    }
+    if repository is not None:
+        value["repository"] = repository
+    if space is not None:
+        value["space"] = space
+    return value
+
+
 def _safe(value: object) -> str:
     text = str(value)
     return "".join(
@@ -147,6 +168,23 @@ def human(command: str, result: Fields, space: str) -> Iterator[str]:
             yield str(result["state"])
             if result.get("path"):
                 yield _safe(result["path"])
+        case "backup":
+            yield _safe(result["status"])
+            for key in (
+                "archive",
+                "manifest",
+                "receipt_key",
+                "operation",
+                "retained_working_state",
+            ):
+                if key in result:
+                    yield f"{key.replace('_', ' ').capitalize()}: {_safe(result[key])}"
+            for saved in (
+                cast(list[str], result.get("saves", []))
+                if isinstance(result.get("saves"), list)
+                else ()
+            ):
+                yield f"Reference: {saved}"
         case _:
             for label, value in result.items():
                 if value is not None:

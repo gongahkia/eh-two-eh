@@ -182,6 +182,36 @@ def verify_history_coverage(
     return coverage
 
 
+def _read_manifest(
+    scope: ArchiveScope,
+    key: bytes,
+    identity: CiphertextId,
+    encrypted: bytes,
+) -> tuple[int, ArchiveHistory, CiphertextId, dict[StoredObjectId, CiphertextId]]:
+    require(
+        len(encrypted) <= 8 * 1024 * 1024 + 512,
+        Code.RESOURCE_LIMIT,
+        "archive manifest byte limit",
+    )
+    require(
+        hashlib.sha256(encrypted).digest() == identity.raw,
+        Code.INTEGRITY,
+        "archive manifest differs from acknowledged identity",
+    )
+    manifest = codec.decode(
+        open_archive_blob(scope, key, encrypted),
+        max_depth=4,
+        max_items=3 * _MAX_OBJECTS + 4 * _MAX_SAVES + 8,
+    )
+    if type(manifest) is not list or len(manifest) != 5 or type(manifest[0]) is not int:
+        raise ContentError(Code.INVALID_ENCODING, "invalid private history manifest")
+    version, digest, metadata_ref, saves, objects = manifest
+    assert type(version) is int
+    require(version in (1, 2), Code.UNSUPPORTED, "private history manifest version")
+    history = _history(saves, MetadataDigest(_identity(digest)))
+    return version, history, CiphertextId(_identity(metadata_ref)), _objects(objects)
+
+
 def _verified_objects(
     *,
     scope: ArchiveScope,
@@ -199,30 +229,12 @@ def _verified_objects(
         or type(encrypted_manifest) is not bytes
     ):
         raise TypeError("exact archive history and acknowledged manifest required")
-    require(
-        len(encrypted_manifest) <= 8 * 1024 * 1024 + 512,
-        Code.RESOURCE_LIMIT,
-        "archive manifest byte limit",
+    version, history, metadata_ref, inventory = _read_manifest(
+        scope, key, acknowledged_manifest, encrypted_manifest
     )
-    require(
-        hashlib.sha256(encrypted_manifest).digest() == acknowledged_manifest.raw,
-        Code.INTEGRITY,
-        "archive manifest differs from acknowledged identity",
-    )
-    manifest = codec.decode(
-        open_archive_blob(scope, key, encrypted_manifest),
-        max_depth=4,
-        max_items=3 * _MAX_OBJECTS + 4 * _MAX_SAVES + 8,
-    )
-    if type(manifest) is not list or len(manifest) != 5 or type(manifest[0]) is not int:
-        raise ContentError(Code.INVALID_ENCODING, "invalid private history manifest")
-    version, digest, metadata_ref, saves, objects = manifest
-    require(version in (1, 2), Code.UNSUPPORTED, "private history manifest version")
-    history = _history(saves, MetadataDigest(_identity(digest)))
     require(
         history == expected, Code.INTEGRITY, "archive history differs from exact backup"
     )
-    inventory = _objects(objects)
 
     def opened(kind: ArchiveBlobKind, identity: CiphertextId) -> bytes:
         envelope = read(identity)
@@ -243,7 +255,7 @@ def _verified_objects(
         )
         return open_archive_blob(replace(scope, kind=kind), key, envelope)
 
-    metadata = opened(ArchiveBlobKind.INDEX, CiphertextId(_identity(metadata_ref)))
+    metadata = opened(ArchiveBlobKind.INDEX, metadata_ref)
     require(
         hashlib.sha256(metadata).digest() == history.metadata_digest.raw,
         Code.INTEGRITY,

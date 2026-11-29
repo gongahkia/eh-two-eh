@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from threading import Event
 
-from . import cli_context, cli_output, reference_workflow_cli
+from . import cli_backup, cli_context, cli_output, reference_workflow_cli
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -176,6 +176,10 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
         options = clone.add_mutually_exclusive_group()
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
+        backup = commands.add_parser(
+            "backup", help="protect or recover private history"
+        )
+        cli_backup.configure(backup)
     command("save", "save the attached working directory", key=True, auto_key=True)
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
@@ -1060,6 +1064,30 @@ def _service(args: argparse.Namespace) -> int:
     def stop_service(_number: int, _frame: object) -> None:
         stop.set()
 
+    by_path = {
+        str(repository.path): repository.identity.hex() for repository in repositories
+    }
+
+    def report(result: JsonLine) -> None:
+        if args.json:
+            space = result.get("space")
+            print(
+                json.dumps(
+                    cli_output.envelope(
+                        "service-run",
+                        result,
+                        repository=by_path.get(str(result.get("store"))),
+                        space=space if isinstance(space, str) else None,
+                        outcome="blocked"
+                        if result.get("status") == "Blocked"
+                        else "ok",
+                    )
+                ),
+                flush=True,
+            )
+        else:
+            print(json.dumps(result), flush=True)
+
     previous = {
         event: signal.signal(event, stop_service)
         for event in (signal.SIGTERM, signal.SIGINT)
@@ -1069,7 +1097,7 @@ def _service(args: argparse.Namespace) -> int:
             repositories,
             runtime,
             stop,
-            lambda result: print(json.dumps(result), flush=True),
+            report,
             interval=args.interval,
             once=args.once,
         )
@@ -1133,7 +1161,9 @@ def main(argv: list[str] | None = None) -> int:
     versioned = "--json" in tokens
     try:
         args = _parse(tokens, versioned, explicit)
-        if not explicit and args.command in ("init", "attach", "clone"):
+        if args.command == "backup" and args.backup_mode == "recover":
+            result = cli_backup.run(args)
+        elif not explicit and args.command in ("init", "attach", "clone"):
             if args.command == "init":
                 context, result = cli_context.initialize(args.directory)
             elif args.command == "attach":
@@ -1161,7 +1191,7 @@ def main(argv: list[str] | None = None) -> int:
                 result.update(_reference_fields(reader, CaptureId(context.space, 0)))
         else:
             if not explicit:
-                _bind_context(args)
+                args.context_root = _bind_context(args).root
             if args.command == "service-run":
                 if args.profile == "local":
                     raise ValueError("managed command requires a managed profile")
@@ -1186,18 +1216,24 @@ def main(argv: list[str] | None = None) -> int:
         "Paused",
         "paused",
     ) and not args.command.startswith("managed-")
-    choice = args.detailed and result.get("status") in ("ChoiceRequired", "Conflict")
+    choice = args.detailed and result.get("status") in ("ChoiceRequired", "Conflicted")
     if args.json:
-        envelope: JsonLine = {
-            "version": 1,
-            "command": args.requested_command,
-            "outcome": "paused" if paused else "choice_required" if choice else "ok",
-            "repository": args.repository.hex(),
-            "result": result,
-        }
-        if hasattr(args, "space"):
-            envelope["space"] = args.space.hex()
-        print(json.dumps(envelope))
+        space = getattr(args, "space", None)
+        print(
+            json.dumps(
+                cli_output.envelope(
+                    args.requested_command,
+                    result,
+                    outcome="paused"
+                    if paused
+                    else "choice_required"
+                    if choice
+                    else "ok",
+                    repository=args.repository.hex(),
+                    space=None if space is None else space.hex(),
+                )
+            )
+        )
     elif explicit:
         print(json.dumps(result))
     else:
@@ -1210,6 +1246,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> JsonLine:
+    if args.command == "backup":
+        return cli_backup.run(args)
     if args.command.startswith("workflow-"):
         return reference_workflow_cli.run(args)
     if args.command.startswith("rebind-"):

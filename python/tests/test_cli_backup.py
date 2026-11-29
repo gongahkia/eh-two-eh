@@ -1,0 +1,182 @@
+"""Exercise archive creation, independent recovery and explicit Done-stage purge."""
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+import time
+from contextlib import contextmanager
+
+import pytest
+from test_contextual_cli import invoke, project, result
+
+
+@contextmanager
+def signer(tmp_path):
+    if not all(shutil.which(name) for name in ("ssh-agent", "ssh-add", "ssh-keygen")):
+        pytest.skip("OpenSSH agent and key tools unavailable")
+    private, socket = tmp_path / "signer", tmp_path / "a.sock"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", private],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    public = base64.b64decode(private.with_suffix(".pub").read_text().split()[1])[
+        -32:
+    ].hex()
+    with subprocess.Popen(
+        ["ssh-agent", "-D", "-a", socket],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    ) as agent:
+        try:
+            until = time.monotonic() + 5
+            while (
+                not socket.exists()
+                and agent.poll() is None
+                and time.monotonic() < until
+            ):
+                time.sleep(0.01)
+            assert socket.exists(), "disposable signer did not start"
+            subprocess.run(
+                ["ssh-add", private],
+                env={**os.environ, "SSH_AUTH_SOCK": str(socket)},
+                check=True,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+            )
+            yield socket, public
+        finally:
+            agent.terminate()
+            agent.wait(timeout=10)
+
+
+def create_options(key_file, socket, public):
+    return (
+        "--key",
+        "archive",
+        "--recovery-key",
+        str(key_file),
+        "--receipt-key",
+        public,
+        "--signer-socket",
+        str(socket),
+    )
+
+
+def recovery_options(created, key_file):
+    return (
+        "--recovery-key",
+        str(key_file),
+        "--receipt-key",
+        created["receipt_key"],
+        "--manifest",
+        created["manifest"],
+    )
+
+
+def test_backup_replays_and_installs_a_managed_history_from_independent_storage(
+    tmp_path,
+):
+    work, _, state = project(tmp_path)
+    result(work, state, "init")
+    (work / "story").write_bytes(b"archive exact\n")
+    saved = result(work, state, "save", "--key", "edit")
+    archive, offline = tmp_path / "archive", tmp_path / "offline"
+    offline.mkdir(mode=0o700)
+    key_file = offline / "key"
+    with signer(tmp_path) as (socket, public):
+        options = create_options(key_file, socket, public)
+        created = result(work, state, "backup", "create", str(archive), *options)
+        (work / "story").write_bytes(b"after the archive")
+        result(work, state, "save", "--key", "after")
+        assert (
+            result(work, state, "backup", "create", str(archive), *options) == created
+        )
+        other = tmp_path / "other-archive"
+        refusal = invoke(work, state, "backup", "create", str(other), *options, code=1)
+        assert b"original backup" in refusal.stderr and not other.exists()
+    afile = archive / "receipt.cbor"
+    assert b"archive exact" not in afile.read_bytes()
+    assert key_file.stat().st_mode & 0o777 == 0o600
+
+    fresh = tmp_path / "fresh-state"
+    options = recovery_options(created, key_file)
+    refused = invoke(
+        tmp_path,
+        fresh,
+        "backup",
+        "recover",
+        str(archive),
+        *options[:-1],
+        "00" * 32,
+        "--json",
+        code=1,
+    )
+    assert json.loads(refused.stderr)["code"] == "IntegrityFailure"
+    assert not fresh.exists()
+    recovered = result(tmp_path, fresh, "backup", "recover", str(archive), *options)
+    assert saved["reference"] in recovered["saves"] and len(recovered["saves"]) == 2
+    assert (
+        result(tmp_path, fresh, "backup", "recover", str(archive), *options)
+        == recovered
+    )
+    replacement = work.with_name("recovered")
+    result(tmp_path, fresh, "attach", str(replacement), "--from", saved["reference"])
+    assert (replacement / "story").read_bytes() == b"archive exact\n"
+
+
+def test_purge_requires_quiescence_and_the_displaced_state_recovers_as_a_save(tmp_path):
+    work, _, state = project(tmp_path)
+    result(work, state, "init")
+    (work / "story").write_bytes(b"second version\n")
+    result(work, state, "save", "--key", "second")
+    (work / "story").write_bytes(b"displaced private edit")
+    preview = result(work, state, "restore", "0", "--key", "back")
+    result(work, state, "restore", "--key", "back", "--confirm", preview["confirm"])
+    assert (work / "story").read_bytes() == b"first\n"
+    archive, offline = tmp_path / "archive", tmp_path / "offline"
+    offline.mkdir(mode=0o700)
+    key_file = offline / "key"
+    with signer(tmp_path) as (socket, public):
+        created = result(
+            work,
+            state,
+            "backup",
+            "create",
+            str(archive),
+            *create_options(key_file, socket, public),
+        )
+    pins = recovery_options(created, key_file)
+    purge = (
+        "backup",
+        "purge",
+        str(archive),
+        *pins,
+        "--archive-key",
+        "archive",
+        "--key",
+        "back",
+    )
+    invoke(work, state, *purge, code=2)
+    retired = result(work, state, *purge, "--confirm-quiesced")
+    assert retired["status"] == "Purged"
+    assert result(work, state, *purge, "--confirm-quiesced") == retired
+    fresh = tmp_path / "fresh-state"
+    recovery = (
+        "backup",
+        "recover",
+        str(archive),
+        *pins,
+        "--operation",
+        retired["operation"],
+        "--state",
+        retired["retained_working_state"],
+    )
+    recovered = result(tmp_path, fresh, *recovery)
+    assert result(tmp_path, fresh, *recovery) == recovered
+    dest = work.with_name("rescue")
+    result(tmp_path, fresh, "attach", str(dest), "--from", recovered["reference"])
+    assert (dest / "story").read_bytes() == b"displaced private edit"
+    assert (work / "story").read_bytes() == b"first\n"
