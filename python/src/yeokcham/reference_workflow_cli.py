@@ -47,7 +47,9 @@ def _keys(command: argparse.ArgumentParser) -> None:
     keys.add_argument("--key-hex", type=bytes.fromhex, dest="key")
 
 
-def configure(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def configure[P: argparse.ArgumentParser](
+    commands: argparse._SubParsersAction[P],
+) -> None:
     status = commands.add_parser(
         "workflow-status", help="show the accepted State or preview exact selections"
     )

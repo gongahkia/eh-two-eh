@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from threading import Event
 
-from . import cli_context, reference_workflow_cli
+from . import cli_context, cli_output, reference_workflow_cli
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -58,8 +58,12 @@ from .restore_staged_plan import StagedPlanId
 JsonLine = dict[str, object]
 
 
-def _parser(*, explicit: bool) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="yeokcham-v2", allow_abbrev=False)
+def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
+    class Parser(cli_output.Parser):
+        pass
+
+    Parser.json_errors = json_errors
+    parser = Parser(prog="yeokcham-v2", allow_abbrev=False)
     if explicit:
         parser.add_argument(
             "--profile",
@@ -83,7 +87,12 @@ def _parser(*, explicit: bool) -> argparse.ArgumentParser:
             "stores, use yeokcham-v2 --store PATH --repository ID COMMAND."
         )
     parser.add_argument("--json", action="store_true", help="emit versioned JSON")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(
+        dest="command",
+        required=True,
+        metavar="COMMAND",
+        parser_class=Parser,
+    )
     init = commands.add_parser(
         "init",
         help="initialize a fresh V2 store"
@@ -330,6 +339,8 @@ def _restore_plan(
     space: WorkspaceId,
     key: bytes,
     target: CaptureId,
+    *,
+    detailed: bool = False,
 ) -> JsonLine:
     prior = reader.inspect_plan(space, key)
     if prior is None:
@@ -369,7 +380,7 @@ def _restore_plan(
             capture_key=checkpoint,
             expected_serial=operation.progress.serial,
         )
-    return {
+    result: JsonLine = {
         "status": "Preview",
         "operation": operation.identity.hex(),
         "confirm": staged.identity.hex(),
@@ -383,6 +394,20 @@ def _restore_plan(
             for action in (decode_action(staged, operation.identity, ordinal),)
         ],
     }
+    if detailed:
+        retained = reader.inspect_retention(space, key, staged.capture_key)
+        if retained is None:
+            raise StoreError(
+                "InvalidStore", "staged restore is missing its retained State"
+            )
+        result.update(
+            {
+                "key_hex": key.hex(),
+                "retained_working_state": retained.working.hex(),
+                "target_state": retained.target.hex(),
+            }
+        )
+    return result
 
 
 def _restore_status(operation: RestoreOperation) -> JsonLine:
@@ -688,7 +713,7 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
         return list_spaces(reader, args.after, args.limit)
     space = args.space
     if args.command == "status":
-        return space_status(reader, space)
+        return space_status(reader, space, detailed=args.detailed)
     if args.command == "diff":
         return compare_saves(
             reader,
@@ -696,6 +721,7 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
             CaptureId(args.to_space or space, args.to_save),
             args.limit,
             args.after_path_hex,
+            patches=args.detailed,
         )
     if args.command == "history-verify":
         return verify_history(reader, space, args.after, args.limit)
@@ -778,7 +804,14 @@ def _write(
                 return _saved(store.save_attached(space, key))
             return _save(store, reader, space, key)
         case "restore-plan":
-            return _restore_plan(store, reader, space, key, CaptureId(space, args.save))
+            return _restore_plan(
+                store,
+                reader,
+                space,
+                key,
+                CaptureId(space, args.save),
+                detailed=args.detailed,
+            )
         case "restore":
             return _restore(store, reader, space, key, args.confirm)
         case "restore-recovery-plan":
@@ -967,15 +1000,11 @@ def _service(args: argparse.Namespace) -> int:
     return 0 if healthy else 1
 
 
-def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, bool]:
-    probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    probe.add_argument("--store")
-    probe.add_argument("--repository")
-    probe.add_argument("--profile")
-    requested, _ = probe.parse_known_args(argv)
-    explicit = any((requested.store, requested.repository, requested.profile))
-    parser = _parser(explicit=explicit)
+def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespace:
+    parser = _parser(explicit=explicit, json_errors=versioned)
     args = parser.parse_args(argv)
+    args.requested_command = args.command
+    args.detailed = args.json or not explicit
     if not explicit and args.command == "restore":
         if (args.save is None) == (args.confirm is None):
             parser.error("give an exact Save to preview or --confirm PLAN to apply")
@@ -983,7 +1012,7 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, bool]:
             parser.error("--confirm requires the original --key or --key-hex")
         if args.confirm is None:
             args.command = "restore-plan"
-    return args, explicit
+    return args
 
 
 def _bind_context(args: argparse.Namespace) -> cli_context.Context:
@@ -1010,8 +1039,12 @@ def _bind_context(args: argparse.Namespace) -> cli_context.Context:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args, explicit = _parse(argv)
+    tokens = sys.argv[1:] if argv is None else argv
+    options = [token.partition("=")[0] for token in tokens]
+    explicit = any(flag in options for flag in ("--store", "--repository", "--profile"))
+    versioned = "--json" in tokens
     try:
+        args = _parse(tokens, versioned, explicit)
         if not explicit and args.command == "init":
             context, result = cli_context.initialize(args.directory)
             args.repository, args.space = context.repository, context.space
@@ -1023,28 +1056,46 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("managed command requires a managed profile")
                 return _service(args)
             result = _dispatch(args)
-    except (ContentError, StoreError, OSError, ValueError, TypeError) as error:
+    except (ContentError, StoreError, OSError, ValueError, TypeError) as failure:
         code = (
-            error.code
-            if isinstance(error, (StoreError, ContentError))
-            else type(error).__name__
+            failure.code
+            if isinstance(failure, (StoreError, ContentError))
+            else type(failure).__name__
+            if explicit and not versioned
+            else "FilesystemError"
+            if isinstance(failure, OSError)
+            else "InvalidArguments"
         )
-        print(json.dumps({"error": str(error), "code": code}), file=sys.stderr)
+        message = str(failure)
+        if isinstance(failure, StoreError) and not (explicit or versioned):
+            message = message.removeprefix(f"{code}: ")
+        cli_output.error(code, message, versioned=versioned, legacy=explicit)
         return 1
     paused = result.get("status") in (
         "Paused",
         "paused",
     ) and not args.command.startswith("managed-")
+    choice = args.detailed and result.get("status") in ("ChoiceRequired", "Conflict")
     if args.json:
-        result = {
+        envelope: JsonLine = {
             "version": 1,
-            "command": args.command,
-            "outcome": "paused" if paused else "ok",
+            "command": args.requested_command,
+            "outcome": "paused" if paused else "choice_required" if choice else "ok",
             "repository": args.repository.hex(),
             "result": result,
         }
-    print(json.dumps(result))
-    return int(paused)
+        if hasattr(args, "space"):
+            envelope["space"] = args.space.hex()
+        print(json.dumps(envelope))
+    elif explicit:
+        print(json.dumps(result))
+    else:
+        space = getattr(args, "space", None)
+        for line in cli_output.human(
+            args.command, result, "" if space is None else space.hex()
+        ):
+            print(line)
+    return int(paused or choice)
 
 
 def _dispatch(args: argparse.Namespace) -> JsonLine:

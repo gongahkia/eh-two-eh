@@ -1,16 +1,19 @@
 """Read immutable local facts for the command line."""
 
 import os
+from difflib import unified_diff
 
 from . import _attachment_linux as native
-from .content import Entry
+from .content import Entry, Verifier
 from .copy_out_recovery_store import CopyOutRecoveryReader
 from .errors import Code, ContentError
 from .identities import CaptureId, SnapshotId, WorkspaceId
 from .managed_capture import ManagedCaptureReader, _managed
+from .managed_rebind import ManagedRebindReader
 from .managed_service import status_fields
 from .object_files import StoreError
 from .private_store import MAX_SEQUENCE
+from .reference_workflow_store import ReferenceWorkflowReader
 from .restore_operation_store import _lookup_operation
 
 Fields = dict[str, object]
@@ -36,7 +39,9 @@ def list_spaces(
     }
 
 
-def space_status(reader: CopyOutRecoveryReader, space: WorkspaceId) -> Fields:
+def space_status(
+    reader: CopyOutRecoveryReader, space: WorkspaceId, *, detailed: bool = False
+) -> Fields:
     metadata = reader._metadata
     with metadata._reader(), metadata._connection() as db:
         state = metadata._state(db, space)
@@ -60,6 +65,17 @@ def space_status(reader: CopyOutRecoveryReader, space: WorkspaceId) -> Fields:
             if isinstance(reader, ManagedCaptureReader)
             else None
         )
+        pending = (
+            db.execute(
+                """SELECT count(*) FROM save_request
+                   WHERE space=? AND state='pending' AND expected_version=?""",
+                (space.raw, state.version),
+            ).fetchone()[0]
+            if detailed
+            else 0
+        )
+    if detailed and attachment is not None and isinstance(reader, ManagedRebindReader):
+        attachment = reader.inspect_capture_attachment(space)
     placement = native.Placement.NO_CLAIM
     path = None
     if attachment is not None:
@@ -74,7 +90,7 @@ def space_status(reader: CopyOutRecoveryReader, space: WorkspaceId) -> Fields:
                 claim, attachment.seal, metadata._protected_directories()
             )
         )
-    return {
+    result: Fields = {
         "space": space.hex(),
         "cursor": None
         if cursor is None
@@ -99,6 +115,22 @@ def space_status(reader: CopyOutRecoveryReader, space: WorkspaceId) -> Fields:
             "target_save": active.plan.intent.target.sequence,
         },
     }
+    if detailed:
+        result["pending_saves"] = pending
+        result["accepted"] = None
+        if isinstance(reader, ReferenceWorkflowReader):
+            try:
+                accepted = reader.peer_status()
+            except ContentError as error:
+                if error.code is not Code.UNAVAILABLE:
+                    raise
+            else:
+                result["accepted"] = {
+                    "record": accepted.current.record.hex(),
+                    "state": accepted.current.state.hex(),
+                    "heads": [head.hex() for head in accepted.heads],
+                }
+    return result
 
 
 def verify_history(
@@ -139,12 +171,44 @@ def _entry(entry: Entry | None) -> Fields | None:
     }
 
 
+def _text(verifier: Verifier, entry: Entry | None) -> list[str] | None:
+    if entry is None:
+        return []
+    if entry.kind != "file" or entry.content is None:
+        return None
+    data = verifier.content(entry.content, max_bytes=16 * 1024).data
+    if data is None:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(
+        not character.isprintable() and character not in "\n\t" for character in text
+    ):
+        return None
+    lines = text.splitlines(keepends=True)
+    return lines if len(lines) <= 400 else None
+
+
+def _patch(
+    verifier: Verifier, old: Entry | None, new: Entry | None
+) -> list[str] | None:
+    before, after = _text(verifier, old), _text(verifier, new)
+    if before is None or after is None:
+        return None
+    # The surrounding change record carries both exact path and content IDs.
+    return list(unified_diff(before, after))[2:]
+
+
 def compare_saves(
     reader: CopyOutRecoveryReader,
     before: CaptureId,
     after: CaptureId,
     limit: int,
     after_path: tuple[bytes, ...],
+    *,
+    patches: bool = False,
 ) -> Fields:
     if not 1 <= limit <= 1000:
         raise ValueError("diff page requires a limit of 1..1000")
@@ -160,19 +224,20 @@ def compare_saves(
             else metadata._tree(right.snapshot, max_file_bytes=0)
         )
 
-    changes: list[Fields] = []
-    more = False
-    for path in sorted(old.keys() | new.keys()):
-        if path <= after_path:
-            continue
-        previous, current = _entry(old.get(path)), _entry(new.get(path))
-        if previous == current:
-            continue
-        if len(changes) == limit:
-            more = True
-            break
-        changes.append(
-            {
+        verifier = Verifier(metadata._files.read_frame)
+        changes: list[Fields] = []
+        more = False
+        remaining = 1024 * 1024
+        for path in sorted(old.keys() | new.keys()):
+            if path <= after_path:
+                continue
+            previous, current = _entry(old.get(path)), _entry(new.get(path))
+            if previous == current:
+                continue
+            if len(changes) == limit:
+                more = True
+                break
+            change: Fields = {
                 "path": os.fsdecode(b"/".join(path)),
                 "path_hex": b"/".join(path).hex(),
                 "change": "added"
@@ -183,7 +248,17 @@ def compare_saves(
                 "before": previous,
                 "after": current,
             }
-        )
+            if patches and remaining > 0:
+                patch = _patch(verifier, old.get(path), new.get(path))
+                size = (
+                    0
+                    if patch is None
+                    else sum(len(line.encode("utf-8")) for line in patch)
+                )
+                if size <= remaining:
+                    change["patch"] = patch
+                remaining -= size
+            changes.append(change)
     return {
         "from": {
             "space": before.workspace.hex(),

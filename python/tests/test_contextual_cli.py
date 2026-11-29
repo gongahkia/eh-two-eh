@@ -79,3 +79,27 @@ def test_discovery_refuses_copied_workspace_marker(tmp_path):
     foreign.rename(work)
     denied = invoke(work, state, "save", code=1)
     assert b"ForeignOrSubstituted" in denied.stderr
+
+
+def test_human_diff_preview_and_versioned_refusals(tmp_path):
+    work, nested, state = project(tmp_path)
+    (work / "binary").write_bytes(b"\x00old")
+    invoke(nested, state, "init", "..")
+    (work / "story").write_text("second\n")
+    (work / "binary").write_bytes(b"\x00new")
+    result(nested, state, "save", "--key", "second")
+    status = invoke(nested, state, "status").stdout.decode()
+    assert "Saved: #1" in status and "Accepted: —" in status
+    diff = invoke(nested, state, "diff", "0", "1").stdout.decode()
+    structured = result(nested, state, "diff", "0", "1")
+    binary, text = structured["changes"]
+    assert binary["patch"] is None and binary["before"]["content"] in diff
+    assert "-first\n+second\n" in diff and "+second\n" in text["patch"]
+    (work / "story").write_text("unsaved\n")
+    preview = invoke(nested, state, "restore", "0", "--key", "preview").stdout.decode()
+    assert "exchange" in preview and "Working State kept:" in preview
+    assert (work / "story").read_text() == "unsaved\n"
+    error = invoke(nested, state, "--json", "restore", code=2)
+    assert json.loads(error.stderr)["code"] == "InvalidArguments"
+    error = invoke(nested, state, "--json", "diff", "0", "99", code=1)
+    assert json.loads(error.stderr)["outcome"] == "error"
