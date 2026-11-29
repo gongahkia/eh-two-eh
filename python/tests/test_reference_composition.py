@@ -35,11 +35,20 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
     epoch = verify_authority_bundle(
         repository=REPO, trusted_root=root.public_key, records=(auth,)
     ).heads[0]
-    snap, objects = state({b"shared": (content.Mode.REGULAR, workload.base)})
+    starter = b"\x00base"
+    selected_binary = b"\x00selected"
+    variant_binary = b"\x00unselected alternative"
+    snap, objects = state(
+        {
+            b"shared": (content.Mode.REGULAR, workload.base),
+            b"payload": (content.Mode.REGULAR, starter),
+        }
+    )
     basis = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"p" * 32), snap)
     packet = freeze_snapshot(snap, objects.get)
     ids = []
     offers = []
+    workspaces = []
     edits = (workload.left, workload.right, workload.conflicting)
     for number, (author, data) in enumerate(zip(authors, edits, strict=True)):
         with attached(
@@ -48,6 +57,8 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
             sender.set_authority(root.public_key, (auth,))
             sender.seed(basis, packet)
             (work / "shared").write_bytes(data)
+            binary = (selected_binary, starter, variant_binary)[number]
+            (work / "payload").write_bytes(binary)
             secret = f"private payload of Space {number}".encode()
             (work / "private").write_bytes(secret)
             saved = cli(sender_path, "save", SPACE.hex(), "--key", "save")
@@ -72,6 +83,8 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
                 author.public_key.hex(),
                 "--choose",
                 "shared",
+                "--choose",
+                "payload",
             )
             signature = tmp_path / f"signature-{number}"
             signature.write_bytes(
@@ -99,6 +112,7 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
             assert sender.accepted() == basis
             ids.append(RecordId.from_hex(candidate["record"]))
             offers.append(path)
+            workspaces.append(work)
 
     with attached(tmp_path / "recipient", store_type=ReferenceWorkflowStore) as (
         recipient,
@@ -129,16 +143,24 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
         started = time.monotonic()
         conflict = preview(ids[0], ids[2], sign=True)
         assert conflict["status"] == "Conflicted"
-        assert conflict["conflicts"] == [[b"shared".hex()]]
+        assert conflict["conflicts"] == [[b"payload".hex()], [b"shared".hex()]]
         assert "signing_bytes_hex" not in conflict
         assert recipient.accepted() == basis
         valid = preview(ids[0], ids[1], sign=True)
         preview_seconds = time.monotonic() - started
         assert valid["status"] == "Ready"
         assert preview(ids[1], ids[0], sign=True) == valid
-        exact, _ = state({b"shared": (content.Mode.REGULAR, workload.merged)})
+        exact, _ = state(
+            {
+                b"shared": (content.Mode.REGULAR, workload.merged),
+                b"payload": (content.Mode.REGULAR, selected_binary),
+            }
+        )
         assert valid["state"] == exact.hex()
-        assert valid["changes"] == [{"path": "shared", "path_hex": b"shared".hex()}]
+        assert valid["changes"] == [
+            {"path": name, "path_hex": name.encode().hex()}
+            for name in ("payload", "shared")
+        ]
         assert valid["selected"] == sorted(item.hex() for item in ids[:2])
         assert ids[2].hex() not in valid["selected"]
         intent = bytes.fromhex(valid["signing_bytes_hex"])
@@ -217,8 +239,9 @@ with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as sto
                 installed = content.Verifier(reopened._metadata._files.read).snapshot(
                     current.state
                 )
-                assert list(installed) == [(b"shared",)]
+                assert list(installed) == [(b"payload",), (b"shared",)]
                 assert installed[(b"shared",)].data == workload.merged
+                assert installed[(b"payload",)].data == selected_binary
 
     assert cli(repo_path, *accept_args)["record"] == current.record.hex()
     assert (
@@ -239,6 +262,8 @@ with ReferenceWorkflowStore.open(Path(base), RepositoryId.from_hex(repo)) as sto
     )
     assert (work / "private").read_bytes() == b"receiver's later private work"
     assert not (work / "shared").exists()
+    assert (workspaces[2] / "payload").read_bytes() == variant_binary
+    assert (workspaces[2] / "shared").read_bytes() == workload.conflicting
     print(f"Yeokcham previews including CLI and validation: {preview_seconds:.3f}s")
 
 
