@@ -215,10 +215,10 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release. The completed operation owns its retention pins. Ordinary stages can be retired through the archive-backed operation above.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 4. Use the [fixed V2 acceptance criteria](../V2_DEFINITION_OF_DONE.md) for
-   the finish line. The guided mixed collaboration trial is recorded in the
-   [CLI qualification](V2_CLI_ACCEPTANCE_QUALIFICATION.md#live-collaboration-and-independent-usability).
-   Record the independent first-run Quickstart. Keep historical profiles
-   and stores separate.
+   the finish line. The
+   [CLI qualification](V2_CLI_ACCEPTANCE_QUALIFICATION.md#live-collaboration-and-independent-usability)
+   records the owner's Quickstart run and guided mixed collaboration trial.
+   Keep historical profiles and stores separate.
    [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.

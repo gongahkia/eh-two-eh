@@ -102,8 +102,14 @@ that the accepted State still contained the original note.
 
 The terminal showed the conflicting filenames in hex and required a Python
 command to write signing bytes from the preview before acceptance. These
-were observed during the guided session. The independent Quickstart
-walkthrough for Save, diff and restore preview is still open.
+were observed during the guided session.
+
+The owner also ran the local Quickstart sequence in a disposable project,
+including source installation, the first two Saves, and status, history,
+diff, and restore preview from a child directory. Their terminal output
+showed the expected one-file diff and the working State retained by the
+preview. They requested a current-Save flag, color, width-aware layouts
+and clearer presentation of repeated blocks.
 
 Whole-history backup installation covers the linear private Save projection
 and matching governed checkpoints. The CLI recovers individual exact Saves

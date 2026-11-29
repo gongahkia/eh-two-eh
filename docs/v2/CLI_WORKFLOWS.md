@@ -9,10 +9,14 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
 - `status [--space ID]` reports durable history, pending Save requests,
   automatic checks, accepted history and any recorded restore. Working files
   can change after a Save or check.
-- `history [--space ID]` lists Saves and their parents. `diff A B` compares
+- `history [--space ID]` draws the parent graph for the displayed Saves,
+  newest first. The `|>` flag marks the current Save. `diff A B` compares
   exact Save numbers in the selected Space. Both operands can also be exact
-  references. Bounded UTF-8 text has a unified diff. Other changes carry
-  exact content IDs and modes. For paginated comparisons, use the returned
+  references. Bounded UTF-8 text has a unified diff. Runs of matching text
+  on both sides of a change are marked `-~` and `+~`, including blocks
+  with changed indentation. Wide terminals show both line-number columns.
+  Other changes carry exact content IDs and modes. For paginated
+  comparisons, use the returned
   `next_after_path_hex` with `--after-path-hex`.
 - `restore SAVE --key REQUEST` freezes the preview and retains the earlier
   working State under the restore operation. The confirmation command is
@@ -37,6 +41,11 @@ status is 0 for a completed command, 1 for an error or a result that requires
 action, and 2 for invalid CLI syntax. A read such as `status` can succeed
 and report a blocked operation. Explicit invocations with `--store`,
 `--repository` and no `--json` retain their original output.
+
+Human output uses color on an interactive terminal unless `NO_COLOR` is set
+or `TERM=dumb`. Layout uses the terminal width. Exact IDs and references
+stay copyable as single tokens. `--json` carries the exact unified patch
+without display markers.
 
 `service-run --json` emits one envelope per event. An event that reports a
 blocked check uses outcome `blocked`. Supervisor-wide events have no
