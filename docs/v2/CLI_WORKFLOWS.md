@@ -1,7 +1,8 @@
 # V2 CLI workflows and results
 
 [Local quickstart](QUICKSTART.md) covers everyday use on the qualified
-Linux/Btrfs profile. For advanced commands, run `yeokcham-v2 COMMAND --help`.
+Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
+`yeokcham-v2 COMMAND --help` for their options.
 
 ## Local history and handoff
 
@@ -36,6 +37,10 @@ status is 0 for a completed command, 1 for an error or a result that requires
 action, and 2 for invalid CLI syntax. A read such as `status` can succeed
 and report a blocked operation. Explicit invocations with `--store`,
 `--repository` and no `--json` retain their original output.
+
+`service-run --json` emits one envelope per event. An event that reports a
+blocked check uses outcome `blocked`. Supervisor-wide events have no
+repository or Space.
 
 ## Encrypted backup and recovery
 
@@ -82,4 +87,5 @@ yeokcham-v2 backup purge ARCHIVE --manifest MANIFEST \
 Use the operation and retained State returned by that command to recover a
 displaced working State as an ordinary Save. Pass `--operation OPERATION` and
 `--state STATE` to `backup recover`, then use the returned exact reference
-with `attach`.
+with `attach`. To recover one earlier Save instead, use
+`backup recover --save REFERENCE` with the same archive and pins.

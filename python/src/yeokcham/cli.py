@@ -65,7 +65,9 @@ def _save_argument(value: str) -> int | SaveReference:
     return SaveReference.parse(value) if value.startswith("yc2:") else int(value)
 
 
-def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
+def _parser(
+    *, explicit: bool, json_errors: bool, expanded: bool
+) -> argparse.ArgumentParser:
     class Parser(cli_output.Parser):
         pass
 
@@ -88,10 +90,16 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
         parser.add_argument("--store", required=True, type=Path)
         parser.add_argument("--repository", required=True, type=RepositoryId.from_hex)
     else:
+        parser.description = "Save privately. Compare, restore, and share exact work."
         parser.set_defaults(profile=cli_context.PROFILE)
         parser.epilog = (
             "Run from a managed directory or one of its children. For explicit "
             "stores, use yeokcham-v2 --store PATH --repository ID COMMAND."
+        )
+        parser.add_argument(
+            "--help-all",
+            action="help",
+            help="show service, workflow and recovery commands",
         )
     parser.add_argument("--json", action="store_true", help="emit versioned JSON")
     commands = parser.add_subparsers(
@@ -319,6 +327,23 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
             action="store_true",
             default=argparse.SUPPRESS,
             help="emit versioned JSON",
+        )
+    if not explicit and not expanded:
+        visible = {
+            "init",
+            "save",
+            "status",
+            "history",
+            "diff",
+            "restore",
+            "attach",
+            "space-list",
+            "clone",
+            "backup",
+            "service-run",
+        }
+        commands._choices_actions[:] = (
+            action for action in commands._choices_actions if action.dest in visible
         )
     return parser
 
@@ -1108,7 +1133,9 @@ def _service(args: argparse.Namespace) -> int:
 
 
 def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespace:
-    parser = _parser(explicit=explicit, json_errors=versioned)
+    parser = _parser(
+        explicit=explicit, json_errors=versioned, expanded="--help-all" in argv
+    )
     args = parser.parse_args(argv)
     args.requested_command = args.command
     args.detailed = args.json or not explicit
