@@ -208,6 +208,7 @@ class NativeSafetyAction(NativeApplication):
         *,
         previous: tuple[AppliedPair, bytes] | None = None,
         check_retained: Callable[[], None] | None = None,
+        physical: tuple[StageInputs, NativeKey] | None = None,
     ) -> None:
         super().__init__(
             metadata,
@@ -215,6 +216,7 @@ class NativeSafetyAction(NativeApplication):
             MoveStage(
                 plan.stage, plan.intent.nonce, observation, plan.intent.generation
             ),
+            physical=physical,
         )
         self.live_inventory = _live_inventory(observation)
         self.stage_inventory = _pinned_stage(metadata, plan, stage_evidence)
@@ -256,12 +258,16 @@ class NativeSafetyAction(NativeApplication):
         classification = super()._classify(action, survey)
         if classification is PairClass.UNVERIFIED:
             return classification
-        live = _inventory(survey.state, survey.observation.evidence, survey.keys)
+        live = _inventory(
+            survey.state,
+            survey.observation.evidence,
+            self._historical_keys(survey.keys),
+        )
         with self.private.observe(self.numbered, self.staged.stage) as candidate:
             stage = _inventory(
                 load_state(candidate.snapshot, candidate.resolve),
                 candidate.evidence,
-                _keys(candidate.evidence, self.staged.stage),
+                self._historical_keys(_keys(candidate.evidence, self.staged.stage)),
                 stage=True,
             )
         slot = (action.slot,)

@@ -57,6 +57,7 @@ def probe(
     adoption_cut: str = "published",
     prepared_only: bool = False,
     resume_applying: bool = False,
+    restore_safety: bool = False,
 ) -> None:
     if root == Path("/home") or not root.is_relative_to("/home"):
         raise ValueError("fixture must be a disposable directory below /home")
@@ -340,7 +341,7 @@ def probe(
         "--serial",
         result["serial"],
         "--mode",
-        "keep-current",
+        "restore-safety" if restore_safety else "keep-current",
     )
     assert run("restore", *plan_args, rc=1)["code"] == "RecoveryRequired"
     assert slot.read_bytes() == displaced.read_bytes()
@@ -357,10 +358,17 @@ def probe(
         "--confirm",
         recovery["confirm"],
     )
+    installed = member.stat().st_ino
     recovered = run("restore", *recover_args)
     assert recovered["status"] == "Done"
     assert run("restore", *recover_args) == recovered
-    assert member.read_bytes() == b"target"
+    if restore_safety:
+        assert member.read_bytes() == b"work written after the last Save"
+        numbered = slot.parent.parent / "1" / "0"
+        assert numbered.stat().st_ino == installed
+        assert numbered.read_bytes() == b"target"
+    else:
+        assert member.read_bytes() == b"target"
     assert slot.read_bytes() == b"work written after the last Save"
     assert run("restore", "history", SPACE.hex())["cursor"] != saved["save"]
     rebind = run("restore", "rebind-plan", SPACE.hex(), "--key", "after-recovery")
@@ -373,6 +381,9 @@ def probe(
         "--confirm",
         rebind["confirm"],
     )
+    if restore_safety:
+        print("CROSS_BOOT_RESTORE_SAFETY_COMPLETED", saved["boot"], boot, flush=True)
+        return
     assert (
         run("adopt", "save", SPACE.hex(), "--key", "blocked", rc=1)["code"]
         == "RecoveryRequired"
@@ -431,4 +442,5 @@ if __name__ == "__main__":
             adoption_cut=mode,
             prepared_only=sys.argv[2:] == ["--prepared-restore"],
             resume_applying=sys.argv[2:] == ["--resume-applying"],
+            restore_safety=sys.argv[2:] == ["--restore-safety"],
         )

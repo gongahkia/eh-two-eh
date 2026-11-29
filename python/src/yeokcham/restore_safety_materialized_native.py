@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import observation as obs
+from .attachment_control import NativeKey
 from .attachment_reader import _AttachmentMetadata
 from .identities import SnapshotId
 from .object_files import StoreError
@@ -76,6 +77,7 @@ class NativeSafetyMaterialization(NativeMaterialization):
         inventories: SafetyInventories,
         *,
         retained_only: bool = False,
+        physical: tuple[StageInputs, NativeKey] | None = None,
     ) -> None:
         super().__init__(
             metadata,
@@ -84,6 +86,7 @@ class NativeSafetyMaterialization(NativeMaterialization):
                 plan.stage, plan.intent.nonce, observation, plan.intent.generation
             ),
             retained_only=retained_only,
+            physical=physical,
         )
         self.inventories = inventories
 
@@ -92,7 +95,11 @@ class NativeSafetyMaterialization(NativeMaterialization):
         self, target: SnapshotId, actions: tuple[RestoreAction, ...]
     ) -> Iterator[_Target]:
         with super()._target(target, actions) as sample:
-            live = _inventory(sample.state, sample.observed.evidence, sample.keys)
+            live = _inventory(
+                sample.state,
+                sample.observed.evidence,
+                self._historical_keys(sample.keys),
+            )
             if {path: entry.image for path, entry in live.items()} != {
                 path: entry.image for path, entry in self.inventories.live.items()
             }:
@@ -110,7 +117,7 @@ class NativeSafetyMaterialization(NativeMaterialization):
             for path, entry in sample.entries.items()
         }
         expected = {
-            path: (entry.image.key, entry.permissions)
+            path: (entry.image.key.in_scope(self.staged.stage.scope), entry.permissions)
             for path, entry in self.inventories.stage.items()
         }
         if actual != expected:

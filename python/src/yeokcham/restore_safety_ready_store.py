@@ -16,6 +16,7 @@ from .restore_operation_progress import MAX_SERIAL, OperationAction, OperationPh
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _expected_serial, _prepared_next, _private_stage
 from .restore_recovery_store import _generation, _prior_evidence
+from .restore_safety_native import safety_projection
 from .restore_safety_store import (
     RestoreSafetyReader,
     RestoreSafetyStore,
@@ -202,14 +203,16 @@ class RestoreSafetyReadyStore(RestoreSafetyStore):
             reserved = _reservation(
                 context, plan.draft.observed_state, context.expected_next
             )
-            private = _private_stage(metadata, context.inputs)
+            inputs = safety_projection(metadata, context, number)
+            private = _private_stage(metadata, inputs)
+            stage = plan.stage.in_scope(inputs.binding.keys[-1].scope)
             nonce = plan.intent.nonce
             with _native_errors():
                 leaf = private.locate(nonce, generation=number)
             if leaf == plan.candidate:
                 _verify_safety(metadata, context, plan, number, pairs, earlier)
                 with _native_errors():
-                    private.publish(leaf, plan.stage, generation=number)
+                    private.publish(leaf, stage, generation=number)
             _verify_safety(
                 metadata, context, plan, number, pairs, earlier, published=True
             )

@@ -62,7 +62,7 @@ from .restore_safety_moves_store import (
     _SafetyMovesReaderMetadata,
     _SafetyMovesWriterMetadata,
 )
-from .restore_safety_native import safety_stage_digest
+from .restore_safety_native import safety_binding, safety_stage_digest
 from .restore_safety_ready_store import SafetyReady, _read_ready
 from .restore_safety_ready_store import _row as _ready_row
 from .restore_staged_plan import (
@@ -350,10 +350,16 @@ def _verify(
         plan.draft.stage_state,
         retained,
         sync=sync,
+        allow_rebind=intent.generation == 1,
     )
     with _survey_errors("target"):
         native = NativeSafetyMaterialization(
-            metadata, context.inputs, plan, live, inventories
+            metadata,
+            context.inputs,
+            plan,
+            live,
+            inventories,
+            physical=safety_binding(metadata, context, intent.generation, plan.stage),
         )
     observation = native.verify(intent.result, coverage.actions, sync=sync)
     verify_numbered_stages(metadata, context, plan.draft.retained_stages)
@@ -364,6 +370,7 @@ def _verify(
             plan.draft.stage_state,
             retained,
             sync=False,
+            allow_rebind=intent.generation == 1,
         )
         != older
     ):

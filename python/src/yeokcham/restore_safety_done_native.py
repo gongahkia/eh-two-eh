@@ -11,6 +11,7 @@ from .restore_safety_materialized_native import (
     SafetyInventories,
 )
 from .restore_safety_materialized_store import _Coverage
+from .restore_safety_native import safety_binding
 from .restore_staged_plan import _digest, _encode, _timestamp
 
 
@@ -29,7 +30,10 @@ def verify_stages(
 ) -> tuple[bytes, bytes]:
     plan = coverage.ready.plan
     expected = plan.draft.stage_state
-    earlier = verify_recovery_retention(metadata, context, expected, historical)
+    allow_rebind = plan.intent.generation == 1
+    earlier = verify_recovery_retention(
+        metadata, context, expected, historical, allow_rebind=allow_rebind
+    )
     with _survey_errors("retention"):
         native = NativeSafetyMaterialization(
             metadata,
@@ -38,11 +42,23 @@ def verify_stages(
             live,
             inventories,
             retained_only=True,
+            physical=safety_binding(
+                metadata, context, plan.intent.generation, plan.stage
+            ),
         )
-    numbered = native._retained(coverage.actions, sync=True)
+    numbered = native._retained(
+        tuple(map(native._physical_action, coverage.actions)), sync=True
+    )
     metadata._event("restore-safety-retention-synced")
     if (
-        verify_recovery_retention(metadata, context, expected, historical, sync=False)
+        verify_recovery_retention(
+            metadata,
+            context,
+            expected,
+            historical,
+            sync=False,
+            allow_rebind=allow_rebind,
+        )
         != earlier
     ):
         raise MaterializationProblem(
@@ -60,14 +76,16 @@ def verify_stages(
             members.append(
                 [
                     list(path),
-                    entry.key.value(),
+                    entry.key.in_scope(plan.stage.scope).value(),
                     stamp.mode,
                     stamp.size,
                     _timestamp(stamp.modified_ns),
                     _timestamp(stamp.changed_ns),
                 ]
             )
-        slots.append([leaf, sample.image.value(), members])
+        image = sample.image.value()
+        image[0] = sample.image.key.in_scope(plan.stage.scope).value()
+        slots.append([leaf, image, members])
     evidence = _encode(
         [
             1,

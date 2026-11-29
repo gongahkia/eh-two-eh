@@ -46,7 +46,7 @@ from .restore_recovery_store import (
     _verify_recovery_pins,
 )
 from .restore_safety_action_native import NativeSafetyAction, safety_pair_stage_digest
-from .restore_safety_native import safety_stage_digest
+from .restore_safety_native import safety_binding, safety_stage_digest
 from .restore_safety_ready_store import (
     RestoreSafetyReadyReader,
     RestoreSafetyReadyStore,
@@ -228,7 +228,13 @@ def _native(
             "InvalidStore", "Safety stage proof differs from its pinned digest"
         )
     metadata._verify(plan.staged_state)
-    verify_recovery_retention(metadata, context, plan.draft.stage_state, retained)
+    verify_recovery_retention(
+        metadata,
+        context,
+        plan.draft.stage_state,
+        retained,
+        allow_rebind=plan.intent.generation == 1,
+    )
     verify_numbered_stages(metadata, context, plan.draft.retained_stages, sync=True)
     previous = None
     if (checkpoint := move.previous) is not None:
@@ -258,6 +264,7 @@ def _native(
         stage,
         previous=previous,
         check_retained=check_retained if plan.draft.retained_stages else None,
+        physical=safety_binding(metadata, context, plan.intent.generation, plan.stage),
     )
 
 
@@ -486,6 +493,7 @@ class RestoreSafetyActionStore(RestoreSafetyReadyStore):
                     context,
                     draft.stage_state,
                     _read_evidence(metadata, draft.stage_evidence),
+                    allow_rebind=draft.intent.generation == 1,
                 )
                 verify_numbered_stages(metadata, context, draft.retained_stages)
                 observation = _publish_observation(metadata, proof.observation)

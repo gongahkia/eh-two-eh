@@ -205,12 +205,18 @@ class NativeApplication:
         observed: obs.ObservedDirectory,
         keys: dict[obs.RawPath, NativeKey],
     ) -> bytes:
-        scope = self.historical.binding.keys[-1].scope
-        if self.inputs is not self.historical:
-            keys = {path: key.in_scope(scope) for path, key in keys.items()}
         return encode_observation(
-            self.historical, _observation(self.historical, state, observed, keys)
+            self.historical,
+            _observation(self.historical, state, observed, self._historical_keys(keys)),
         )
+
+    def _historical_keys(
+        self, keys: dict[obs.RawPath, NativeKey]
+    ) -> dict[obs.RawPath, NativeKey]:
+        if self.inputs is self.historical:
+            return keys
+        scope = self.historical.binding.keys[-1].scope
+        return {path: key.in_scope(scope) for path, key in keys.items()}
 
     @contextmanager
     def _descriptors(

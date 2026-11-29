@@ -334,7 +334,7 @@ def _requalify(
         context,
         sync=sync,
         numbered_keys=keys,
-        allow_rebind=number == 1 and draft.intent.mode is RecoveryMode.KEEP_CURRENT,
+        allow_rebind=number == 1,
     ) as fresh:
         observed = decode_observation(
             fresh.observation, compact=context.inputs.compact_observation

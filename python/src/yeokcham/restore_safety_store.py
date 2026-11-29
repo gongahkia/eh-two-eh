@@ -55,7 +55,11 @@ from .restore_recovery_store import (
     _require_pause,
     _save_numbered_stages,
 )
-from .restore_safety_native import safety_stage_digest, survey_safety_stage
+from .restore_safety_native import (
+    safety_projection,
+    safety_stage_digest,
+    survey_safety_stage,
+)
 from .restore_stage import (
     PrivateStage,
     action_paths,
@@ -66,7 +70,6 @@ from .restore_stage import (
 from .restore_staged_plan import (
     _actions,
     _decode_control,
-    _keys,
     check_observation_budget,
     decode_observation,
 )
@@ -318,6 +321,7 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 context,
                 numbered_keys=captured.retained_keys,
                 pending_originals=captured.pending_originals,
+                allow_rebind=number == 1,
             ) as survey:
                 _reservation(context, survey.observed, context.state.next_sequence)
                 source = load_state(
@@ -342,20 +346,22 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 live_evidence = _publish_observation(metadata, survey.observation)
                 retained = _publish_observation(metadata, survey.stage_evidence)
                 nonce = os.urandom(16)
-                private = _private_stage(metadata, context.inputs)
+                private = _private_stage(
+                    metadata, safety_projection(metadata, context, number)
+                )
                 with _native_errors():
                     stage_key = private.build(nonce, target, paths, generation=number)
+                stage_key = stage_key.in_scope(context.inputs.binding.keys[-1].scope)
                 staged = survey_safety_stage(
                     metadata, context, number, nonce, stage_key, paths
                 )
                 staged_state, objects = stage_objects(paths)
                 metadata._publish(staged_state, objects.get)
                 staged_evidence = _publish_observation(metadata, staged.evidence)
-                live_keys = _keys(survey.live.evidence, context.inputs.binding.keys[-1])
                 actions = _actions(
                     context.inputs,
                     paths,
-                    live_keys,
+                    survey.live_keys,
                     staged.keys,
                     stage_key,
                     generation=number,

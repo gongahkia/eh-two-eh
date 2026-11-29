@@ -41,6 +41,7 @@ class RecoverySurvey:
     stage: obs.ObservedDirectory
     observation: bytes
     stage_evidence: bytes
+    live_keys: dict[obs.RawPath, NativeKey]
 
     @property
     def observed(self) -> SnapshotId:
@@ -300,4 +301,5 @@ def survey_recovery(
                 _observation(context.inputs, live_state, live_proof, live_keys),
             ),
             stage_evidence,
+            live_keys,
         )
