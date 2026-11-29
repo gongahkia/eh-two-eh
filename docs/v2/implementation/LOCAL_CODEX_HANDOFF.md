@@ -10,6 +10,14 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+The everyday CLI resolves a verified Space from the working directory.
+People and scripts use the same exact Saves for diff, restore and handoff.
+Pinned clone creates a managed Space from signed history. Encrypted backup
+can recover a managed Save history or an exact retained State, and purge
+requires a verified archive and explicit confirmation of quiescence.
+The fixed 10,000-file warm automatic Save run passed at 3.42 s p95.
+[Quickstart](../QUICKSTART.md) · [CLI qualification](V2_CLI_ACCEPTANCE_QUALIFICATION.md)
+
 Later Recovery generations can retain and recheck earlier numbered stages
 across reboot on an enrolled Btrfs Space. An authenticated archived restore
 State can become an ordinary Save on a fresh device. Ordinary Done stages
@@ -206,15 +214,10 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release. The completed operation owns its retention pins. Ordinary stages can be retired through the archive-backed operation above.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
-4. Keep historical profiles and stores separate. Continue M3 with bare-metal
-   qualification, rule-file inventory changes, and the distinct-content
-   Save latency target. Continue M4 and M5 with the canonical public registry,
-   physical custody qualification and broader peer operation. Use the matched M6
-   fixtures for operator measurements. Continue M7 with broader review,
-   end-to-end production custody, portable recovery coverage for operations
-   without matching archived roots, and retirement qualification for
-   numbered Recovery stages.
-   The owner deferred M8 packaging and migration.
+4. Use the [fixed V2 acceptance criteria](../V2_DEFINITION_OF_DONE.md) for
+   the finish line. Record independent first-run feedback and the live mixed
+   operator exercise against the tested candidate. Keep historical profiles
+   and stores separate.
    [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
 Use [D1](../D1_PRODUCT_RFC.md) for product journeys and [D4](../D4_BLOCKER_RESOLUTION.md) for normative independent continuation, exact selection and path-local composition. The V1 implementation ledger is historical evidence. Record later Python phases in this handoff and their scoped reports.
