@@ -585,7 +585,10 @@ class ReboundRestoreStore(ManagedRebindStore):
 
 
 def _stable_restore_projection(
-    metadata: _AttachmentMetadata, context: _Application
+    metadata: _AttachmentMetadata,
+    context: _Application,
+    *,
+    stage_names: tuple[bytes, ...] = (b"0",),
 ) -> tuple[StageInputs, NativeKey]:
     with metadata._connection() as db:
         evidence = _active(metadata, db, context.operation.plan.intent.workspace)
@@ -604,15 +607,17 @@ def _stable_restore_projection(
     staged = context.prepared.staged
     generation = _project_key(staged.stage, scope)
     private = _private_stage(metadata, inputs)
-    with (
-        _native_errors(),
-        private._owner() as owner,
-        private._generation(owner, b"0", generation) as stage,
-    ):
-        if native.stable_volume(metadata._files.root, owner, stage) != enrolled:
+    with _native_errors(), private._owner() as owner:
+        matches = [name for name in stage_names if native._present(owner, name)]
+        if len(matches) != 1:
             raise StoreError(
-                "RecoveryRequired", "cross-boot private stage volume changed"
+                "RecoveryRequired", "cross-boot private stage placement changed"
             )
+        with private._generation(owner, matches[0], generation) as stage:
+            if native.stable_volume(metadata._files.root, owner, stage) != enrolled:
+                raise StoreError(
+                    "RecoveryRequired", "cross-boot private stage volume changed"
+                )
     return inputs, generation
 
 

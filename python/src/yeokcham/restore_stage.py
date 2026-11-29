@@ -351,7 +351,11 @@ class PrivateStage:
 
     @contextmanager
     def observe(
-        self, leaf: bytes, expected: NativeKey
+        self,
+        leaf: bytes,
+        expected: NativeKey,
+        *,
+        copy_ignore_bytes: bool = False,
     ) -> Iterator[obs.ObservedDirectory]:
         @contextmanager
         def bind() -> Iterator[tuple[int, ...]]:
@@ -368,6 +372,7 @@ class PrivateStage:
             obs.DEFAULT_LIMITS,
             frozenset(),
             native_key=self._key,
+            copy_ignore_bytes=copy_ignore_bytes,
         ) as result:
             yield surveyed(result)
 
