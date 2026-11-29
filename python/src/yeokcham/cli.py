@@ -4,12 +4,13 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import signal
 import sys
 from pathlib import Path
 from threading import Event
 
-from . import reference_workflow_cli
+from . import cli_context, reference_workflow_cli
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -57,33 +58,56 @@ from .restore_staged_plan import StagedPlanId
 JsonLine = dict[str, object]
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="yeokcham-v2")
-    parser.add_argument(
-        "--profile",
-        choices=(
-            "local",
-            "managed",
-            "managed-rebind",
-            "managed-rebind-restore",
-            "reference-workflow",
-            "reviewed-workflow",
-            "governed-workflow",
-        ),
-        default="local",
-    )
-    parser.add_argument("--store", required=True, type=Path)
-    parser.add_argument("--repository", required=True, type=RepositoryId.from_hex)
+def _parser(*, explicit: bool) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="yeokcham-v2", allow_abbrev=False)
+    if explicit:
+        parser.add_argument(
+            "--profile",
+            choices=(
+                "local",
+                "managed",
+                "managed-rebind",
+                "managed-rebind-restore",
+                "reference-workflow",
+                "reviewed-workflow",
+                "governed-workflow",
+            ),
+            default="local",
+        )
+        parser.add_argument("--store", required=True, type=Path)
+        parser.add_argument("--repository", required=True, type=RepositoryId.from_hex)
+    else:
+        parser.set_defaults(profile=cli_context.PROFILE)
+        parser.epilog = (
+            "Run from a managed directory or one of its children. For explicit "
+            "stores, use yeokcham-v2 --store PATH --repository ID COMMAND."
+        )
+    parser.add_argument("--json", action="store_true", help="emit versioned JSON")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="initialize a fresh V2 store")
+    init = commands.add_parser(
+        "init",
+        help="initialize a fresh V2 store"
+        if explicit
+        else "Save and manage an existing directory",
+    )
+    if not explicit:
+        init.add_argument("directory", type=Path, nargs="?", default=Path("."))
 
     def command(
-        name: str, help_text: str, *, key: bool = False
+        name: str, help_text: str, *, key: bool = False, auto_key: bool = False
     ) -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=help_text)
-        sub.add_argument("space", type=WorkspaceId.from_hex)
+        sub.add_argument(
+            "space" if explicit else "--space",
+            type=WorkspaceId.from_hex,
+            help="exact Space ID"
+            if explicit
+            else "select an exact Space in this repository",
+        )
         if key:
-            options = sub.add_mutually_exclusive_group(required=True)
+            options = sub.add_mutually_exclusive_group(
+                required=explicit or not auto_key
+            )
             options.add_argument("--key", type=os.fsencode)
             options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
         return sub
@@ -106,7 +130,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="save and attach the existing directory in place",
     )
-    command("save", "save the attached working directory", key=True)
+    command("save", "save the attached working directory", key=True, auto_key=True)
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
     history.add_argument("--limit", default=100, type=int)
@@ -119,8 +143,12 @@ def _parser() -> argparse.ArgumentParser:
     spaces.add_argument("--limit", default=100, type=int)
     command("status", "inspect a Space and its active restore")
     diff = command("diff", "compare two exact retained Saves")
-    diff.add_argument("--from-save", required=True, type=int)
-    diff.add_argument("--to-save", required=True, type=int)
+    if explicit:
+        diff.add_argument("--from-save", required=True, type=int)
+        diff.add_argument("--to-save", required=True, type=int)
+    else:
+        diff.add_argument("from_save", type=int, metavar="FROM_SAVE")
+        diff.add_argument("to_save", type=int, metavar="TO_SAVE")
     diff.add_argument("--to-space", type=WorkspaceId.from_hex)
     diff.add_argument("--limit", default=1000, type=int)
     diff.add_argument("--after-path-hex", default=(), type=diff_cursor)
@@ -131,8 +159,17 @@ def _parser() -> argparse.ArgumentParser:
         key=True,
     )
     preview.add_argument("--save", required=True, type=int)
-    restore = command("restore", "confirm and apply an exact restore plan", key=True)
-    restore.add_argument("--confirm", required=True, type=StagedPlanId.from_hex)
+    restore = command(
+        "restore",
+        "preview or confirm an exact restore"
+        if not explicit
+        else "confirm and apply an exact restore plan",
+        key=True,
+        auto_key=True,
+    )
+    if not explicit:
+        restore.add_argument("save", metavar="SAVE", nargs="?", type=int)
+    restore.add_argument("--confirm", required=explicit, type=StagedPlanId.from_hex)
     command("restore-status", "inspect a restore by its original key", key=True)
 
     draft = command(
@@ -223,6 +260,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar=("STORE", "REPOSITORY"),
     )
     reference_workflow_cli.configure(commands)
+    for sub in commands.choices.values():
+        sub.add_argument(
+            "--json",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="emit versioned JSON",
+        )
     return parser
 
 
@@ -923,49 +967,62 @@ def _service(args: argparse.Namespace) -> int:
     return 0 if healthy else 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
-    try:
-        managed = args.profile != "local"
-        if args.command.startswith("workflow-"):
-            result = reference_workflow_cli.run(args)
-        elif args.command.startswith("rebind-"):
-            result = _rebind_command(args)
-        elif args.command == "ignore-explain":
-            result = _ignore_explain(args)
-        elif args.command == "service-run" or args.command.startswith("managed-"):
-            if not managed:
-                raise ValueError("managed command requires a managed profile")
-            if args.command == "service-run":
-                return _service(args)
-            result = _managed_command(args)
-        else:
-            writer_type: type[CopyOutRecoveryStore]
-            reader_type: type[CopyOutRecoveryReader]
-            if managed:
-                writer_type, reader_type = managed_store_types(args.profile)
-            else:
-                writer_type, reader_type = CopyOutRecoveryStore, CopyOutRecoveryReader
-            if args.command == "init":
-                with writer_type.initialize(args.store, args.repository):
-                    result = {"status": "Initialized", "store": str(args.store)}
-            elif args.command in (
-                "history",
-                "history-verify",
+def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, bool]:
+    probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    probe.add_argument("--store")
+    probe.add_argument("--repository")
+    probe.add_argument("--profile")
+    requested, _ = probe.parse_known_args(argv)
+    explicit = any((requested.store, requested.repository, requested.profile))
+    parser = _parser(explicit=explicit)
+    args = parser.parse_args(argv)
+    if not explicit and args.command == "restore":
+        if (args.save is None) == (args.confirm is None):
+            parser.error("give an exact Save to preview or --confirm PLAN to apply")
+        if args.confirm is not None and args.key is None:
+            parser.error("--confirm requires the original --key or --key-hex")
+        if args.confirm is None:
+            args.command = "restore-plan"
+    return args, explicit
+
+
+def _bind_context(args: argparse.Namespace) -> cli_context.Context:
+    context = cli_context.discover(
+        Path.cwd(),
+        allow_recovery=args.command == "status"
+        or args.command.startswith(
+            (
+                "rebind-",
+                "restore-recovery-",
+                "restore-recover",
+                "restore-resume",
                 "restore-status",
-                "copy-out-status",
-                "space-list",
-                "status",
-                "diff",
-            ):
-                with reader_type.open(args.store, args.repository) as reader:
-                    result = _read(reader, args)
-            else:
-                with (
-                    writer_type.open(args.store, args.repository) as store,
-                    reader_type.open(args.store, args.repository) as reader,
-                ):
-                    result = _write(store, reader, args)
+                "restore-cancel",
+            )
+        ),
+    )
+    args.store, args.repository = context.store, context.repository
+    if hasattr(args, "space") and args.space is None:
+        args.space = context.space
+    if hasattr(args, "key") and args.key is None:
+        args.key = secrets.token_bytes(16)
+    return context
+
+
+def main(argv: list[str] | None = None) -> int:
+    args, explicit = _parse(argv)
+    try:
+        if not explicit and args.command == "init":
+            context, result = cli_context.initialize(args.directory)
+            args.repository, args.space = context.repository, context.space
+        else:
+            if not explicit:
+                _bind_context(args)
+            if args.command == "service-run":
+                if args.profile == "local":
+                    raise ValueError("managed command requires a managed profile")
+                return _service(args)
+            result = _dispatch(args)
     except (ContentError, StoreError, OSError, ValueError, TypeError) as error:
         code = (
             error.code
@@ -974,10 +1031,56 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps({"error": str(error), "code": code}), file=sys.stderr)
         return 1
+    paused = result.get("status") in (
+        "Paused",
+        "paused",
+    ) and not args.command.startswith("managed-")
+    if args.json:
+        result = {
+            "version": 1,
+            "command": args.command,
+            "outcome": "paused" if paused else "ok",
+            "repository": args.repository.hex(),
+            "result": result,
+        }
     print(json.dumps(result))
-    return (
-        1
-        if result.get("status") in ("Paused", "paused")
-        and not args.command.startswith("managed-")
-        else 0
-    )
+    return int(paused)
+
+
+def _dispatch(args: argparse.Namespace) -> JsonLine:
+    if args.command.startswith("workflow-"):
+        return reference_workflow_cli.run(args)
+    if args.command.startswith("rebind-"):
+        return _rebind_command(args)
+    if args.command == "ignore-explain":
+        return _ignore_explain(args)
+    if args.command.startswith("managed-"):
+        if args.profile == "local":
+            raise ValueError("managed command requires a managed profile")
+        return _managed_command(args)
+
+    writer_type: type[CopyOutRecoveryStore]
+    reader_type: type[CopyOutRecoveryReader]
+    if args.profile == "local":
+        writer_type, reader_type = CopyOutRecoveryStore, CopyOutRecoveryReader
+    else:
+        writer_type, reader_type = managed_store_types(args.profile)
+    if args.command == "init":
+        with writer_type.initialize(args.store, args.repository):
+            return {"status": "Initialized", "store": str(args.store)}
+    if args.command in (
+        "history",
+        "history-verify",
+        "restore-status",
+        "copy-out-status",
+        "space-list",
+        "status",
+        "diff",
+    ):
+        with reader_type.open(args.store, args.repository) as reader:
+            return _read(reader, args)
+    with (
+        writer_type.open(args.store, args.repository) as store,
+        reader_type.open(args.store, args.repository) as reader,
+    ):
+        return _write(store, reader, args)
