@@ -95,7 +95,8 @@ def measure(base):
                 (work / "f00000").write_bytes(body)
                 start = time.monotonic()
                 checked = wait_for(
-                    child, lambda event: event.get("last_save") == sequence
+                    child,
+                    lambda event, sequence=sequence: event.get("last_save") == sequence,
                 )
                 elapsed = time.monotonic() - start
                 assert checked["last_state"] == state
