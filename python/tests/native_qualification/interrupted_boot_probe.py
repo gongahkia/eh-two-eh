@@ -20,9 +20,13 @@ SPACE = WorkspaceId(b"s" * 16)
 
 
 def _interrupt(fixture: Path, kind: str) -> None:
-    if kind in ("restore", "safety"):
+    if kind in ("restore", "restore-pre", "safety"):
         store = ReboundRestoreStore.open(fixture / "restore", REPOSITORY)
-        event = "restore-action-stage-synced"
+        event = (
+            "restore-action-before-rename"
+            if kind == "restore-pre"
+            else "restore-action-stage-synced"
+        )
     else:
         store = ReferenceWorkflowStore.open(fixture / "adopt", REPOSITORY)
         event = {
@@ -37,7 +41,7 @@ def _interrupt(fixture: Path, kind: str) -> None:
 
     with store:
         store._metadata.fault = stop
-        if kind in ("restore", "safety"):
+        if kind in ("restore", "restore-pre", "safety"):
             with ReboundRestoreReader.open(fixture / "restore", REPOSITORY) as reader:
                 active = reader.inspect_application(SPACE, b"restore")
                 assert active is not None
@@ -63,6 +67,7 @@ def probe(
     adoption_cut: str = "published",
     prepared_only: bool = False,
     resume_applying: bool = False,
+    applying_pre: bool = False,
     restore_safety: bool = False,
     interrupt_safety: bool = False,
 ) -> None:
@@ -189,14 +194,15 @@ def probe(
             )
             print("PREPARED_BOOT_FIXTURE_READY", boot, flush=True)
             return
-        cut("restore")
+        cut("restore-pre" if applying_pre else "restore")
         pending = run("restore", "restore-status", SPACE.hex(), "--key", "restore")
         assert pending["status"] == "applying" and pending["serial"] == 2
         slot = (
             root / "restore" / "staging" / "restore" / pending["operation"] / "0" / "0"
         )
-        assert member.read_bytes() == b"target"
-        assert slot.read_bytes() == b"work written after the last Save"
+        originals = b"work written after the last Save"
+        assert member.read_bytes() == (originals if applying_pre else b"target")
+        assert slot.read_bytes() == (b"target" if applying_pre else originals)
         original.write_bytes(b"existing private bytes")
         run("adopt", "init")
         cut("adopt-" + adoption_cut)
@@ -205,6 +211,8 @@ def probe(
                 {
                     "boot": boot,
                     "slot": str(slot),
+                    "live_inode": member.stat().st_ino,
+                    "slot_inode": slot.stat().st_ino,
                     "confirm": preview["confirm"],
                     "save": current["save"],
                     "inode": original.stat().st_ino,
@@ -289,10 +297,6 @@ def probe(
         )
         return
     slot = Path(saved["slot"])
-    displaced = slot.parent.parent / "displaced-for-check"
-    slot.rename(displaced)
-    slot.write_bytes(displaced.read_bytes())
-    assert slot.stat().st_ino != displaced.stat().st_ino
     restore = (
         "restore",
         SPACE.hex(),
@@ -301,6 +305,21 @@ def probe(
         "--confirm",
         saved["confirm"],
     )
+    if applying_pre:
+        assert member.stat().st_ino == saved["live_inode"]
+        assert slot.stat().st_ino == saved["slot_inode"]
+        done = run("restore", *restore)
+        assert done["status"] == "Done" and run("restore", *restore) == done
+        assert member.stat().st_ino == saved["slot_inode"]
+        assert slot.stat().st_ino == saved["live_inode"]
+        assert member.read_bytes() == b"target"
+        assert slot.read_bytes() == b"work written after the last Save"
+        print("CROSS_BOOT_APPLYING_PRE_PAIR_COMPLETED", saved["boot"], boot, flush=True)
+        return
+    displaced = slot.parent.parent / "displaced-for-check"
+    slot.rename(displaced)
+    slot.write_bytes(displaced.read_bytes())
+    assert slot.stat().st_ino != displaced.stat().st_ino
     if resume_applying:
         installed = member.stat().st_ino
         original = displaced.stat().st_ino
@@ -514,6 +533,7 @@ if __name__ == "__main__":
             adoption_cut=mode,
             prepared_only=sys.argv[2:] == ["--prepared-restore"],
             resume_applying=sys.argv[2:] == ["--resume-applying"],
+            applying_pre=sys.argv[2:] == ["--applying-pre"],
             restore_safety=sys.argv[2:]
             in (["--restore-safety"], ["--interrupt-safety"]),
             interrupt_safety=sys.argv[2:] == ["--interrupt-safety"],
