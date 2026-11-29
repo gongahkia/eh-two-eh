@@ -2,9 +2,10 @@
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Self
 
@@ -277,14 +278,32 @@ class RestoreRetentionStore(RestoreOperationStore):
                 if metadata._fixed_restore_ignore
                 else None
             )
-            with observe_attached(
+            observe = partial(
+                observe_attached,
                 evidence.claim,
                 evidence.seal,
                 limits=metadata._restore_observation_limits,
                 protected=metadata._protected_directories(),
-                fixed_rules=rules,
-                discover_rules=rules is not None,
-            ) as observed:
+            )
+            with ExitStack() as scans:
+                observed = scans.enter_context(
+                    observe(fixed_rules=rules, discover_rules=rules is not None)
+                )
+                if (
+                    metadata._fixed_restore_ignore
+                    and rules is None
+                    and isinstance(observed, ObservationRefused)
+                    and observed.code == "IgnoreUnsupported"
+                    and observed.detail == "only blank and comment lines supported"
+                ):
+                    target_inventory = retained_rules(
+                        target, metadata._files.read, include_inert=True
+                    )
+                    if target_inventory:
+                        rules = target_inventory
+                        observed = scans.enter_context(
+                            observe(fixed_rules=rules, discover_rules=True)
+                        )
                 if isinstance(observed, ObservationRefused):
                     if isinstance(observed.code, Code):
                         raise ContentError(observed.code, observed.detail)
@@ -294,7 +313,9 @@ class RestoreRetentionStore(RestoreOperationStore):
                     )
                 working = observed.snapshot
                 if rules is not None:
-                    before = retained_rules(working, observed.resolve)
+                    before = retained_rules(
+                        working, observed.resolve, include_inert=True
+                    )
                     try:
                         check_rule_visibility(
                             before,

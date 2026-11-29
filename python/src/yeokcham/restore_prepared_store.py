@@ -125,14 +125,16 @@ def _stage_inputs(
         raise ContentError(
             Code.INVALID_CONTENT, "restore observation limits for profile"
         )
-    rules = (
-        retained_rules(saved.target, metadata._files.read)
-        if metadata._fixed_restore_ignore
-        else None
-    )
-    prior = (
-        None if rules is None else retained_rules(saved.working, metadata._files.read)
-    )
+    rules = prior = None
+    if metadata._fixed_restore_ignore:
+        rules = retained_rules(saved.target, metadata._files.read)
+        prior = retained_rules(
+            saved.working, metadata._files.read, include_inert=rules is not None
+        )
+        if rules is None and prior is not None:
+            rules = retained_rules(
+                saved.target, metadata._files.read, include_inert=True
+            )
     return current, StageInputs(
         operation,
         attachment,
@@ -252,8 +254,8 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
         limits=inputs.limits,
     )
     if inputs.ignore_rules is not None and retained_rules(
-        checkpoint.working, resolve
-    ) != (inputs.before_rules or inputs.ignore_rules):
+        checkpoint.working, resolve, include_inert=True
+    ) != (inputs.ignore_rules if inputs.before_rules is None else inputs.before_rules):
         raise ContentError(
             Code.INTEGRITY, "restore rules are not retained in the working State"
         )

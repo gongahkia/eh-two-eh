@@ -413,7 +413,8 @@ def test_restore_hides_retained_working_leaf_without_moving_it(tmp_path):
         assert store.save_attached(SPACE, b"still-exact").snapshot == target.snapshot
 
 
-def test_restore_hides_directory_without_moving_any_member(tmp_path):
+@pytest.mark.parametrize("prior", [b"*.log\n", b"# inert rules\n"])
+def test_restore_hides_directory_without_moving_any_member(tmp_path, prior):
     with attached(tmp_path, store_type=ReboundRestoreStore) as (
         store,
         path,
@@ -423,7 +424,7 @@ def test_restore_hides_directory_without_moving_any_member(tmp_path):
         rule = work / ".yeokchamignore"
         rule.write_bytes(b"*.log\n/.aaa/\n")
         target = store.save_attached(SPACE, b"target")
-        rule.write_bytes(b"*.log\n")
+        rule.write_bytes(prior)
         hidden = work / ".aaa"
         nested = hidden / "nested"
         nested.mkdir(parents=True)
@@ -455,7 +456,10 @@ def test_restore_hides_directory_without_moving_any_member(tmp_path):
         assert store.save_attached(SPACE, b"filtered").snapshot == target.snapshot
 
 
-def test_restore_reveals_a_directory_only_when_its_native_name_is_absent(tmp_path):
+@pytest.mark.parametrize("target_rules", [b"*.log\n", b"# inert rules\n"])
+def test_restore_reveals_a_directory_only_when_its_native_name_is_absent(
+    tmp_path, target_rules
+):
     with attached(tmp_path, store_type=ReboundRestoreStore) as (
         store,
         path,
@@ -463,7 +467,7 @@ def test_restore_reveals_a_directory_only_when_its_native_name_is_absent(tmp_pat
         attachment,
     ):
         rule = work / ".yeokchamignore"
-        rule.write_bytes(b"*.log\n")
+        rule.write_bytes(target_rules)
         folder = work / ".aaa"
         member = folder / "f"
         folder.mkdir()
