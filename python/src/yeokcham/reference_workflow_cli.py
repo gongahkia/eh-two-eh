@@ -48,7 +48,7 @@ def _keys(command: argparse.ArgumentParser) -> None:
 
 
 def configure[P: argparse.ArgumentParser](
-    commands: argparse._SubParsersAction[P],
+    commands: argparse._SubParsersAction[P], *, explicit: bool
 ) -> None:
     status = commands.add_parser(
         "workflow-status", help="show the accepted State or preview exact selections"
@@ -73,14 +73,15 @@ def configure[P: argparse.ArgumentParser](
         "workflow-seed",
         help="initialize the agreed public basis from an exact local Save",
     )
-    seed.add_argument("space", type=WorkspaceId.from_hex)
+    space = "space" if explicit else "--space"
+    seed.add_argument(space, type=WorkspaceId.from_hex)
     seed.add_argument("--save", required=True, type=int)
     seed.add_argument("--record", required=True, type=RecordId.from_hex)
     reserve = commands.add_parser(
         "workflow-reserve",
         help="reserve a Save projection and return exact signing bytes",
     )
-    reserve.add_argument("space", type=WorkspaceId.from_hex)
+    reserve.add_argument(space, type=WorkspaceId.from_hex)
     reserve.add_argument("--save", required=True, type=int)
     reserve.add_argument("--topic", required=True, type=TopicId.from_hex)
     reserve.add_argument("--previous", type=RecordId.from_hex)
@@ -96,7 +97,7 @@ def configure[P: argparse.ArgumentParser](
         "workflow-publish",
         help="finish a previously reserved publication with an external signature",
     )
-    sign.add_argument("space", type=WorkspaceId.from_hex)
+    sign.add_argument(space, type=WorkspaceId.from_hex)
     sign.add_argument("--author", required=True, type=bytes.fromhex)
     provider = sign.add_mutually_exclusive_group(required=True)
     provider.add_argument("--signature", type=Path)

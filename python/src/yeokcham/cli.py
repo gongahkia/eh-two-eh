@@ -15,6 +15,7 @@ from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
 from .attachment_writer import AttachmentReceipt
+from .authority_bundle import EpochId
 from .copy_out_applying_store import PausedCopyOut
 from .copy_out_cleanup_store import DeferredCopyOutCleanup
 from .copy_out_completed_store import PausedCopyOutCompletion, PausedCopyOutResult
@@ -161,6 +162,20 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
         options = attach.add_mutually_exclusive_group()
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
+        clone = commands.add_parser(
+            "clone", help="verify signed history and check out an accepted revision"
+        )
+        clone.add_argument("source", metavar="SOURCE")
+        clone.add_argument("directory", type=Path)
+        clone.add_argument("--repository-id", type=RepositoryId.from_hex, required=True)
+        clone.add_argument("--root", type=bytes.fromhex, required=True)
+        clone.add_argument("--epoch", type=EpochId.from_hex, required=True)
+        clone.add_argument("--record", type=RecordId.from_hex, required=True)
+        clone.add_argument("--policy", type=RecordId.from_hex, required=True)
+        clone.add_argument("--ca-file", type=Path)
+        options = clone.add_mutually_exclusive_group()
+        options.add_argument("--key", type=os.fsencode)
+        options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
     command("save", "save the attached working directory", key=True, auto_key=True)
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
@@ -293,7 +308,7 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
         default=[],
         metavar=("STORE", "REPOSITORY"),
     )
-    reference_workflow_cli.configure(commands)
+    reference_workflow_cli.configure(commands, explicit=explicit)
     for sub in commands.choices.values():
         sub.add_argument(
             "--json",
@@ -1118,13 +1133,26 @@ def main(argv: list[str] | None = None) -> int:
     versioned = "--json" in tokens
     try:
         args = _parse(tokens, versioned, explicit)
-        if not explicit and args.command in ("init", "attach"):
+        if not explicit and args.command in ("init", "attach", "clone"):
             if args.command == "init":
                 context, result = cli_context.initialize(args.directory)
-            else:
+            elif args.command == "attach":
                 key = args.key if args.key is not None else b"yeokcham/cli/continue/v1"
                 context, result = cli_context.continue_save(
                     args.directory, args.source, key
+                )
+            else:
+                key = args.key if args.key is not None else b"yeokcham/cli/clone/v1"
+                context, result = cli_context.clone(
+                    args.directory,
+                    args.source,
+                    repository=args.repository_id,
+                    record=args.record,
+                    authority=args.root,
+                    epoch=args.epoch,
+                    policy=args.policy,
+                    ca_file=args.ca_file,
+                    key=key,
                 )
             args.repository, args.space = context.repository, context.space
             with GovernedWorkflowReader.open(

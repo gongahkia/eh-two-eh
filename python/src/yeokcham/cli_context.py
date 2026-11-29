@@ -14,11 +14,13 @@ from . import codec
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
 from .attachment_writer import _RENAME_NOREPLACE, _native_errors
+from .authority_bundle import EpochId
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
-from .identities import RepositoryId, WorkspaceId
+from .identities import RecordId, RepositoryId, WorkspaceId
 from .object_files import StoreError, checked_path, private_stat
 from .observation import _components, _fd, _stamp
+from .reference_incremental_io import open_incremental
 from .save_reference import SaveReference, verify_reference
 
 PROFILE = "governed-workflow"
@@ -307,14 +309,9 @@ def initialize(path: Path) -> tuple[Context, dict[str, object]]:
 def continue_save(
     path: Path, source: SaveReference, key: bytes
 ) -> tuple[Context, dict[str, object]]:
-    source_context = for_save(source)
-    root = path.parent.resolve(strict=True) / path.name
-    if root.is_symlink():
-        raise StoreError("DestinationExists", "choose an absent destination directory")
-    _project_root(root)
-    context, token = _reserve_root(root, source.repository)
-    staging = source_context.store.parent / "stage"
-    _private_directory(staging)
+    for_save(source)
+    context, token, staging = _checkout(path, source.repository)
+    root = context.root
     with GovernedWorkflowStore.open(context.store, context.repository) as store:
         receipt = store.attach_save(
             context.space,
@@ -333,5 +330,72 @@ def continue_save(
         "space": context.space.hex(),
         "save": 0,
         "state": source.state.hex(),
+        "claim": receipt.claim.hex(),
+    }
+
+
+def _checkout(
+    path: Path, repository: RepositoryId
+) -> tuple[Context, AttachmentToken, Path]:
+    if path.name in ("", ".."):
+        raise ValueError("give an absent destination below an existing parent")
+    root = path.parent.resolve(strict=True) / path.name
+    if root.is_symlink() or (
+        root.exists() and (not root.is_dir() or _marker(root) is None)
+    ):
+        raise StoreError("DestinationExists", "choose an absent destination directory")
+    _project_root(root)
+    context, token = _reserve_root(root, repository)
+    staging = context.store.parent / "stage"
+    _private_directory(staging)
+    return context, token, staging
+
+
+def clone(
+    path: Path,
+    source: str,
+    *,
+    repository: RepositoryId,
+    record: RecordId,
+    authority: bytes,
+    epoch: EpochId,
+    policy: RecordId,
+    ca_file: Path | None,
+    key: bytes,
+) -> tuple[Context, dict[str, object]]:
+    context, token, staging = _checkout(path, repository)
+    if not context.store.exists():
+        _initialize_store(context)
+    root = context.root
+    with GovernedWorkflowStore.open(context.store, context.repository) as store:
+        with open_incremental(source, ca_file=ca_file) as (header, fetch):
+            store.receive_incremental(
+                header,
+                fetch,
+                root=authority,
+                record=record,
+                epoch=epoch,
+                policy=policy,
+            )
+        receipt = store.attach_checkout(
+            context.space,
+            record,
+            parent=root.parent,
+            staging=staging,
+            leaf=os.fsencode(root.name),
+            key=key,
+            token=token,
+        )
+        store.enroll_rebind(context.space)
+        store.register_managed(context.space)
+    with GovernedWorkflowReader.open(context.store, context.repository) as reader:
+        initial = reader.history(context.space, limit=1)[0]
+    return context, {
+        "status": "Cloned",
+        "path": str(root),
+        "space": context.space.hex(),
+        "record": record.hex(),
+        "save": 0,
+        "state": initial.snapshot.hex(),
         "claim": receipt.claim.hex(),
     }

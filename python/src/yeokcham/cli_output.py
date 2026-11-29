@@ -142,7 +142,7 @@ def human(command: str, result: Fields, space: str) -> Iterator[str]:
             yield from _diff(result)
         case "restore-plan":
             yield from _restore_preview(result, space)
-        case "save" | "init" | "attach":
+        case "save" | "init" | "attach" | "clone":
             yield f"{result['status']}: Save #{result['save']}"
             yield str(result["state"])
             if result.get("path"):

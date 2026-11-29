@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
+from test_contextual_cli import invoke, result
 from test_public_projection import state
 from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE, attached
@@ -234,6 +235,43 @@ def test_governed_exchange_binds_the_review_cut_and_policy_chain(tmp_path, count
     )
     assert cli(destination, *receive, profile=profile)["record"] == record.hex()
     assert cli(destination, "space-list", profile=profile)["spaces"] == []
+    if count == 2:
+        projects = tmp_path / "projects"
+        projects.mkdir(mode=0o700)
+        work, state_dir = projects / "peer", tmp_path / "peer-state"
+        clone_args = (
+            "clone",
+            str(bundle),
+            str(work),
+            "--repository-id",
+            REPO.hex(),
+            "--root",
+            root.public_key.hex(),
+            "--epoch",
+            epoch.hex(),
+            "--record",
+            record.hex(),
+            "--policy",
+        )
+        denied = invoke(tmp_path, state_dir, *clone_args, policy.identity.hex(), code=1)
+        assert b"pinned policy" in denied.stderr and not work.exists()
+        received = result(
+            tmp_path, state_dir, *clone_args, active_policy.identity.hex()
+        )
+        assert received["record"] == record.hex()
+        assert sorted(item.name for item in work.iterdir()) == [
+            ".yeokcham-v2",
+            "a",
+            "b",
+            "base",
+        ]
+        (work / "scratch").write_bytes(b"receiver private work")
+        assert (
+            result(tmp_path, state_dir, *clone_args, active_policy.identity.hex())
+            == received
+        )
+        assert (work / "scratch").read_bytes() == b"receiver private work"
+        assert result(work, state_dir, "status")["accepted"]["record"] == record.hex()
     with GovernedWorkflowStore.open(destination, REPO) as clone:
 
         def no_private_bytes(_, raw):
