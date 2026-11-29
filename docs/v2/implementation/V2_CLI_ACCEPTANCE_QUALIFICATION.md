@@ -86,12 +86,24 @@ The Python suite collected 1,415 tests. The audit matched all 1,415 results
 across twelve groups, with zero duplicates, failures, errors or skips.
 Ruff lint and format, strict mypy, and documentation link checks passed.
 
-## Independent usability
+## Live collaboration and independent usability
 
-The terminal walkthrough and the mixed collaboration fixture were scripted.
-The owner volunteered to try the Quickstart. Feedback from that independent
-walkthrough and a live operator exercise with two headless participants are
-still open against the fixed acceptance criteria.
+The owner completed a guided live trial on the same CLI source as the tested
+candidate. Two headless participants cloned into separate Spaces and offered
+signed revisions that changed the same text and binary files. The operator
+published a note from a Save, previewed both overlapping revisions, recorded
+an approval for Alpha and accepted it. The accepted record advanced only
+after the explicit acceptance command.
+
+Readback matched the accepted State to Alpha's preview and confirmed that
+both worker variants and all three private files survived. It also verified
+that the operator's published revision contained only the note change and
+that the accepted State still contained the original note.
+
+The terminal showed the conflicting filenames in hex and required a Python
+command to write signing bytes from the preview before acceptance. These
+were observed during the guided session. The independent Quickstart
+walkthrough for Save, diff and restore preview is still open.
 
 Whole-history backup installation covers the linear private Save projection
 and matching governed checkpoints. The CLI recovers individual exact Saves
