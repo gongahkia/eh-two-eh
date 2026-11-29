@@ -2,10 +2,11 @@
 
 import argparse
 import json
-import shlex
 import sys
 from collections.abc import Iterator
 from typing import Never, cast
+
+from .terminal import Terminal, cells
 
 Fields = dict[str, object]
 
@@ -63,39 +64,60 @@ def _rows(value: object) -> list[Fields]:
     return cast(list[Fields], value)
 
 
-def _status(result: Fields) -> Iterator[str]:
+def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
     attached = cast(Fields, result["attachment"])
-    yield f"Space {result['space']}"
+    yield from _identity("Space", result["space"], terminal)
     if attached["path"]:
-        yield _safe(attached["path"])
+        yield from terminal.wrap(_safe(attached["path"]))
     cursor = cast(Fields | None, result["cursor"])
     yield (
-        "Saved: —" if cursor is None else f"Saved: #{cursor['save']}  {cursor['state']}"
+        "Saved: —"
+        if cursor is None
+        else f"Saved: #{cursor['save']}  {str(cursor['state'])[:12]}"
     )
     pending = result["pending_saves"]
     if pending:
-        yield f"Pending: {pending} Save request(s) for the current history position"
+        yield from terminal.wrap(
+            f"Pending: {pending} Save request(s) for the current history position"
+        )
     managed = cast(Fields | None, result["managed"])
     if managed:
         yield f"Automatic Saves: {_safe(managed['status']).lower()}"
         if managed.get("failure"):
-            yield "Blocked: " + _safe(managed["failure"])
+            for line in terminal.wrap("Blocked: " + _safe(managed["failure"])):
+                yield terminal.paint(line, "1;31")
     accepted = cast(Fields | None, result["accepted"])
     if accepted:
-        yield f"Accepted: {accepted['record']}"
+        yield from _identity("Accepted", accepted["record"], terminal)
         if len(cast(list[str], accepted["heads"])) > 1:
-            yield "Shared history has multiple accepted heads. See workflow-status."
+            yield from terminal.wrap(
+                "Shared history has multiple accepted heads. See workflow-status."
+            )
     else:
         yield "Accepted: —"
     if attached["path"] and attached["placement"] != "MatchingDestination":
-        yield f"Blocked: {attached['placement']}. See rebind-status."
+        for line in terminal.wrap(
+            f"Blocked: {attached['placement']}. See rebind-status."
+        ):
+            yield terminal.paint(line, "1;31")
     restore = cast(Fields | None, result["restore"])
     if restore:
         yield f"Restore #{restore['target_save']}: {restore['phase']}"
         if restore["reason"]:
-            yield f"Blocked: {_safe(restore['reason'])}"
-        yield f"Inspect with restore-status --key-hex {restore['key_hex']}"
-    yield "Working files can change after the last Save or check."
+            for line in terminal.wrap(f"Blocked: {_safe(restore['reason'])}"):
+                yield terminal.paint(line, "1;31")
+        yield "Inspect the restore"
+        yield from terminal.shell(
+            [
+                "yeokcham-v2",
+                "restore-status",
+                "--space",
+                str(result["space"]),
+                "--key-hex",
+                str(restore["key_hex"]),
+            ]
+        )
+    yield from terminal.wrap("Working files can change after the last Save or check.")
 
 
 def _diff(result: Fields) -> Iterator[str]:
@@ -121,17 +143,22 @@ def _diff(result: Fields) -> Iterator[str]:
         yield f"Next page: --after-path-hex {result['next_after_path_hex']}"
 
 
-def _restore_preview(result: Fields, space: str) -> Iterator[str]:
-    yield f"Restore Save #{result['target']} preview"
+def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
+    yield terminal.paint(f"Restore Save #{result['target']} preview", "1;36")
     if result["actions"]:
         for row in _rows(result["actions"]):
-            yield f"  {row['kind']:<12} {_safe(row['path'])}"
+            label = f"  {row['kind']:<12} "
+            yield from terminal.wrap(
+                _safe(row["path"]), prefix=label, continuation=" " * len(label)
+            )
     else:
         yield "No path changes."
-    yield f"Working State kept: {result['retained_working_state']}"
-    yield f"Restore operation: {result['operation']}"
+    yield from _identity(
+        "Working State kept", result["retained_working_state"], terminal
+    )
+    yield from _identity("Restore operation", result["operation"], terminal)
     yield "To apply the preview, run:"
-    yield shlex.join(
+    yield from terminal.shell(
         [
             "yeokcham-v2",
             "restore",
@@ -145,29 +172,76 @@ def _restore_preview(result: Fields, space: str) -> Iterator[str]:
     )
 
 
-def human(command: str, result: Fields, space: str) -> Iterator[str]:
+def _identity(label: str, value: object, terminal: Terminal) -> Iterator[str]:
+    text = _safe(value)
+    if cells(label) + cells(text) + 2 <= terminal.columns:
+        yield f"{label}: {text}"
+    else:
+        yield f"{label}:"
+        # Keep an exact ID or handoff reference as one copyable token.
+        yield text
+
+
+def _history(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
+    yield from _identity("History for Space", space, terminal)
+    rows = _rows(result["saves"])
+    if not rows:
+        yield "No Saves yet."
+        return
+    visible = {cast(int, row["save"]) for row in rows}
+    lanes: list[int | None] = []
+    for row in sorted(rows, key=lambda item: cast(int, item["save"]), reverse=True):
+        save, parent = cast(int, row["save"]), cast(int | None, row["parent"])
+        if save not in lanes:
+            if None in lanes:
+                lanes[lanes.index(None)] = save
+            else:
+                lanes.append(save)
+        lane = lanes.index(save)
+        current = save == result["cursor"]
+        marker = "|>" if current else "o"
+        gutter = ["|  " if occupied is not None else "   " for occupied in lanes]
+        gutter[lane] = f"{marker:<3}"
+        compact = len(gutter) * 3 > terminal.columns // 3
+        prefix = f"{marker:<3}" if compact else "".join(gutter)
+        origin = f" <- #{parent}" if parent is not None else ""
+        state = str(row["state"])[:12]
+        tail = f"#{save}{origin}  {state}" + ("  current" if current else "")
+        for line in terminal.wrap(tail, prefix=prefix, continuation=" " * len(prefix)):
+            yield terminal.paint(line, "1;36") if current else line
+
+        if parent in visible and parent in lanes:
+            target = lanes.index(parent)
+            start, end = sorted((lane, target))
+            if not compact:
+                for column in range(start, end):
+                    gutter[column] = gutter[column][0] + "--"
+                gutter[target] = "+--" if target == start else "+  "
+                gutter[lane] = "/  " if lane == end else "\\--"
+                yield terminal.paint("".join(gutter).rstrip(), "2")
+            lanes[lane] = None
+        else:
+            lanes[lane] = parent if parent in visible else None
+        while lanes and lanes[-1] is None:
+            lanes.pop()
+
+
+def human(
+    command: str, result: Fields, space: str, terminal: Terminal
+) -> Iterator[str]:
     match command:
         case "status":
-            yield from _status(result)
+            yield from _status(result, terminal)
         case "history":
-            yield f"Save history for Space {space}"
-            yield "Save  Parent  State"
-            for row in _rows(result["saves"]):
-                sequence = row["save"]
-                marker = "*" if sequence == result["cursor"] else " "
-                parent = "—" if row["parent"] is None else str(row["parent"])
-                yield f"{marker}{sequence!s:<5} {parent:<6} {row['state']}"
-            if not result["saves"]:
-                yield "No Saves yet."
+            yield from _history(result, space, terminal)
         case "diff":
             yield from _diff(result)
         case "restore-plan":
-            yield from _restore_preview(result, space)
+            yield from _restore_preview(result, space, terminal)
         case "save" | "init" | "attach" | "clone":
-            yield f"{result['status']}: Save #{result['save']}"
-            yield str(result["state"])
+            yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):
-                yield _safe(result["path"])
+                yield from terminal.wrap(_safe(result["path"]))
         case "backup":
             yield _safe(result["status"])
             for key in (
@@ -178,18 +252,22 @@ def human(command: str, result: Fields, space: str) -> Iterator[str]:
                 "retained_working_state",
             ):
                 if key in result:
-                    yield f"{key.replace('_', ' ').capitalize()}: {_safe(result[key])}"
+                    yield from _identity(
+                        key.replace("_", " ").capitalize(), result[key], terminal
+                    )
             for saved in (
                 cast(list[str], result.get("saves", []))
                 if isinstance(result.get("saves"), list)
                 else ()
             ):
-                yield f"Reference: {saved}"
+                yield from _identity("Reference", saved, terminal)
         case _:
             for label, value in result.items():
                 if value is not None:
-                    yield f"{label.replace('_', ' ').capitalize()}: {_safe(value)}"
+                    yield from terminal.wrap(
+                        f"{label.replace('_', ' ').capitalize()}: {_safe(value)}"
+                    )
     if result.get("reference"):
-        yield f"Reference: {result['reference']}"
+        yield from _identity("Reference", result["reference"], terminal)
     if result.get("base"):
-        yield f"Starting point: {result['base']}"
+        yield from _identity("Starting point", result["base"], terminal)

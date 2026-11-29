@@ -57,6 +57,7 @@ from .restore_operation_store import RestoreOperation, _at_serial, _lookup_opera
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
 from .save_reference import SaveReference, references, verify_reference
+from .terminal import Terminal
 
 JsonLine = dict[str, object]
 
@@ -1266,7 +1267,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         space = getattr(args, "space", None)
         for line in cli_output.human(
-            args.command, result, "" if space is None else space.hex()
+            args.command,
+            result,
+            "" if space is None else space.hex(),
+            Terminal.detect(),
         ):
             print(line)
     return int(paused or choice)
