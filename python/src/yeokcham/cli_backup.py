@@ -16,6 +16,7 @@ from .archive_install import ArchivedPeerHistory, install_archive_history
 from .archive_receipt import (
     ArchiveCompletion,
     recover_archived_restore,
+    recover_archived_save,
     verify_completed_history_coverage,
 )
 from .archive_recovery_key import (
@@ -85,6 +86,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     recover.add_argument("--policy", type=RecordId.from_hex)
     recover.add_argument("--operation", type=RestoreOperationId.from_hex)
     recover.add_argument("--state", type=SnapshotId.from_hex)
+    recover.add_argument("--save", type=SaveReference.parse, metavar="REFERENCE")
     purge.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
     purge.add_argument("--archive-key", type=os.fsencode, required=True)
     purge.add_argument(
@@ -277,19 +279,35 @@ def _recover(
         )
     if (args.operation is None) != (args.state is None):
         raise ValueError("recover a displaced State with both --operation and --state")
-    if args.operation is not None and args.peer_checkpoint is not None:
-        raise ValueError("recover a displaced State separately from peer history")
+    selective = args.operation is not None or args.save is not None
+    if args.operation is not None and args.save is not None:
+        raise ValueError("choose one exact Save or one retained restore State")
+    if selective and args.peer_checkpoint is not None:
+        raise ValueError("recover a selected State separately from peer history")
     cli_context._private_directory(cli_context.state_root())
     cli_context._private_directory(context.store.parent)
-    if args.operation is not None:
-        rescued = recover_archived_restore(
-            operation=args.operation, snapshot=args.state, **recover_input
-        )
+    if selective:
+        if args.save is not None:
+            source = args.save
+            require(
+                source.repository == args.repository
+                and any(
+                    row.capture == source.capture and row.state == source.state
+                    for row in history.saves
+                ),
+                Code.UNAVAILABLE,
+                "exact Save is absent from this archive",
+            )
+            rescued = recover_archived_save(capture=source.capture, **recover_input)
+            selection = b"save\0" + hashlib.sha256(source.fork_key()).digest()
+        else:
+            rescued = recover_archived_restore(
+                operation=args.operation, snapshot=args.state, **recover_input
+            )
+            selection = args.operation.raw + rescued.state.raw
         if not context.store.exists():
             cli_context._initialize_store(context)
-        operation = (
-            b"yeokcham/cli/rescued-state/v1\0" + args.operation.raw + rescued.state.raw
-        )
+        operation = b"yeokcham/cli/rescued-state/v1\0" + selection
         space = WorkspaceId(hashlib.sha256(operation).digest()[:16])
         with GovernedWorkflowStore.open(context.store, args.repository) as store:
             store.register_workspace(space)
@@ -301,7 +319,9 @@ def _recover(
                 key=operation,
             )
         return {
-            "status": "Recovered working State",
+            "status": "Recovered Save"
+            if args.save is not None
+            else "Recovered working State",
             "reference": str(
                 SaveReference(args.repository, saved.capture, saved.snapshot)
             ),

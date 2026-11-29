@@ -4,7 +4,9 @@ import base64
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 
@@ -88,6 +90,36 @@ def test_backup_replays_and_installs_a_managed_history_from_independent_storage(
     key_file = offline / "key"
     with signer(tmp_path) as (socket, public):
         options = create_options(key_file, socket, public)
+        cut = """
+import os, signal, sys
+from yeokcham import cli_backup
+from yeokcham.cli import main
+original = cli_backup.write_archive
+def interrupted(*args):
+    original(*args)
+    os.kill(os.getpid(), signal.SIGKILL)
+cli_backup.write_archive = interrupted
+main(sys.argv[1:])
+"""
+        worker = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                cut,
+                "backup",
+                "create",
+                str(archive),
+                *options,
+            ],
+            cwd=work,
+            env={**os.environ, "XDG_STATE_HOME": str(state)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert worker.returncode == -signal.SIGKILL and archive.is_dir(), worker.stderr
         created = result(work, state, "backup", "create", str(archive), *options)
         (work / "story").write_bytes(b"after the archive")
         result(work, state, "save", "--key", "after")
@@ -131,7 +163,7 @@ def test_purge_requires_quiescence_and_the_displaced_state_recovers_as_a_save(tm
     work, _, state = project(tmp_path)
     result(work, state, "init")
     (work / "story").write_bytes(b"second version\n")
-    result(work, state, "save", "--key", "second")
+    saved = result(work, state, "save", "--key", "second")
     (work / "story").write_bytes(b"displaced private edit")
     preview = result(work, state, "restore", "0", "--key", "back")
     result(work, state, "restore", "--key", "back", "--confirm", preview["confirm"])
@@ -180,3 +212,17 @@ def test_purge_requires_quiescence_and_the_displaced_state_recovers_as_a_save(tm
     result(tmp_path, fresh, "attach", str(dest), "--from", recovered["reference"])
     assert (dest / "story").read_bytes() == b"displaced private edit"
     assert (work / "story").read_bytes() == b"first\n"
+
+    earlier = result(
+        tmp_path,
+        fresh,
+        "backup",
+        "recover",
+        str(archive),
+        *pins,
+        "--save",
+        saved["reference"],
+    )
+    copy = work.with_name("older-save")
+    result(tmp_path, fresh, "attach", str(copy), "--from", earlier["reference"])
+    assert (copy / "story").read_bytes() == b"second version\n"
