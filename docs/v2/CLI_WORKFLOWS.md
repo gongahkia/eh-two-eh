@@ -10,7 +10,8 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   automatic checks, accepted history and any recorded restore. Working files
   can change after a Save or check.
 - `history [--space ID]` draws the parent graph for the displayed Saves,
-  newest first. The `|>` flag marks the current Save. `diff A B` compares
+  newest first. A gold-and-cyan pennant marks the current Save in color
+  on a UTF-8 terminal. The plain graph uses `|>`. `diff A B` compares
   exact Save numbers in the selected Space. Both operands can also be exact
   references. Bounded UTF-8 text has a unified diff. Runs of matching text
   on both sides of a change are marked `-~` and `+~`, including blocks

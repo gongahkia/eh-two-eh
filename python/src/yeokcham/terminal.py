@@ -23,6 +23,7 @@ def cells(text: str) -> int:
 class Terminal:
     columns: int
     color: bool = False
+    utf8: bool = True
 
     @classmethod
     def detect(cls) -> "Terminal":
@@ -37,7 +38,8 @@ class Terminal:
             and "NO_COLOR" not in os.environ
             and os.environ.get("TERM") != "dumb"
         )
-        return cls(columns, color)
+        utf8 = (sys.stdout.encoding or "").lower().replace("-", "") == "utf8"
+        return cls(columns, color, utf8)
 
     def paint(self, text: str, style: str) -> str:
         return f"\x1b[{style}m{text}\x1b[0m" if self.color and text else text

@@ -192,9 +192,27 @@ def _history(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
     rows = _rows(result["saves"])
     visible = {cast(int, row["save"]) for row in rows}
     cursor = result["cursor"]
+    pennant = terminal.color and terminal.utf8
+    flag, arrow = ("▐▀▀▘", "←") if pennant else ("|>", "<-")
+    rail, node, horizontal, crossing = (
+        ("│", "○", "─", "┼") if pennant else ("|", "o", "-", "|")
+    )
+    left_turn, left_join, right_turn, right_join = (
+        ("╯", "├", "╰", "┤") if pennant else ("/", "+", "\\", "+")
+    )
+    lane_width = 4 if pennant else 3
+
+    def mark_current(line: str) -> str:
+        if not pennant:
+            return terminal.paint(line, "1;36")
+        artwork = terminal.paint("▐", "33") + terminal.paint("▀▀▘", "36")
+        return line.replace(flag, artwork, 1).replace(
+            " current", terminal.paint(" current", "36"), 1
+        )
+
     if cursor is not None and cursor not in visible:
-        for line in terminal.wrap(f"|> #{cursor}  current (outside this page)"):
-            yield terminal.paint(line, "1;36")
+        for line in terminal.wrap(f"{flag} #{cursor}  current (outside this page)"):
+            yield mark_current(line)
     if not rows:
         yield "No Saves on this page." if cursor is not None else "No Saves yet."
         return
@@ -208,25 +226,37 @@ def _history(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
                 lanes.append(save)
         lane = lanes.index(save)
         current = save == cursor
-        marker = "|>" if current else "o"
-        gutter = ["|  " if occupied is not None else "   " for occupied in lanes]
-        gutter[lane] = f"{marker:<3}"
-        compact = len(gutter) * 3 > terminal.columns // 3
-        prefix = f"{marker:<3}" if compact else "".join(gutter)
-        origin = f" <- #{parent}" if parent is not None else ""
+        marker = flag if current else node
+        gutter = [
+            (rail if occupied is not None else "").ljust(lane_width)
+            for occupied in lanes
+        ]
+        gutter[lane] = marker.ljust(lane_width)
+        compact = len(gutter) * lane_width > terminal.columns // 3
+        prefix = gutter[lane] if compact else "".join(gutter)
+        if pennant:
+            prefix = prefix.rstrip().ljust(lane_width) + " "
+        origin = f" {arrow} #{parent}" if parent is not None else ""
         state = str(row["state"])[:12]
         tail = f"#{save}{origin}  {state}" + ("  current" if current else "")
         for line in terminal.wrap(tail, prefix=prefix, continuation=" " * len(prefix)):
-            yield terminal.paint(line, "1;36") if current else line
+            yield mark_current(line) if current else line
 
         if parent in visible and parent in lanes:
             target = lanes.index(parent)
             start, end = sorted((lane, target))
             if not compact:
+                line = horizontal * (lane_width - 1)
                 for column in range(start + 1, end):
-                    gutter[column] = "|--" if lanes[column] is not None else "---"
-                gutter[target] = "+--" if target == start else "+  "
-                gutter[lane] = "/  " if lane == end else "\\--"
+                    gutter[column] = (
+                        crossing if lanes[column] is not None else horizontal
+                    ) + line
+                if target == start:
+                    gutter[target] = left_join + line
+                    gutter[lane] = left_turn.ljust(lane_width)
+                else:
+                    gutter[lane] = right_turn + line
+                    gutter[target] = right_join.ljust(lane_width)
                 yield terminal.paint("".join(gutter).rstrip(), "2")
             lanes[lane] = None
         else:

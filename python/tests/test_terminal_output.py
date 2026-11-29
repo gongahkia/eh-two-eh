@@ -24,9 +24,27 @@ def test_history_draws_both_children_and_flags_the_current_save():
     assert output[-2:] == ["Reference:", result["reference"]]
     assert all(cells(line) <= 48 for line in output[:-1])
 
+    pennant = "\x1b[33m▐\x1b[0m\x1b[36m▀▀▘\x1b[0m"
+    colored = list(human("history", result, "1" * 32, Terminal(48, color=True)))
+    assert f"{pennant} #2 ← #0  cccccccccccc \x1b[36m current\x1b[0m" in colored
+    assert "│   ○ #1 ← #0  bbbbbbbbbbbb" in colored
+    assert "\x1b[2m├───╯\x1b[0m" in colored
+    assert "○    #0  aaaaaaaaaaaa" in colored
+
+    narrow = list(human("history", result, "1" * 32, Terminal(23, color=True)))
+    assert any(line.startswith(f"{pennant} #2 ← #0") for line in narrow)
+    assert any(line.startswith("○    #1 ← #0") for line in narrow)
+
+    ascii_only = list(human("history", result, "1" * 32, Terminal(48, True, False)))
+    assert "\x1b[1;36m|> #2 <- #0  cccccccccccc  current\x1b[0m" in ascii_only
+    assert all(line.isascii() for line in ascii_only)
+
     page = result | {"saves": [{"save": 1, "parent": 0, "state": "b" * 64}]}
     assert "|> #2  current (outside this page)" in list(
         human("history", page, "1" * 32, Terminal(48))
+    )
+    assert f"{pennant} #2 \x1b[36m current\x1b[0m (outside this page)" in list(
+        human("history", page, "1" * 32, Terminal(48, color=True))
     )
 
 
