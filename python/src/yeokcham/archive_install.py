@@ -3,28 +3,30 @@
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, closing, contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import _observation_linux as linux
-from . import (
-    archive_workflow_schema,
-    governed_workflow_schema,
-    review_composed_schema,
-    review_workflow_schema,
-)
+from . import governed_workflow_schema
 from .archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId
-from .archive_receipt import ArchiveCompletion, _recover_archive
+from .archive_image import archive_image
+from .archive_receipt import ArchiveCompletion, recover_archive_objects
 from .attachment_writer import _RENAME_NOREPLACE
 from .authority_bundle import AuthorityBundle, EpochId
 from .detached_store import DetachedStore, SpaceState
 from .errors import Code, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
-from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
-from .object_files import StoreError, check_runtime, checked_path
+from .identities import (
+    CaptureId,
+    RecordId,
+    RepositoryId,
+    SnapshotId,
+    StoredObjectId,
+    WorkspaceId,
+)
+from .object_files import check_runtime, checked_path
 from .observation import _binding, _components, _fd, _recheck_binding
-from .private_schema import APPLICATION_ID, schema_rows
 from .private_store import CaptureResult, _arguments
 from .reference_history import (
     HistoryControl,
@@ -127,7 +129,11 @@ def _install_drafts(store: DetachedStore, drafts: list[_ArchivedDraft]) -> None:
             store.close_draft(saved.before.workspace, saved.key)
 
 
-def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
+def _history(
+    db: sqlite3.Connection,
+    expected: ArchiveHistory,
+    objects: set[StoredObjectId] | None = None,
+) -> _History:
     spaces = []
     requests = []
     saves = []
@@ -170,7 +176,10 @@ def _history(db: sqlite3.Connection, expected: ArchiveHistory) -> _History:
             )
             if phase == "pending":
                 require(
-                    snapshot in covered,
+                    snapshot in covered
+                    or (
+                        objects is not None and StoredObjectId(snapshot.raw) in objects
+                    ),
                     Code.UNSUPPORTED,
                     "pending Save State is outside verified archive coverage",
                 )
@@ -305,41 +314,9 @@ def _read_image(
     repo: RepositoryId,
     expected: ArchiveHistory,
     peer: ArchivedPeerHistory | None = None,
+    objects: set[StoredObjectId] | None = None,
 ) -> _History:
-    profiles = {
-        module.PROFILE: module.expected_schema
-        for module in (
-            archive_workflow_schema,
-            governed_workflow_schema,
-            review_workflow_schema,
-            review_composed_schema,
-        )
-    }
-    with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-        db.deserialize(raw)
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA query_only=ON")
-        require(
-            db.execute("PRAGMA application_id").fetchone() == (APPLICATION_ID,)
-            and db.execute("PRAGMA user_version").fetchone() == (2,),
-            Code.UNSUPPORTED,
-            "archive is not a qualified SQLite image",
-        )
-        found = db.execute("SELECT singleton,id,profile FROM repository").fetchall()
-        require(
-            len(found) == 1
-            and found[0][:2] == (1, repo.raw)
-            and found[0][2] in profiles
-            and tuple(schema_rows(db)) == profiles[found[0][2]](),
-            Code.UNSUPPORTED,
-            "archive SQLite profile or repository differs",
-        )
-        require(
-            db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-            and db.execute("PRAGMA foreign_key_check").fetchone() is None,
-            Code.INTEGRITY,
-            "archive SQLite image is inconsistent",
-        )
+    with archive_image(raw, repo) as (db, profile):
         require(
             db.execute("SELECT 1 FROM restore_active_owner LIMIT 1").fetchone() is None,
             Code.UNSUPPORTED,
@@ -347,12 +324,12 @@ def _read_image(
         )
         if peer is not None:
             require(
-                found[0][2] == governed_workflow_schema.PROFILE,
+                profile == governed_workflow_schema.PROFILE,
                 Code.UNSUPPORTED,
                 "governed recovery requires a governed archive image",
             )
             _verify_peer(db, repo, peer)
-        return _history(db, expected)
+        return _history(db, expected, objects)
 
 
 def install_archive_history(
@@ -372,7 +349,7 @@ def install_archive_history(
     destination = checked_path(destination)
     check_runtime(destination)
     repository = expected_completion.scope.repository
-    _, objects, image = _recover_archive(
+    _, objects, image = recover_archive_objects(
         expected_completion=expected_completion,
         trusted_receipt_key=trusted_receipt_key,
         signature=signature,
@@ -382,17 +359,15 @@ def install_archive_history(
         encrypted_manifest=encrypted_manifest,
         read=read,
     )
-    try:
-        history = _read_image(image, repository, expected, peer)
-    except sqlite3.Error as error:
-        raise StoreError("InvalidStore", "invalid archived SQLite image") from error
+    inventory = set(objects)
+    history = _read_image(image, repository, expected, peer, inventory)
 
     def verify(store: DetachedStore) -> None:
         with store._reader():
             verified = None
             with store._connection() as db:
                 require(
-                    _history(db, expected) == history,
+                    _history(db, expected, inventory) == history,
                     Code.INTEGRITY,
                     "installed archive history differs",
                 )
@@ -404,7 +379,7 @@ def install_archive_history(
                 graph, trust = verified
                 verify_incremental_content(graph, store._files.read, lambda *_: None)
                 graph.verify_records(trust, store._files.read, incremental=True)
-            for root in {item.state for item in expected.saves}:
+            for root in {item.snapshot for item in history.requests}:
                 store._verify(root)
             store._files.check_binding()
 
@@ -465,10 +440,12 @@ def install_archive_history(
                 for item in history.requests:
                     _install_drafts(store, drafts.pop(item.before, []))
                     if item.result is None:
-                        with store._transaction("pending") as db:
-                            store._insert_pending(
-                                db, item.before, item.key, item.snapshot
-                            )
+                        with store._writer(item.before.workspace):
+                            store._publish(item.snapshot, objects.get)
+                            with store._transaction("pending") as db:
+                                store._insert_pending(
+                                    db, item.before, item.key, item.snapshot
+                                )
                         continue
                     result = store.append_capture(
                         item.before.workspace,

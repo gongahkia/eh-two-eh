@@ -6,8 +6,18 @@ from dataclasses import dataclass, replace
 
 from . import codec, content
 from .archive_crypto import ArchiveBlobKind, ArchiveScope, open_archive_blob
+from .archive_image import archive_image
 from .errors import Code, ContentError, require
-from .identities import CaptureId, Identity, SnapshotId, StoredObjectId, WorkspaceId
+from .identities import (
+    CaptureId,
+    ContentId,
+    Identity,
+    RepositoryId,
+    SnapshotId,
+    StoredObjectId,
+    WorkspaceId,
+)
+from .retained_roots import retained_roots
 
 _MAX_SAVES = 4096
 _MAX_OBJECTS = 32768
@@ -91,6 +101,66 @@ def _objects(data: codec.Value) -> dict[StoredObjectId, CiphertextId]:
     return result
 
 
+def _managed_roots(
+    image: bytes, repository: RepositoryId, history: ArchiveHistory
+) -> tuple[SnapshotId | ContentId, ...]:
+    with archive_image(image, repository) as (db, profile):
+        rows = db.execute(
+            "SELECT space,seq,snapshot FROM save ORDER BY space,seq LIMIT ?",
+            (_MAX_SAVES + 1,),
+        ).fetchall()
+        require(
+            rows
+            == [
+                (s.capture.workspace.raw, s.capture.sequence, s.state.raw)
+                for s in history.saves
+            ],
+            Code.INTEGRITY,
+            "managed archive Saves differ from the completed image",
+        )
+        return retained_roots(db, profile)
+
+
+def _collect_objects(
+    roots: tuple[SnapshotId | ContentId, ...],
+    fetch: Callable[[StoredObjectId], bytes | None],
+) -> dict[StoredObjectId, bytes]:
+    verified: dict[StoredObjectId, bytes] = {}
+    reads = bytes_read = unique_bytes = 0
+
+    def resolve(identity: StoredObjectId) -> bytes | None:
+        nonlocal reads, bytes_read, unique_bytes
+        reads += 1
+        require(reads <= _MAX_READS, Code.RESOURCE_LIMIT, "archive closure read limit")
+        data = verified.get(identity)
+        if data is None:
+            data = fetch(identity)
+            if data is None:
+                return None
+            unique_bytes += len(data)
+            require(
+                unique_bytes <= 128 * 1024 * 1024 and len(verified) < _MAX_OBJECTS,
+                Code.RESOURCE_LIMIT,
+                "archive object inventory budget",
+            )
+            verified[identity] = data
+        bytes_read += len(data)
+        require(
+            bytes_read <= _MAX_READ_BYTES,
+            Code.RESOURCE_LIMIT,
+            "archive closure byte limit",
+        )
+        return data
+
+    verifier = content.Verifier(resolve)
+    for root in roots:
+        if isinstance(root, SnapshotId):
+            verifier.snapshot(root, max_file_bytes=0)
+        else:
+            verifier.content(root, max_bytes=0)
+    return verified
+
+
 def verify_history_coverage(
     *,
     scope: ArchiveScope,
@@ -147,7 +217,7 @@ def _verified_objects(
     if type(manifest) is not list or len(manifest) != 5 or type(manifest[0]) is not int:
         raise ContentError(Code.INVALID_ENCODING, "invalid private history manifest")
     version, digest, metadata_ref, saves, objects = manifest
-    require(version == 1, Code.UNSUPPORTED, "private history manifest version")
+    require(version in (1, 2), Code.UNSUPPORTED, "private history manifest version")
     history = _history(saves, MetadataDigest(_identity(digest)))
     require(
         history == expected, Code.INTEGRITY, "archive history differs from exact backup"
@@ -179,38 +249,17 @@ def _verified_objects(
         Code.INTEGRITY,
         "archive metadata differs from completed backup",
     )
-    verified: dict[StoredObjectId, bytes] = {}
-    reads = bytes_read = unique_bytes = 0
 
-    def resolve(identity: StoredObjectId) -> bytes | None:
-        nonlocal reads, bytes_read, unique_bytes
-        reads += 1
-        require(reads <= _MAX_READS, Code.RESOURCE_LIMIT, "archive closure read limit")
+    def fetch(identity: StoredObjectId) -> bytes | None:
         ref = inventory.get(identity)
-        if ref is None:
-            return None
-        if identity in verified:
-            data = verified[identity]
-        else:
-            data = opened(ArchiveBlobKind.OBJECT, ref)
-            unique_bytes += len(data)
-            require(
-                unique_bytes <= 128 * 1024 * 1024,
-                Code.RESOURCE_LIMIT,
-                "archive object memory limit",
-            )
-            verified[identity] = data
-        bytes_read += len(data)
-        require(
-            bytes_read <= _MAX_READ_BYTES,
-            Code.RESOURCE_LIMIT,
-            "archive closure byte limit",
-        )
-        return data
+        return None if ref is None else opened(ArchiveBlobKind.OBJECT, ref)
 
-    verifier = content.Verifier(resolve)
-    for state in dict.fromkeys(save.state for save in history.saves):
-        verifier.snapshot(state, max_file_bytes=0)
+    roots: tuple[SnapshotId | ContentId, ...] = (
+        tuple(dict.fromkeys(save.state for save in history.saves))
+        if version == 1
+        else _managed_roots(metadata, scope.repository, history)
+    )
+    verified = _collect_objects(roots, fetch)
     require(
         verified.keys() == inventory.keys(),
         Code.INVALID_CONTENT,

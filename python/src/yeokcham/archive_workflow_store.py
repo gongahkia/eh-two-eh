@@ -16,6 +16,8 @@ from .archive_coverage import (
     CiphertextId,
     MetadataDigest,
     VerifiedHistoryCoverage,
+    _collect_objects,
+    _managed_roots,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
 from .archive_receipt import ArchiveCompletion, verify_completed_history_coverage
@@ -228,6 +230,21 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             )
             assert data is not None
             return data
+
+    def read_archive_objects(self, key: bytes) -> dict[StoredObjectId, bytes]:
+        """Collect the exact retained closure of the pinned image for manifest v2."""
+        _key(key)
+        store = self._metadata
+        with store._reader():
+            with store._connection() as db:
+                prior = _load(db, store.repository, key)
+            require(prior is not None, Code.UNAVAILABLE, "archive request is missing")
+            assert prior is not None
+            image = self.read_archive_image(key)
+            return _collect_objects(
+                _managed_roots(image, store.repository, prior.history),
+                store._files.read,
+            )
 
     def begin_archive_upload(
         self, key: bytes, manifest: CiphertextId

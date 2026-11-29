@@ -9,8 +9,8 @@ from dataclasses import replace
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
-from test_restore_executor_qualification import REPO, SPACE, attached
-from yeokcham import codec
+from test_restore_executor_qualification import REPO, SPACE, attached, stage
+from yeokcham import codec, content
 from yeokcham.acceptance_reference import AcceptanceIntent
 from yeokcham.archive_coverage import CiphertextId
 from yeokcham.archive_crypto import (
@@ -25,14 +25,16 @@ from yeokcham.archive_install import (
     _read_image,
     install_archive_history,
 )
+from yeokcham.archive_receipt import recover_archive_objects
 from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
+from yeokcham.detached_reclaim import plan_reclamation
 from yeokcham.detached_store import DetachedStore
 from yeokcham.errors import ContentError
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
-from yeokcham.identities import RecordId
+from yeokcham.identities import RecordId, StoredObjectId
 from yeokcham.object_files import StoreError
 from yeokcham.public_projection import Selection
 from yeokcham.review_policy import PrincipalId
@@ -70,6 +72,135 @@ def test_archive_install_refuses_pending_state_outside_verified_coverage(tmp_pat
         with pytest.raises(ContentError, match="outside verified archive coverage"):
             _read_image(image, REPO, archive.history)
         assert member.read_bytes() == b"still private and pending"
+
+
+@pytest.mark.parametrize("retain_stage", [False, True])
+def test_managed_archive_recovers_verified_pending_and_bound_stage_bytes(
+    tmp_path, retain_stage
+):
+    signer = external_signer(tmp_path / "receipt.pem")
+    scope = ArchiveScope(
+        AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
+    )
+    epoch_key, recovery_key = os.urandom(32), os.urandom(32)
+    with attached(tmp_path / "source", store_type=ArchiveWorkflowStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        member = work / "member"
+        member.write_bytes(b"acknowledged")
+        target = store.save_attached(SPACE, b"target")
+        member.write_bytes(b"durable but pending")
+
+        def cut(event):
+            if event == "objects-durable":
+                raise RuntimeError("stopped before Save commit")
+
+        store._metadata.fault = cut
+        with pytest.raises(RuntimeError, match="before Save commit"):
+            store.save_attached(SPACE, b"pending")
+        store._metadata.fault = None
+        request = store._metadata.inspect_request(SPACE, b"pending")
+        assert request.state == "pending" and request.snapshot != target.snapshot
+        if retain_stage:
+            member.write_bytes(b"displaced native bytes")
+            restore = stage(store, path, work, attachment, target)
+            restore.prepare()
+            serial = restore.apply_all()
+            paused = store.cancel_restore(
+                SPACE, key=restore.key, expected_serial=serial
+            )
+            draft = store.prepare_recovery(
+                SPACE, key=restore.key, expected_serial=paused.operation.progress.serial
+            )
+            native = restore.slots / "0"
+            inode = native.stat().st_ino
+        key = b"managed archive"
+        prepared = store.prepare_archive(key, scope, signer.public_key)
+        image = store.read_archive_image(key)
+        frames = store.read_archive_objects(key)
+        assert StoredObjectId(request.snapshot.raw) in frames
+        assert (
+            StoredObjectId(prepared.image.raw)
+            not in plan_reclamation(store._metadata).unreachable
+        )
+        encrypted = {}
+
+        def seal(kind, raw):
+            envelope = seal_archive_blob(replace(scope, kind=kind), epoch_key, raw)
+            identity = CiphertextId(hashlib.sha256(envelope).digest())
+            encrypted[identity] = envelope
+            return identity
+
+        metadata = seal(ArchiveBlobKind.INDEX, image)
+        contents = [
+            [identity.raw, seal(ArchiveBlobKind.OBJECT, data).raw]
+            for identity, data in sorted(frames.items(), key=lambda item: item[0].raw)
+        ]
+        manifest = seal(
+            ArchiveBlobKind.MANIFEST,
+            codec.encode(
+                [
+                    2,
+                    prepared.history.metadata_digest.raw,
+                    metadata.raw,
+                    [[SPACE.raw, target.capture.sequence, target.snapshot.raw]],
+                    contents,
+                ]
+            ),
+        )
+        completion = store.begin_archive_upload(key, manifest)
+        signature = signer.sign_exact(completion.signing_bytes())
+        assert store.complete_archive(
+            key,
+            signature=signature,
+            epoch_key=epoch_key,
+            encrypted_manifest=encrypted[manifest],
+            read=encrypted.get,
+        ).objects == len(frames)
+        if retain_stage:
+            assert native.stat().st_ino == inode
+            assert native.read_bytes() == b"displaced native bytes"
+
+    settings = {
+        "expected_completion": completion,
+        "trusted_receipt_key": signer.public_key,
+        "signature": signature,
+        "recovery_key": recovery_key,
+        "wrapped_key": wrap_epoch_key(
+            replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, epoch_key
+        ),
+        "expected": prepared.history,
+        "encrypted_manifest": encrypted[manifest],
+        "read": encrypted.get,
+    }
+    _, objects, recovered = recover_archive_objects(**settings)
+    assert recovered == image and objects == frames
+    snapshot = content.Verifier(objects.get).snapshot(request.snapshot)
+    assert snapshot[(b"member",)].data == b"durable but pending"
+    destination = tmp_path / "destination"
+    if retain_stage:
+        assert StoredObjectId(draft.stage_evidence.raw) in objects
+        retained = content.Verifier(objects.get).snapshot(draft.stage_state)
+        assert retained[(b"0",)].data == b"displaced native bytes"
+        with pytest.raises(ContentError, match="active in-place restore"):
+            install_archive_history(destination, **settings)
+        assert not destination.exists()
+    else:
+        install_archive_history(destination, **settings)
+        install_archive_history(destination, **settings)
+        with DetachedStore.open(destination, REPO) as fresh:
+            assert fresh.inspect_request(SPACE, b"pending") == request
+            replay = fresh.append_capture(
+                SPACE,
+                request.snapshot,
+                lambda _: None,
+                expected=fresh.workspace(SPACE),
+                key=b"pending",
+            )
+            assert replay.changed and replay.snapshot == request.snapshot
 
 
 @pytest.mark.parametrize(

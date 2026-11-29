@@ -2,17 +2,22 @@
 
 import sqlite3
 
-from . import detached_schema, governed_workflow_schema, rebound_restore_schema
+from . import (
+    archive_workflow_schema,
+    detached_schema,
+    governed_workflow_schema,
+    rebound_restore_schema,
+)
 from .errors import Code, require
 from .identities import ContentId, SnapshotId
 
 _LIMIT = 262144
-RECLAMATION_PROFILES = frozenset(
-    (
-        detached_schema.PROFILE,
-        rebound_restore_schema.PROFILE,
-        governed_workflow_schema.PROFILE,
-    )
+_ARCHIVE_PROFILES = frozenset(
+    (archive_workflow_schema.PROFILE, governed_workflow_schema.PROFILE)
+)
+RECLAMATION_PROFILES = (
+    frozenset((detached_schema.PROFILE, rebound_restore_schema.PROFILE))
+    | _ARCHIVE_PROFILES
 )
 _STATES = frozenset(
     {
@@ -54,7 +59,7 @@ def retained_roots(
             UNION SELECT 'target',root FROM copy_out_root_pin
             UNION SELECT role,root FROM restore_operation_root
         """
-    if profile == governed_workflow_schema.PROFILE:
+    if profile in _ARCHIVE_PROFILES:
         query += """
             UNION SELECT 'target',snapshot FROM workflow_basis
             UNION SELECT 'target',snapshot FROM workflow_candidate

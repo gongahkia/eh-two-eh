@@ -88,7 +88,7 @@ def recover_archived_save(
     read: Callable[[CiphertextId], bytes | None],
 ) -> SnapshotPacket:
     """Recover one exact Save using a pinned receipt and a separately held key."""
-    coverage, objects, _ = _recover_archive(
+    coverage, objects, _ = recover_archive_objects(
         expected_completion=expected_completion,
         trusted_receipt_key=trusted_receipt_key,
         signature=signature,
@@ -110,7 +110,7 @@ def recover_archived_save(
     return freeze_snapshot(selected.state, objects.get)
 
 
-def _recover_archive(
+def recover_archive_objects(
     *,
     expected_completion: ArchiveCompletion,
     trusted_receipt_key: bytes,
@@ -121,6 +121,7 @@ def _recover_archive(
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
 ) -> tuple[VerifiedHistoryCoverage, dict[StoredObjectId, bytes], bytes]:
+    """Recover authenticated metadata and immutable objects without installing a store."""
     verify_ed25519(trusted_receipt_key, expected_completion.signing_bytes(), signature)
     scope = expected_completion.scope
     key = recover_epoch_key(
