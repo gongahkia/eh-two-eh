@@ -413,6 +413,84 @@ def test_restore_hides_retained_working_leaf_without_moving_it(tmp_path):
         assert store.save_attached(SPACE, b"still-exact").snapshot == target.snapshot
 
 
+def test_restore_hides_directory_without_moving_any_member(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rule = work / ".yeokchamignore"
+        rule.write_bytes(b"*.log\n/.aaa/\n")
+        target = store.save_attached(SPACE, b"target")
+        rule.write_bytes(b"*.log\n")
+        hidden = work / ".aaa"
+        nested = hidden / "nested"
+        nested.mkdir(parents=True)
+        tracked = nested / "work"
+        ignored = nested / "private.log"
+        tracked.write_bytes(b"working bytes")
+        ignored.write_bytes(b"out of scope")
+        inodes = tuple(p.stat().st_ino for p in (hidden, nested, tracked, ignored))
+        store.save_attached(SPACE, b"working")
+        planned = stage(store, path, work, attachment, target)
+        assert len(planned.staged.actions) == 1
+        assert (
+            planned.objects("working")[(b".aaa", b"nested", b"work")].data
+            == b"working bytes"
+        )
+        planned.prepare()
+        serial = planned.apply_all()
+        planned.materialize(serial)
+        planned.commit(serial + 1)
+        assert (
+            planned.complete(serial + 2).operation.progress.phase
+            is OperationPhase.COMPLETED
+        )
+        assert (
+            tuple(p.stat().st_ino for p in (hidden, nested, tracked, ignored)) == inodes
+        )
+        assert tracked.read_bytes() == b"working bytes"
+        assert ignored.read_bytes() == b"out of scope"
+        assert store.save_attached(SPACE, b"filtered").snapshot == target.snapshot
+
+
+def test_restore_reveals_a_directory_only_when_its_native_name_is_absent(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        rule = work / ".yeokchamignore"
+        rule.write_bytes(b"*.log\n")
+        folder = work / ".aaa"
+        member = folder / "f"
+        folder.mkdir()
+        member.write_bytes(b"target bytes")
+        target = store.save_attached(SPACE, b"target")
+        rule.write_bytes(b"*.log\n/.aaa/\n")
+        member.write_bytes(b"unselected bytes")
+        store.save_attached(SPACE, b"working")
+        with pytest.raises(StoreError, match="changed visibility of an ignored entry"):
+            stage(store, path, work, attachment, target)
+        assert member.read_bytes() == b"unselected bytes"
+        member.unlink()
+        folder.rmdir()
+        planned = stage(store, path, work, attachment, target)
+        assert len(planned.staged.actions) == 2
+        planned.prepare()
+        serial = planned.apply_all()
+        planned.materialize(serial)
+        planned.commit(serial + 1)
+        assert (
+            planned.complete(serial + 2).operation.progress.phase
+            is OperationPhase.COMPLETED
+        )
+        assert member.read_bytes() == b"target bytes"
+        assert store.save_attached(SPACE, b"visible").snapshot == target.snapshot
+
+
 @pytest.mark.parametrize("preexisting", [True, False])
 def test_restore_reveals_a_target_leaf_only_into_an_absent_path(tmp_path, preexisting):
     with attached(tmp_path, store_type=ReboundRestoreStore) as (

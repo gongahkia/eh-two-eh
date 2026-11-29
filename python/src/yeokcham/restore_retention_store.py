@@ -15,7 +15,7 @@ from .identities import RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .observation import ObservationRefused, RawPath
 from .private_store import _key, _workspace_id
-from .restore_ignore import check_rule_visibility, hidden_leaves, retained_rules
+from .restore_ignore import check_rule_visibility, hidden_paths, retained_rules
 from .restore_operation_progress import MAX_SERIAL, OperationPhase, RestoreOperationId
 from .restore_operation_store import (
     RestoreOperation,
@@ -300,7 +300,7 @@ class RestoreRetentionStore(RestoreOperationStore):
                             before,
                             rules,
                             observed.evidence,
-                            hidden=hidden_leaves(
+                            hidden=hidden_paths(
                                 working, observed.resolve, before, rules
                             ),
                         )

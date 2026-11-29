@@ -158,7 +158,7 @@ def _visibility(
     return visible
 
 
-def hidden_leaves(
+def hidden_paths(
     working: SnapshotId,
     resolve: obs.Resolver,
     before: obs.FixedRules | None,
@@ -175,7 +175,7 @@ def hidden_leaves(
     return frozenset(
         path
         for path, entry in content.Verifier(resolve).snapshot_structure(working).items()
-        if entry.content is not None and not visible(path, False)
+        if not visible(path, entry.content is None)
     )
 
 
@@ -200,8 +200,7 @@ def check_rule_visibility(
     original = _visibility(before, budget=budget)
     for entry in evidence.entries:
         require(
-            original(entry.path, entry.byte_digest is None)
-            or (entry.byte_digest is not None and entry.path in revealed),
+            original(entry.path, entry.byte_digest is None) or entry.path in revealed,
             Code.INTEGRITY,
             "retained restore rules changed visibility of a working entry",
         )
@@ -210,8 +209,7 @@ def check_rule_visibility(
         for entry in evidence.entries:
             directory = entry.byte_digest is None
             require(
-                visible(entry.path, directory)
-                or (not directory and entry.path in hidden),
+                visible(entry.path, directory) or entry.path in hidden,
                 Code.INTEGRITY,
                 "retained restore rules changed visibility of a working entry",
             )

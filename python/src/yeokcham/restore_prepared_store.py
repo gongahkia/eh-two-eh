@@ -23,7 +23,7 @@ from .restore_ignore import (
     check_fixed_preimage,
     check_fixed_scope,
     check_rule_visibility,
-    hidden_leaves,
+    hidden_paths,
     retained_rules,
 )
 from .restore_operation_progress import (
@@ -141,10 +141,10 @@ def _stage_inputs(
         ignore_rules=rules,
         limits=limits,
         before_rules=prior if prior != rules else None,
-        hidden_on_restore=hidden_leaves(
+        hidden_on_restore=hidden_paths(
             saved.working, metadata._files.read, prior, rules
         ),
-        revealed_on_restore=hidden_leaves(
+        revealed_on_restore=hidden_paths(
             saved.target, metadata._files.read, rules, prior
         ),
     )
@@ -262,20 +262,28 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     paths, affected = action_paths(working, target)
     hidden = inputs.hidden_on_restore
     if hidden:
-        if not hidden <= {action.path for action in paths if action.after is None}:
+        retained = {action.path for action in paths if action.after is None}
+        if any(
+            not any(path[:size] in retained for size in range(1, len(path) + 1))
+            for path in hidden
+        ):
             raise ContentError(
-                Code.INTEGRITY, "retained rules hide a leaf under a restore action"
+                Code.INTEGRITY, "retained rules hide paths outside a removed subtree"
             )
-        # A rule can hide an existing leaf without deleting or moving it.
+        # Hidden subtrees stay in place, including members outside the snapshot.
         paths = tuple(action for action in paths if action.path not in hidden)
         affected = tuple(path for path in affected if path not in hidden)
     revealed = inputs.revealed_on_restore
     if revealed:
-        if not revealed <= {action.path for action in paths if action.before is None}:
+        created = {action.path for action in paths if action.before is None}
+        if any(
+            not any(path[:size] in created for size in range(1, len(path) + 1))
+            for path in revealed
+        ):
             raise ContentError(
-                Code.INTEGRITY, "retained rules reveal a leaf under a restore action"
+                Code.INTEGRITY, "retained rules reveal paths outside an absent subtree"
             )
-        # Publish the matching programs before creating formerly ignored leaves.
+        # Publish the matching programs before creating formerly ignored paths.
         paths = tuple(sorted(paths, key=lambda action: action.path[-1] != obs._IGNORE))
     if inputs.limits != DEFAULT_LIMITS:
         check_stage_capacity(paths, resolve)
