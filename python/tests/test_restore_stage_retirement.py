@@ -164,8 +164,11 @@ def test_stage_retirement_requires_exact_readable_done_backup_and_retries(tmp_pa
             )
         assert (retired / "0").read_bytes() == b"displaced file"
 
-        interrupt(path, restore.key, "restore-stage-member-purged", purge)
         tombstone = root.with_name(f"purging-{manifest.hex()}")
+        interrupt(path, restore.key, "restore-stage-purge-authorized", purge)
+        assert (tombstone / "0").read_bytes() == b"displaced file"
+        assert (tombstone / "1" / "keep").read_bytes() == b"displaced subtree"
+        interrupt(path, restore.key, "restore-stage-member-purged", purge)
         assert tombstone.stat().st_ino == inode
         assert 0 < len(list(tombstone.rglob("*"))) < 4
 
