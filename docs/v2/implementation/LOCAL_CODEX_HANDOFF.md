@@ -10,6 +10,16 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+Confirmed Applying and the first Restore safety generation can resume
+on an enrolled Btrfs Space across reboot. In-place restore can preserve a
+newly hidden directory or install a newly visible subtree at an absent
+name. Managed archives include the pinned immutable object closure.
+Recovered Pending Saves keep their original request keys and Recovery
+stage States remain available as historical bytes. Recovery keys can be
+provisioned under an operator-held private directory. Reclamation checks
+the managed root inventories before quarantining or purging objects.
+[Cross-boot restore and managed archive qualification](V2_MANAGED_RECOVERY_QUALIFICATION.md)
+
 Enrolled Btrfs Spaces can explicitly Keep current after an interrupted
 restore and reboot. The unmoved Prepared case can cancel and rebind.
 New stable adoption claims can finish after reboot
@@ -190,13 +200,13 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 4. Keep historical profiles and stores separate. Continue M3 with bare-metal
-   qualification, cross-boot Restore safety or resume of ordinary Applying,
-   proof for directory visibility changes, and the distinct-content Save latency
-   target. Continue M4 and M5 with the canonical public registry, physical
+   qualification, cross-boot later Recovery generations, rule-file inventory
+   changes, and the distinct-content Save latency target. Continue M4 and M5
+   with the canonical public registry, physical
    custody qualification and broader peer operation. Use the matched M6
    fixtures for operator measurements. Continue M7 with broader review,
-   production recovery-key provisioning, coverage of pending work and native
-   stages, and reclamation of eligible retained history in managed profiles.
+   end-to-end production custody, resumable native execution backup, and
+   durable retirement of eligible native stages.
    The owner deferred M8 packaging and migration.
    [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
