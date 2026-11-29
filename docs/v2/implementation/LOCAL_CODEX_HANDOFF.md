@@ -10,6 +10,13 @@ M2.3B.2 qualified absent-only reference provisioning, attached scope and coopera
 
 ## Latest milestone
 
+Later Recovery generations can retain and recheck earlier numbered stages
+across reboot on an enrolled Btrfs Space. An authenticated archived restore
+State can become an ordinary Save on a fresh device. Ordinary Done stages
+can be quarantined and explicitly purged after verified backup and
+confirmed workspace quiescence.
+[Portable restore recovery and stage retirement](V2_PORTABLE_RECOVERY_RETIREMENT_QUALIFICATION.md)
+
 Confirmed Applying and the first Restore safety generation can resume
 on an enrolled Btrfs Space across reboot. In-place restore can preserve a
 newly hidden directory or install a newly visible subtree at an absent
@@ -197,16 +204,16 @@ Regression checks passed all 949 Python tests and 553 Hypothesis examples. The i
 ## Resume here
 
 1. Verify HEAD, index and working tree. Preserve qualification records, original OCaml implementation, frozen content vectors and existing store formats.
-2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release, and the accepted retention stages and pins stay owned by the completed operation.
+2. Use the Partial Recovery report and the operation contract’s Recovery rules as the terminal retention baseline. The exact Switched and Done receipts stay historical after release. The completed operation owns its retention pins. Ordinary stages can be retired through the archive-backed operation above.
 3. Keep one authoritative SQLite writer. Preserve the retained originals, exact receipt history and later private working-tree changes across recovery. Qualify new transitions with independent process, byte and SQL checks. [Operation contract](M2_3A_OPERATION_CONTRACT.md) · [Historical defect](M2_0_COPYOUT_DIAGNOSIS.md)
 4. Keep historical profiles and stores separate. Continue M3 with bare-metal
-   qualification, cross-boot later Recovery generations, rule-file inventory
-   changes, and the distinct-content Save latency target. Continue M4 and M5
-   with the canonical public registry, physical
-   custody qualification and broader peer operation. Use the matched M6
+   qualification, rule-file inventory changes, and the distinct-content
+   Save latency target. Continue M4 and M5 with the canonical public registry,
+   physical custody qualification and broader peer operation. Use the matched M6
    fixtures for operator measurements. Continue M7 with broader review,
-   end-to-end production custody, resumable native execution backup, and
-   durable retirement of eligible native stages.
+   end-to-end production custody, portable recovery coverage for operations
+   without matching archived roots, and retirement qualification for
+   numbered Recovery stages.
    The owner deferred M8 packaging and migration.
    [Architecture roadmap](../D2_PYTHON_ARCHITECTURE_RFC.md#16-sequential-implementation-tranches-proposal-only)
 
