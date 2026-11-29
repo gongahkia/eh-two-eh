@@ -26,7 +26,7 @@ from yeokcham.archive_install import (
     install_archive_history,
 )
 from yeokcham.archive_receipt import recover_archive_objects
-from yeokcham.archive_recovery_key import wrap_epoch_key
+from yeokcham.archive_recovery_key import provision_recovery_key, wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
@@ -36,6 +36,7 @@ from yeokcham.errors import ContentError
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
 from yeokcham.identities import RecordId, StoredObjectId
 from yeokcham.object_files import StoreError
+from yeokcham.observation import _fd
 from yeokcham.public_projection import Selection
 from yeokcham.review_policy import PrincipalId
 from yeokcham.review_reference import ReviewRoster
@@ -82,7 +83,12 @@ def test_managed_archive_recovers_verified_pending_and_bound_stage_bytes(
     scope = ArchiveScope(
         AccountId(b"a" * 32), REPO, ArchiveEpochId(b"e" * 32), ArchiveBlobKind.MANIFEST
     )
-    epoch_key, recovery_key = os.urandom(32), os.urandom(32)
+    epoch_key = os.urandom(32)
+    recovery_scope = replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY)
+    offline = tmp_path / "offline"
+    offline.mkdir(mode=0o700)
+    with _fd(os.open(offline, os.O_RDONLY | os.O_DIRECTORY)) as directory:
+        recovery_key = provision_recovery_key(directory, b"archive-key", recovery_scope)
     with attached(tmp_path / "source", store_type=ArchiveWorkflowStore) as (
         store,
         path,
@@ -169,13 +175,35 @@ def test_managed_archive_recovers_verified_pending_and_bound_stage_bytes(
         "trusted_receipt_key": signer.public_key,
         "signature": signature,
         "recovery_key": recovery_key,
-        "wrapped_key": wrap_epoch_key(
-            replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, epoch_key
-        ),
+        "wrapped_key": wrap_epoch_key(recovery_scope, recovery_key, epoch_key),
         "expected": prepared.history,
         "encrypted_manifest": encrypted[manifest],
         "read": encrypted.get,
     }
+    missing = seal(
+        ArchiveBlobKind.MANIFEST,
+        codec.encode(
+            [
+                2,
+                prepared.history.metadata_digest.raw,
+                metadata.raw,
+                [[SPACE.raw, target.capture.sequence, target.snapshot.raw]],
+                [row for row in contents if row[0] != request.snapshot.raw],
+            ]
+        ),
+    )
+    other = replace(completion, manifest=missing)
+    with pytest.raises(ContentError, match="missing object"):
+        recover_archive_objects(
+            **(
+                settings
+                | {
+                    "expected_completion": other,
+                    "signature": signer.sign_exact(other.signing_bytes()),
+                    "encrypted_manifest": encrypted[missing],
+                }
+            )
+        )
     _, objects, recovered = recover_archive_objects(**settings)
     assert recovered == image and objects == frames
     snapshot = content.Verifier(objects.get).snapshot(request.snapshot)
