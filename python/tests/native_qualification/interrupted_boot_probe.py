@@ -12,6 +12,7 @@ from yeokcham.identities import RepositoryId, WorkspaceId
 from yeokcham.managed_rebind import ReboundRestoreReader, ReboundRestoreStore
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.restore_applying_store import _confirmation
+from yeokcham.restore_recovery_control import RecoveryConfirmation
 from yeokcham.restore_retention_store import RetainedRole
 
 REPOSITORY = RepositoryId(b"r" * 32)
@@ -19,8 +20,8 @@ SPACE = WorkspaceId(b"s" * 16)
 
 
 def _interrupt(fixture: Path, kind: str) -> None:
-    if kind == "restore":
-        store = ReboundRestoreStore.open(fixture / kind, REPOSITORY)
+    if kind in ("restore", "safety"):
+        store = ReboundRestoreStore.open(fixture / "restore", REPOSITORY)
         event = "restore-action-stage-synced"
     else:
         store = ReferenceWorkflowStore.open(fixture / "adopt", REPOSITORY)
@@ -36,8 +37,13 @@ def _interrupt(fixture: Path, kind: str) -> None:
 
     with store:
         store._metadata.fault = stop
-        if kind == "restore":
-            store.apply_next(SPACE, key=b"restore", expected_serial=2)
+        if kind in ("restore", "safety"):
+            with ReboundRestoreReader.open(fixture / "restore", REPOSITORY) as reader:
+                active = reader.inspect_application(SPACE, b"restore")
+                assert active is not None
+            store.apply_next(
+                SPACE, key=b"restore", expected_serial=active.operation.progress.serial
+            )
         else:
             assert isinstance(store, ReferenceWorkflowStore)
             store.register_workspace(SPACE)
@@ -58,6 +64,7 @@ def probe(
     prepared_only: bool = False,
     resume_applying: bool = False,
     restore_safety: bool = False,
+    interrupt_safety: bool = False,
 ) -> None:
     if root == Path("/home") or not root.is_relative_to("/home"):
         raise ValueError("fixture must be a disposable directory below /home")
@@ -212,6 +219,38 @@ def probe(
 
     saved = json.loads(marker.read_text())
     assert saved["boot"] != boot, (saved["boot"], boot)
+    if interrupt_safety and saved.get("safety_boot") is not None:
+        assert boot != saved["safety_boot"]
+        args = (
+            "restore-recover",
+            SPACE.hex(),
+            "--key",
+            "restore",
+            "--serial",
+            saved["pause_serial"],
+            "--confirm",
+            saved["safety_confirm"],
+        )
+        slot = Path(saved["slot"])
+        numbered = slot.parent.parent / "1" / "0"
+        done = run("restore", *args)
+        assert done["status"] == "Done" and run("restore", *args) == done
+        assert member.stat().st_ino == saved["restored_inode"]
+        assert (
+            member.read_bytes()
+            == slot.read_bytes()
+            == b"work written after the last Save"
+        )
+        assert numbered.stat().st_ino == saved["displaced_inode"]
+        assert numbered.read_bytes() == b"target"
+        print(
+            "INTERRUPTED_SAFETY_MOVE_COMPLETED",
+            saved["boot"],
+            saved["safety_boot"],
+            boot,
+            flush=True,
+        )
+        return
     if prepared_only:
         pending = run("restore", "restore-status", SPACE.hex(), "--key", "restore")
         assert pending["status"] == "prepared" and pending["serial"] == 1
@@ -359,6 +398,39 @@ def probe(
         recovery["confirm"],
     )
     installed = member.stat().st_ino
+    if interrupt_safety:
+        with (
+            ReboundRestoreReader.open(root / "restore", REPOSITORY) as reader,
+            ReboundRestoreStore.open(root / "restore", REPOSITORY) as store,
+        ):
+            draft = reader.inspect_recovery_intent(SPACE, b"restore", result["serial"])
+            assert draft is not None
+            intent = draft.intent
+            started = store.begin_recovery(
+                SPACE,
+                key=b"restore",
+                expected_serial=result["serial"],
+                confirmation=RecoveryConfirmation(
+                    intent.operation, intent.generation, intent.identity, intent.nonce
+                ),
+            )
+            store.publish_safety_stage(
+                SPACE, key=b"restore", expected_serial=started.operation.progress.serial
+            )
+        cut("safety")
+        numbered = slot.parent.parent / "1" / "0"
+        assert member.read_bytes() == b"work written after the last Save"
+        assert numbered.stat().st_ino == installed
+        saved.update(
+            safety_boot=boot,
+            pause_serial=result["serial"],
+            safety_confirm=recovery["confirm"],
+            restored_inode=member.stat().st_ino,
+            displaced_inode=installed,
+        )
+        marker.write_text(json.dumps(saved))
+        print("INTERRUPTED_SAFETY_MOVE_READY", boot, flush=True)
+        return
     recovered = run("restore", *recover_args)
     assert recovered["status"] == "Done"
     assert run("restore", *recover_args) == recovered
@@ -442,5 +514,7 @@ if __name__ == "__main__":
             adoption_cut=mode,
             prepared_only=sys.argv[2:] == ["--prepared-restore"],
             resume_applying=sys.argv[2:] == ["--resume-applying"],
-            restore_safety=sys.argv[2:] == ["--restore-safety"],
+            restore_safety=sys.argv[2:]
+            in (["--restore-safety"], ["--interrupt-safety"]),
+            interrupt_safety=sys.argv[2:] == ["--interrupt-safety"],
         )
