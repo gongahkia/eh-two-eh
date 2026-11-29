@@ -12,9 +12,12 @@ from .archive_coverage import (
     verify_history_coverage,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
+from .archive_image import archive_image
 from .archive_recovery_key import recover_epoch_key
 from .errors import Code, require
-from .identities import CaptureId, RepositoryId, StoredObjectId
+from .identities import CaptureId, RepositoryId, SnapshotId, StoredObjectId
+from .restore_operation_progress import RestoreOperationId
+from .retained_roots import RESTORE_STATE_ROLES
 from .signing_provider import verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot
 
@@ -108,6 +111,45 @@ def recover_archived_save(
     )
     assert selected is not None
     return freeze_snapshot(selected.state, objects.get)
+
+
+def recover_archived_restore(
+    *,
+    operation: RestoreOperationId,
+    snapshot: SnapshotId,
+    expected_completion: ArchiveCompletion,
+    trusted_receipt_key: bytes,
+    signature: bytes,
+    recovery_key: bytes,
+    wrapped_key: bytes,
+    expected: ArchiveHistory,
+    encrypted_manifest: bytes,
+    read: Callable[[CiphertextId], bytes | None],
+) -> SnapshotPacket:
+    """Recover an exact restore State for use as an ordinary Save on a fresh device."""
+    if type(operation) is not RestoreOperationId or type(snapshot) is not SnapshotId:
+        raise TypeError("exact restore operation and State required")
+    _, objects, image = recover_archive_objects(
+        expected_completion=expected_completion,
+        trusted_receipt_key=trusted_receipt_key,
+        signature=signature,
+        recovery_key=recovery_key,
+        wrapped_key=wrapped_key,
+        expected=expected,
+        encrypted_manifest=encrypted_manifest,
+        read=read,
+    )
+    with archive_image(image, expected_completion.scope.repository) as (db, _):
+        roles = db.execute(
+            "SELECT role FROM restore_operation_root WHERE operation=? AND root=?",
+            (operation.raw, snapshot.raw),
+        )
+        require(
+            any(role in RESTORE_STATE_ROLES for (role,) in roles),
+            Code.UNAVAILABLE,
+            "exact State absent from the archived restore",
+        )
+    return freeze_snapshot(snapshot, objects.get)
 
 
 def recover_archive_objects(

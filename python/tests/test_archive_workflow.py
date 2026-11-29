@@ -25,7 +25,7 @@ from yeokcham.archive_install import (
     _read_image,
     install_archive_history,
 )
-from yeokcham.archive_receipt import recover_archive_objects
+from yeokcham.archive_receipt import recover_archive_objects, recover_archived_restore
 from yeokcham.archive_recovery_key import provision_recovery_key, wrap_epoch_key
 from yeokcham.archive_workflow_store import ArchiveWorkflowStore
 from yeokcham.authority_bundle import verify_authority_bundle
@@ -38,6 +38,7 @@ from yeokcham.identities import RecordId, StoredObjectId
 from yeokcham.object_files import StoreError
 from yeokcham.observation import _fd
 from yeokcham.public_projection import Selection
+from yeokcham.restore_operation_progress import RestoreOperationId
 from yeokcham.review_policy import PrincipalId
 from yeokcham.review_reference import ReviewRoster
 from yeokcham.review_workflow_store import RequiredReview
@@ -216,6 +217,36 @@ def test_managed_archive_recovers_verified_pending_and_bound_stage_bytes(
         with pytest.raises(ContentError, match="active in-place restore"):
             install_archive_history(destination, **settings)
         assert not destination.exists()
+        with pytest.raises(ContentError, match="absent from the archived restore"):
+            recover_archived_restore(
+                operation=RestoreOperationId(bytes(16)),
+                snapshot=draft.stage_state,
+                **settings,
+            )
+        with pytest.raises(ContentError, match="absent from the archived restore"):
+            recover_archived_restore(
+                operation=draft.intent.operation,
+                snapshot=request.snapshot,
+                **settings,
+            )
+        rescued = recover_archived_restore(
+            operation=draft.intent.operation,
+            snapshot=draft.stage_state,
+            **settings,
+        )
+        with DetachedStore.initialize(destination, REPO) as fresh:
+            before = fresh.register_workspace(SPACE)
+            saved = fresh.append_capture(
+                SPACE,
+                rescued.state,
+                dict(rescued.objects).get,
+                expected=before,
+                key=b"rescue",
+            )
+            assert (
+                fresh.read_snapshot(saved.capture, max_file_bytes=128)[(b"0",)].data
+                == b"displaced native bytes"
+            )
     else:
         install_archive_history(destination, **settings)
         install_archive_history(destination, **settings)

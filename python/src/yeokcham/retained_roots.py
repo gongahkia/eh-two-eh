@@ -19,7 +19,7 @@ RECLAMATION_PROFILES = (
     frozenset((detached_schema.PROFILE, rebound_restore_schema.PROFILE))
     | _ARCHIVE_PROFILES
 )
-_STATES = frozenset(
+RESTORE_STATE_ROLES = frozenset(
     {
         "baseline",
         "target",
@@ -71,7 +71,7 @@ def retained_roots(
     require(len(rows) <= _LIMIT, Code.RESOURCE_LIMIT, "retained root limit")
     result: dict[SnapshotId | ContentId, None] = {}
     for role, raw in rows:
-        if role in _STATES:
+        if role in RESTORE_STATE_ROLES:
             result[SnapshotId(raw)] = None
         else:
             require(
