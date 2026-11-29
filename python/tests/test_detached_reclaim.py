@@ -4,12 +4,13 @@ import errno
 
 import pytest
 from test_public_projection import state
-from test_restore_executor_qualification import REPO, SPACE
+from test_restore_executor_qualification import REPO, SPACE, attached, stage
 from yeokcham import content
 from yeokcham.detached_reclaim import plan_reclamation, reclaim_objects
 from yeokcham.detached_store import DetachedStore
 from yeokcham.errors import ContentError
 from yeokcham.identities import StoredObjectId
+from yeokcham.managed_rebind import ReboundRestoreStore
 from yeokcham.object_files import StoreError
 
 
@@ -85,3 +86,44 @@ def test_unverified_pending_closure_fences_reclamation(tmp_path):
             )
         with pytest.raises(ContentError, match="missing object"):
             plan_reclamation(store)
+
+
+def test_managed_gc_keeps_operation_state_and_evidence_while_purging_orphans(tmp_path):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (
+        store,
+        path,
+        work,
+        attachment,
+    ):
+        member = work / "work"
+        member.write_bytes(b"target bytes")
+        target = store.save_attached(SPACE, b"target")
+        member.write_bytes(b"working bytes")
+        store.save_attached(SPACE, b"current")
+        member.write_bytes(b"unsaved bytes")
+        restore = stage(store, path, work, attachment, target)
+        restore.prepare()
+        serial = restore.apply_all()
+        (raw,) = restore.rows("SELECT observation FROM restore_applied_pair")[0]
+        proof = StoredObjectId(raw)
+        meta = store._metadata
+        orphan, frames = state(
+            {b"orphan": (content.Mode.REGULAR, b"outside retained scope")}
+        )
+        with meta._writer(SPACE):
+            meta._publish(orphan, frames.get)
+        plan = plan_reclamation(meta)
+        assert set(plan.unreachable) == frames.keys()
+        evidence = path / "objects" / proof.hex()
+        off = path / "objects" / "fixture-proof"
+        evidence.rename(off)
+        with pytest.raises(ContentError, match="missing object"):
+            reclaim_objects(meta, plan.unreachable)
+        off.rename(evidence)
+        assert reclaim_objects(meta, plan.unreachable) == plan.unreachable
+        assert reclaim_objects(meta, plan.unreachable, purge=True) == plan.unreachable
+        assert (restore.slots / "0").read_bytes() == b"unsaved bytes"
+        restore.materialize(serial)
+        restore.commit(serial + 1)
+        assert restore.complete(serial + 2).receipt is not None
+        assert plan_reclamation(meta).unreachable == ()

@@ -1,4 +1,4 @@
-"""Explicit reclamation of unreachable objects in a pending-aware detached store."""
+"""Explicit reclamation of unreachable immutable objects."""
 
 import os
 import stat
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from . import _observation_linux as linux
-from . import content, detached_schema
+from . import content
 from .attachment_writer import _RENAME_NOREPLACE
 from .detached_store import DetachedStore
 from .errors import Code, require
@@ -16,6 +16,7 @@ from .identities import SnapshotId, StoredObjectId
 from .object_files import StoreError, cleanup_preserving_error
 from .observation import _fd
 from .private_store import _errors
+from .retained_roots import RECLAMATION_PROFILES, retained_roots
 
 _LIMIT = 262144
 _PREFIX = ".quarantine-"
@@ -31,9 +32,9 @@ class ReclamationPlan:
 def _reachable(
     store: DetachedStore, *, write: bool = False
 ) -> Iterator[set[StoredObjectId]]:
-    if store.profile != detached_schema.PROFILE or (write and store._read_only):
+    if store.profile not in RECLAMATION_PROFILES or (write and store._read_only):
         raise StoreError(
-            "InvalidStore", "reclamation needs the detached pending profile"
+            "InvalidStore", "reclamation requires a qualified retained-root profile"
         )
     with (
         _errors(),
@@ -45,10 +46,7 @@ def _reachable(
                 Code.INTEGRITY,
                 "inconsistent detached roots",
             )
-            roots = db.execute(
-                "SELECT DISTINCT snapshot FROM root LIMIT ?", (_LIMIT + 1,)
-            ).fetchall()
-        require(len(roots) <= _LIMIT, Code.RESOURCE_LIMIT, "reclamation root limit")
+            roots = retained_roots(db, store.profile)
         marked: set[StoredObjectId] = set()
         visits = 0
 
@@ -64,8 +62,11 @@ def _reachable(
             return store._files.read_frame(identity)
 
         verify = content.Verifier(read)
-        for (raw,) in roots:
-            verify.snapshot(SnapshotId(raw), max_file_bytes=0)
+        for root in roots:
+            if isinstance(root, SnapshotId):
+                verify.snapshot(root, max_file_bytes=0)
+            else:
+                verify.content(root, max_bytes=0)
         yield marked
 
 

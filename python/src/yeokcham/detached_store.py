@@ -35,6 +35,7 @@ from .private_store import (
     _rollback_after_error,
     _workspace_id,
 )
+from .retained_roots import RECLAMATION_PROFILES
 
 MARKER = b"YEOKCHAM-PY-PRIVATE\n2\ndetached-pending-v1\n"
 DB = "metadata.sqlite3"
@@ -701,7 +702,7 @@ class DetachedStore:
             raw = resolver(identity)
             if raw is None:
                 raw = self._files.read_frame(identity)
-            if raw is None and self.profile == detached_schema.PROFILE:
+            if raw is None and self.profile in RECLAMATION_PROFILES:
                 raw = self._files.read_quarantined(identity)
             if raw is not None:
                 # The surrounding closure walk validates the exact synced frames.
