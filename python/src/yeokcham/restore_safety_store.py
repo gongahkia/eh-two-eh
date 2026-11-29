@@ -42,7 +42,7 @@ from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import _append
 from .restore_prepared_store import _expected_serial, _private_stage
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntent, RecoveryMode
-from .restore_recovery_native import stage_digest, survey_recovery
+from .restore_recovery_native import _physical_binding, stage_digest, survey_recovery
 from .restore_recovery_store import (
     RecoveryDraft,
     RecoveryGeneration,
@@ -56,7 +56,6 @@ from .restore_recovery_store import (
     _save_numbered_stages,
 )
 from .restore_safety_native import (
-    safety_projection,
     safety_stage_digest,
     survey_safety_stage,
 )
@@ -321,7 +320,6 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 context,
                 numbered_keys=captured.retained_keys,
                 pending_originals=captured.pending_originals,
-                allow_rebind=number == 1,
             ) as survey:
                 _reservation(context, survey.observed, context.state.next_sequence)
                 source = load_state(
@@ -346,9 +344,8 @@ class RestoreSafetyStore(RestoreKeepDoneStore):
                 live_evidence = _publish_observation(metadata, survey.observation)
                 retained = _publish_observation(metadata, survey.stage_evidence)
                 nonce = os.urandom(16)
-                private = _private_stage(
-                    metadata, safety_projection(metadata, context, number)
-                )
+                inputs, _ = _physical_binding(metadata, context)
+                private = _private_stage(metadata, inputs)
                 with _native_errors():
                     stage_key = private.build(nonce, target, paths, generation=number)
                 stage_key = stage_key.in_scope(context.inputs.binding.keys[-1].scope)

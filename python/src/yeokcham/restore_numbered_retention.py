@@ -24,10 +24,10 @@ from .restore_materialized_native import (
 )
 from .restore_prepared_store import _private_stage
 from .restore_recovery_control import RecoveryIntent
-from .restore_recovery_native import _matches
+from .restore_recovery_native import _matches, _physical_binding
 from .restore_safety_native import safety_stage_digest
 from .restore_stage import StageSurvey
-from .restore_staged_plan import _decode_control, _digest, _encode, _keys
+from .restore_staged_plan import StageInputs, _decode_control, _digest, _encode, _keys
 
 
 @dataclass(frozen=True)
@@ -241,20 +241,27 @@ def _expected_keys(
 def _observe(
     metadata: _AttachmentMetadata,
     context: _Application,
+    inputs: StageInputs,
     generation: int,
     key: NativeKey,
     *,
     sync: bool,
 ) -> Iterator[tuple[obs.ObservedDirectory, dict[obs.RawPath, NativeKey], bytes]]:
-    private = _private_stage(metadata, context.inputs)
+    if key.scope != context.prepared.staged.stage.scope:
+        raise StoreError(
+            "InvalidStore", "numbered stage has a different recorded scope"
+        )
+    private = _private_stage(metadata, inputs)
+    actual = key.in_scope(inputs.binding.keys[-1].scope)
     leaf = str(generation).encode("ascii")
-    with _native_errors(), private.observe(leaf, key) as stage:
-        keys = _keys(stage.evidence, key)
+    with _native_errors(), private.observe(leaf, actual) as stage:
+        keys = _keys(stage.evidence, actual)
         keys.pop(())
-        with private._owner() as owner, private._generation(owner, leaf, key) as fd:
+        with private._owner() as owner, private._generation(owner, leaf, actual) as fd:
             _members(fd, {path[0] for path in keys})
         if sync:
-            private.sync(leaf, key, StageSurvey(stage.snapshot, stage.evidence))
+            private.sync(leaf, actual, StageSurvey(stage.snapshot, stage.evidence))
+        keys = {path: member.in_scope(key.scope) for path, member in keys.items()}
         yield (
             stage,
             keys,
@@ -275,7 +282,7 @@ def _observe(
                 ]
             ),
         )
-        with private.observe(leaf, key) as again:
+        with private.observe(leaf, actual) as again:
             if not _matches(stage, again):
                 raise StoreError(
                     "RecoveryRequired", "numbered retention changed during verification"
@@ -292,12 +299,17 @@ class NumberedCapture:
 def capture_numbered_stages(
     metadata: _AttachmentMetadata, context: _Application, stages: tuple[PriorStage, ...]
 ) -> NumberedCapture:
+    if not stages:
+        return NumberedCapture((), frozenset(), frozenset())
+    inputs, _ = _physical_binding(metadata, context)
     retained = []
     accounted: set[NativeKey] = set()
     required: set[NativeKey] = set()
     for stage in stages:
         pre, post, pending_originals = _expected_keys(metadata, context, stage)
-        with _observe(metadata, context, stage.generation, stage.native, sync=True) as (
+        with _observe(
+            metadata, context, inputs, stage.generation, stage.native, sync=True
+        ) as (
             tree,
             keys,
             wire,
@@ -330,12 +342,15 @@ def verify_numbered_stages(
     *,
     sync: bool = False,
 ) -> frozenset[NativeKey]:
+    if not stages:
+        return frozenset()
     accounted: set[NativeKey] = set()
     with _survey_errors("retention"):
+        inputs, _ = _physical_binding(metadata, context)
         for stage in stages:
             pinned, _ = _pinned(metadata, context, stage)
             with _observe(
-                metadata, context, stage.generation, stage.native, sync=sync
+                metadata, context, inputs, stage.generation, stage.native, sync=sync
             ) as (
                 _,
                 keys,

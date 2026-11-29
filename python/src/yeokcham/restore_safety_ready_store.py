@@ -15,8 +15,8 @@ from .restore_materialized_store import _event
 from .restore_operation_progress import MAX_SERIAL, OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _append, _at_serial
 from .restore_prepared_store import _expected_serial, _prepared_next, _private_stage
+from .restore_recovery_native import _physical_binding
 from .restore_recovery_store import _generation, _prior_evidence
-from .restore_safety_native import safety_projection
 from .restore_safety_store import (
     RestoreSafetyReader,
     RestoreSafetyStore,
@@ -203,7 +203,7 @@ class RestoreSafetyReadyStore(RestoreSafetyStore):
             reserved = _reservation(
                 context, plan.draft.observed_state, context.expected_next
             )
-            inputs = safety_projection(metadata, context, number)
+            inputs, _ = _physical_binding(metadata, context)
             private = _private_stage(metadata, inputs)
             stage = plan.stage.in_scope(inputs.binding.keys[-1].scope)
             nonce = plan.intent.nonce

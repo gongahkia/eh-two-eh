@@ -70,6 +70,7 @@ def probe(
     applying_pre: bool = False,
     restore_safety: bool = False,
     interrupt_safety: bool = False,
+    replan_safety: bool = False,
 ) -> None:
     if root == Path("/home") or not root.is_relative_to("/home"):
         raise ValueError("fixture must be a disposable directory below /home")
@@ -114,6 +115,26 @@ def probe(
             check=False,
         )
         assert child.returncode == -signal.SIGKILL, (child.stdout, child.stderr)
+
+    def publish_safety(serial):
+        with (
+            ReboundRestoreReader.open(root / "restore", REPOSITORY) as reader,
+            ReboundRestoreStore.open(root / "restore", REPOSITORY) as store,
+        ):
+            draft = reader.inspect_recovery_intent(SPACE, b"restore", serial)
+            assert draft is not None
+            intent = draft.intent
+            started = store.begin_recovery(
+                SPACE,
+                key=b"restore",
+                expected_serial=serial,
+                confirmation=RecoveryConfirmation(
+                    intent.operation, intent.generation, intent.identity, intent.nonce
+                ),
+            )
+            store.publish_safety_stage(
+                SPACE, key=b"restore", expected_serial=started.operation.progress.serial
+            )
 
     adopt = (
         "attach",
@@ -229,6 +250,48 @@ def probe(
     assert saved["boot"] != boot, (saved["boot"], boot)
     if interrupt_safety and saved.get("safety_boot") is not None:
         assert boot != saved["safety_boot"]
+        slot = Path(saved["slot"])
+        numbered = slot.parent.parent / "1" / "0"
+        if replan_safety and saved.get("replan_boot") is None:
+            current = run("restore", "restore-status", SPACE.hex(), "--key", "restore")
+            with ReboundRestoreStore.open(root / "restore", REPOSITORY) as store:
+                paused = store.pause_recovery(
+                    SPACE, key=b"restore", expected_serial=current["serial"]
+                )
+            serial = paused.progress.serial
+            member.write_bytes(b"later private edit")
+            plan_args = (
+                "restore-recovery-plan",
+                SPACE.hex(),
+                "--key",
+                "restore",
+                "--serial",
+                serial,
+                "--mode",
+                "restore-safety",
+            )
+            parked = numbered.parent.parent / "fixture-original"
+            numbered.rename(parked)
+            numbered.write_bytes(parked.read_bytes())
+            assert run("restore", *plan_args, rc=1)["code"] == "RecoveryRequired"
+            assert numbered.read_bytes() == parked.read_bytes() == b"target"
+            numbered.unlink()
+            parked.rename(numbered)
+            second = run("restore", *plan_args)
+            assert second["generation"] == 2
+            second_displaced_inode = member.stat().st_ino
+            publish_safety(serial)
+            cut("safety")
+            saved.update(
+                replan_boot=boot,
+                pause_serial=serial,
+                safety_confirm=second["confirm"],
+                restored_inode=member.stat().st_ino,
+                second_displaced_inode=second_displaced_inode,
+            )
+            marker.write_text(json.dumps(saved))
+            print("REPLANNED_SAFETY_MOVE_READY", boot, flush=True)
+            return
         args = (
             "restore-recover",
             SPACE.hex(),
@@ -239,8 +302,6 @@ def probe(
             "--confirm",
             saved["safety_confirm"],
         )
-        slot = Path(saved["slot"])
-        numbered = slot.parent.parent / "1" / "0"
         done = run("restore", *args)
         assert done["status"] == "Done" and run("restore", *args) == done
         assert member.stat().st_ino == saved["restored_inode"]
@@ -251,6 +312,12 @@ def probe(
         )
         assert numbered.stat().st_ino == saved["displaced_inode"]
         assert numbered.read_bytes() == b"target"
+        if replan_safety:
+            assert boot != saved["replan_boot"]
+            second_displaced = slot.parent.parent / "2" / "0"
+            assert second_displaced.read_bytes() == b"later private edit"
+            assert second_displaced.stat().st_ino == saved["second_displaced_inode"]
+            print("REPLANNED_SAFETY_MOVE_COMPLETED", boot, flush=True)
         print(
             "INTERRUPTED_SAFETY_MOVE_COMPLETED",
             saved["boot"],
@@ -418,24 +485,7 @@ def probe(
     )
     installed = member.stat().st_ino
     if interrupt_safety:
-        with (
-            ReboundRestoreReader.open(root / "restore", REPOSITORY) as reader,
-            ReboundRestoreStore.open(root / "restore", REPOSITORY) as store,
-        ):
-            draft = reader.inspect_recovery_intent(SPACE, b"restore", result["serial"])
-            assert draft is not None
-            intent = draft.intent
-            started = store.begin_recovery(
-                SPACE,
-                key=b"restore",
-                expected_serial=result["serial"],
-                confirmation=RecoveryConfirmation(
-                    intent.operation, intent.generation, intent.identity, intent.nonce
-                ),
-            )
-            store.publish_safety_stage(
-                SPACE, key=b"restore", expected_serial=started.operation.progress.serial
-            )
+        publish_safety(result["serial"])
         cut("safety")
         numbered = slot.parent.parent / "1" / "0"
         assert member.read_bytes() == b"work written after the last Save"
@@ -535,6 +585,8 @@ if __name__ == "__main__":
             resume_applying=sys.argv[2:] == ["--resume-applying"],
             applying_pre=sys.argv[2:] == ["--applying-pre"],
             restore_safety=sys.argv[2:]
-            in (["--restore-safety"], ["--interrupt-safety"]),
-            interrupt_safety=sys.argv[2:] == ["--interrupt-safety"],
+            in (["--restore-safety"], ["--interrupt-safety"], ["--replan-safety"]),
+            interrupt_safety=sys.argv[2:]
+            in (["--interrupt-safety"], ["--replan-safety"]),
+            replan_safety=sys.argv[2:] == ["--replan-safety"],
         )

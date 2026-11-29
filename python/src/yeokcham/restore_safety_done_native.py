@@ -30,10 +30,7 @@ def verify_stages(
 ) -> tuple[bytes, bytes]:
     plan = coverage.ready.plan
     expected = plan.draft.stage_state
-    allow_rebind = plan.intent.generation == 1
-    earlier = verify_recovery_retention(
-        metadata, context, expected, historical, allow_rebind=allow_rebind
-    )
+    earlier = verify_recovery_retention(metadata, context, expected, historical)
     with _survey_errors("retention"):
         native = NativeSafetyMaterialization(
             metadata,
@@ -42,9 +39,7 @@ def verify_stages(
             live,
             inventories,
             retained_only=True,
-            physical=safety_binding(
-                metadata, context, plan.intent.generation, plan.stage
-            ),
+            physical=safety_binding(metadata, context, plan.stage),
         )
     numbered = native._retained(
         tuple(map(native._physical_action, coverage.actions)), sync=True
@@ -57,7 +52,6 @@ def verify_stages(
             expected,
             historical,
             sync=False,
-            allow_rebind=allow_rebind,
         )
         != earlier
     ):

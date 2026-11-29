@@ -136,10 +136,10 @@ def stage_inventory(raw: bytes) -> list[codec.Value]:
 
 
 def _physical_binding(
-    metadata: _AttachmentMetadata, context: _Application, *, allow_rebind: bool
+    metadata: _AttachmentMetadata, context: _Application
 ) -> tuple[StageInputs, StagedRestore]:
     inputs, stage = context.inputs, context.prepared.staged
-    if not allow_rebind or stage.stage.boot == native.boot_id():
+    if stage.stage.boot == native.boot_id():
         return inputs, stage
     if not inputs.compact_observation or context.started is None:
         raise StoreError(
@@ -168,10 +168,9 @@ def verify_recovery_retention(
     historical: bytes,
     *,
     sync: bool = True,
-    allow_rebind: bool = False,
 ) -> bytes:
     """Resample the exact earlier stage under the Recovery owner."""
-    inputs, staged = _physical_binding(metadata, context, allow_rebind=allow_rebind)
+    inputs, staged = _physical_binding(metadata, context)
     original = context.prepared.staged.stage
     inventory = stage_inventory(historical)
     with _survey_errors("retention"):
@@ -205,9 +204,8 @@ def survey_recovery(
     sync: bool = False,
     numbered_keys: frozenset[NativeKey] = frozenset(),
     pending_originals: frozenset[NativeKey] = frozenset(),
-    allow_rebind: bool = False,
 ) -> Iterator[RecoverySurvey]:
-    inputs, staged = _physical_binding(metadata, context, allow_rebind=allow_rebind)
+    inputs, staged = _physical_binding(metadata, context)
     original = context.prepared.staged
     private = _private_stage(metadata, inputs)
     attachment = inputs.attachment

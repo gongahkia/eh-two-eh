@@ -9,9 +9,10 @@ from .errors import Code, ContentError
 from .identities import SnapshotId
 from .object_files import StoreError
 from .observation import RawPath
-from .restore_applying_store import _Application, _confirmed_projection
+from .restore_applying_store import _Application
 from .restore_materialized_native import _members
 from .restore_prepared_store import _private_stage
+from .restore_recovery_native import _physical_binding
 from .restore_stage import ActionPath, _slot, stage_snapshot
 from .restore_staged_plan import StageInputs, _digest, _encode, _keys, _timestamp
 
@@ -31,17 +32,10 @@ def safety_stage_digest(evidence: bytes) -> bytes:
     return _digest(b"restore-safety-stage", b"v1", evidence)
 
 
-def safety_projection(
-    metadata: _AttachmentMetadata, context: _Application, number: int
-) -> StageInputs:
-    projection = _confirmed_projection(metadata, context) if number == 1 else None
-    return context.inputs if projection is None else projection[0]
-
-
 def safety_binding(
-    metadata: _AttachmentMetadata, context: _Application, number: int, key: NativeKey
+    metadata: _AttachmentMetadata, context: _Application, key: NativeKey
 ) -> tuple[StageInputs, NativeKey] | None:
-    inputs = safety_projection(metadata, context, number)
+    inputs, _ = _physical_binding(metadata, context)
     if inputs is context.inputs:
         return None
     return inputs, key.in_scope(inputs.binding.keys[-1].scope)
@@ -58,7 +52,7 @@ def survey_safety_stage(
     sync: bool = True,
     published: bool = False,
 ) -> SafetySurvey:
-    inputs = safety_projection(metadata, context, generation)
+    inputs, _ = _physical_binding(metadata, context)
     actual = key.in_scope(inputs.binding.keys[-1].scope)
     private = _private_stage(metadata, inputs)
     leaf = str(generation).encode("ascii") if published else private.candidate(nonce)

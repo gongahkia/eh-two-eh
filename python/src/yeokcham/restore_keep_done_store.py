@@ -216,7 +216,6 @@ def _verify(
         context,
         draft.stage_state,
         historical,
-        allow_rebind=proof.generation == 1,
     )
     verify_numbered_stages(metadata, context, draft.retained_stages)
     return final

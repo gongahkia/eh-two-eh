@@ -334,7 +334,6 @@ def _requalify(
         context,
         sync=sync,
         numbered_keys=keys,
-        allow_rebind=number == 1,
     ) as fresh:
         observed = decode_observation(
             fresh.observation, compact=context.inputs.compact_observation
@@ -475,7 +474,6 @@ class RestoreRecoveryStore(RestoreCancelledStore):
                 context,
                 numbered_keys=numbered.retained_keys,
                 pending_originals=numbered.pending_originals,
-                allow_rebind=number == 1,
             ) as survey:
                 digest = stage_digest(survey.stage_evidence)
                 intent = RecoveryIntent(

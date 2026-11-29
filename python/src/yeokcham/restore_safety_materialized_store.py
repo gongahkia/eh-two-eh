@@ -350,7 +350,6 @@ def _verify(
         plan.draft.stage_state,
         retained,
         sync=sync,
-        allow_rebind=intent.generation == 1,
     )
     with _survey_errors("target"):
         native = NativeSafetyMaterialization(
@@ -359,7 +358,7 @@ def _verify(
             plan,
             live,
             inventories,
-            physical=safety_binding(metadata, context, intent.generation, plan.stage),
+            physical=safety_binding(metadata, context, plan.stage),
         )
     observation = native.verify(intent.result, coverage.actions, sync=sync)
     verify_numbered_stages(metadata, context, plan.draft.retained_stages)
@@ -370,7 +369,6 @@ def _verify(
             plan.draft.stage_state,
             retained,
             sync=False,
-            allow_rebind=intent.generation == 1,
         )
         != older
     ):

@@ -233,7 +233,6 @@ def _native(
         context,
         plan.draft.stage_state,
         retained,
-        allow_rebind=plan.intent.generation == 1,
     )
     verify_numbered_stages(metadata, context, plan.draft.retained_stages, sync=True)
     previous = None
@@ -264,7 +263,7 @@ def _native(
         stage,
         previous=previous,
         check_retained=check_retained if plan.draft.retained_stages else None,
-        physical=safety_binding(metadata, context, plan.intent.generation, plan.stage),
+        physical=safety_binding(metadata, context, plan.stage),
     )
 
 
@@ -493,7 +492,6 @@ class RestoreSafetyActionStore(RestoreSafetyReadyStore):
                     context,
                     draft.stage_state,
                     _read_evidence(metadata, draft.stage_evidence),
-                    allow_rebind=draft.intent.generation == 1,
                 )
                 verify_numbered_stages(metadata, context, draft.retained_stages)
                 observation = _publish_observation(metadata, proof.observation)
