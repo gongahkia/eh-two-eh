@@ -1,0 +1,105 @@
+"""Copyable exact Save references and the durable starting point of a local fork."""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Self
+
+from .errors import Code, ContentError
+from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .object_files import StoreError
+
+if TYPE_CHECKING:
+    from .copy_out_recovery_store import CopyOutRecoveryReader
+
+_FORK_KEY = b"yeokcham/checkout-save/v1\0"
+
+
+@dataclass(frozen=True)
+class SaveReference:
+    repository: RepositoryId
+    capture: CaptureId
+    state: SnapshotId
+
+    def __str__(self) -> str:
+        return ":".join(
+            (
+                "yc2",
+                self.repository.hex(),
+                self.capture.workspace.hex(),
+                str(self.capture.sequence),
+                self.state.hex(),
+            )
+        )
+
+    @classmethod
+    def parse(cls, value: str) -> Self:
+        prefix, repository, space, sequence, state = value.split(":")
+        if (
+            prefix != "yc2"
+            or not sequence.isascii()
+            or not sequence.isdecimal()
+            or len(sequence) > 19
+        ):
+            raise ValueError("expected a complete yc2 Save reference")
+        return cls(
+            RepositoryId.from_hex(repository),
+            CaptureId(WorkspaceId.from_hex(space), int(sequence)),
+            SnapshotId.from_hex(state),
+        )
+
+    def fork_key(self) -> bytes:
+        return (
+            _FORK_KEY
+            + self.capture.workspace.raw
+            + self.capture.sequence.to_bytes(8, "big")
+            + self.state.raw
+        )
+
+
+def _fork_base(repository: RepositoryId, key: bytes) -> SaveReference | None:
+    if not key.startswith(_FORK_KEY) or len(key) != len(_FORK_KEY) + 56:
+        return None
+    raw = key[len(_FORK_KEY) :]
+    return SaveReference(
+        repository,
+        CaptureId(WorkspaceId(raw[:16]), int.from_bytes(raw[16:24], "big")),
+        SnapshotId(raw[24:]),
+    )
+
+
+def references(
+    reader: "CopyOutRecoveryReader", capture: CaptureId
+) -> tuple[SaveReference, SaveReference | None]:
+    metadata = reader._metadata
+    repository = metadata.repository
+    with metadata._reader(), metadata._connection() as db:
+        saved = metadata._capture(db, capture)
+        origin = db.execute(
+            "SELECT key FROM save_request WHERE space=? AND result_seq=0 AND changed=1",
+            (capture.workspace.raw,),
+        ).fetchone()
+        base = None if origin is None else _fork_base(repository, origin[0])
+        if base is not None:
+            initial = metadata._capture(db, CaptureId(capture.workspace, 0))
+            source = metadata._capture(db, base.capture)
+            if initial.snapshot != base.state or source.snapshot != base.state:
+                raise StoreError(
+                    "InvalidStore", "fork starting point differs from its exact Save"
+                )
+        elif capture.sequence > 0:
+            first = metadata._capture(db, CaptureId(capture.workspace, 0))
+            base = SaveReference(repository, first.identity, first.snapshot)
+    return SaveReference(repository, capture, saved.snapshot), base
+
+
+def verify_reference(reader: "CopyOutRecoveryReader", reference: SaveReference) -> None:
+    if reader._metadata.repository != reference.repository:
+        raise StoreError("IdentityMismatch", "Save reference names another repository")
+    rows = reader.history(
+        reference.capture.workspace, after=reference.capture.sequence - 1, limit=1
+    )
+    if (
+        not rows
+        or rows[0].identity != reference.capture
+        or rows[0].snapshot != reference.state
+    ):
+        raise ContentError(Code.INTEGRITY, "reference differs from the retained Save")

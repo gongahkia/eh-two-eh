@@ -142,7 +142,7 @@ def human(command: str, result: Fields, space: str) -> Iterator[str]:
             yield from _diff(result)
         case "restore-plan":
             yield from _restore_preview(result, space)
-        case "save" | "init":
+        case "save" | "init" | "attach":
             yield f"{result['status']}: Save #{result['save']}"
             yield str(result["state"])
             if result.get("path"):
@@ -151,3 +151,7 @@ def human(command: str, result: Fields, space: str) -> Iterator[str]:
             for label, value in result.items():
                 if value is not None:
                     yield f"{label.replace('_', ' ').capitalize()}: {_safe(value)}"
+    if result.get("reference"):
+        yield f"Reference: {result['reference']}"
+    if result.get("base"):
+        yield f"Starting point: {result['base']}"

@@ -103,6 +103,7 @@ from .reference_reconcile import (
     SignedReconciliation,
     context_id,
 )
+from .save_reference import SaveReference
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot, verify_snapshot_packet
 
@@ -947,6 +948,56 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             key=key,
             token=token,
             initial=saved.snapshot,
+        )
+
+    def attach_save(
+        self,
+        space: WorkspaceId,
+        source: SaveReference,
+        *,
+        parent: Path,
+        staging: Path,
+        leaf: bytes,
+        key: bytes,
+        token: AttachmentToken,
+    ) -> AttachmentReceipt:
+        """Continue an exact private Save in a separate attached Space."""
+        self._validate_request(key, token)
+        metadata = self._metadata
+        require(
+            metadata._seeded_attachment and space != source.capture.workspace,
+            Code.INVALID_CONTENT,
+            "continuation needs a separate Space in a seeded attachment profile",
+        )
+        if metadata.repository != source.repository:
+            raise StoreError(
+                "IdentityMismatch", "Save reference names another repository"
+            )
+        with metadata._reader(), metadata._connection() as db:
+            captured = metadata._capture(db, source.capture)
+            require(
+                captured.snapshot == source.state,
+                Code.INTEGRITY,
+                "reference differs from the retained Save",
+            )
+        self.register_workspace(space)
+        with metadata._writer(space):
+            metadata._append_capture_locked(
+                space,
+                source.state,
+                metadata._files.read,
+                expected=SpaceState(space, 0, None, 0),
+                key=source.fork_key(),
+                reuse_existing=True,
+            )
+        return self._attach(
+            space,
+            parent=parent,
+            staging=staging,
+            leaf=leaf,
+            key=key,
+            token=token,
+            initial=source.state,
         )
 
     def _capture_checkout(

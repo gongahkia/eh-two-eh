@@ -19,6 +19,7 @@ from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowSto
 from .identities import RepositoryId, WorkspaceId
 from .object_files import StoreError, checked_path, private_stat
 from .observation import _components, _fd, _stamp
+from .save_reference import SaveReference, verify_reference
 
 PROFILE = "governed-workflow"
 _DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -122,13 +123,7 @@ def discover(start: Path, *, allow_recovery: bool = False) -> Context:
 
 
 def _verify(context: Context, marker: bytes, allow_recovery: bool) -> None:
-    if not context.store.is_dir():
-        raise ContentError(
-            Code.UNAVAILABLE,
-            "open this Space with its explicit --store and --repository",
-        )
-    with _fd(os.open(state_root(), _DIRECTORY)) as state:
-        private_stat(state, directory=True)
+    _require_store(context)
     with GovernedWorkflowReader.open(context.store, context.repository) as reader:
         evidence = reader.inspect_capture_attachment(context.space)
         if (
@@ -153,6 +148,24 @@ def _verify(context: Context, marker: bytes, allow_recovery: bool) -> None:
             )
 
 
+def _require_store(context: Context) -> None:
+    if not context.store.is_dir():
+        raise ContentError(
+            Code.UNAVAILABLE,
+            "repository is unavailable in XDG_STATE_HOME",
+        )
+    with _fd(os.open(state_root(), _DIRECTORY)) as state:
+        private_stat(state, directory=True)
+
+
+def for_save(reference: SaveReference) -> Context:
+    context = Context(Path.cwd(), reference.repository, reference.capture.workspace)
+    _require_store(context)
+    with GovernedWorkflowReader.open(context.store, context.repository) as reader:
+        verify_reference(reader, reference)
+    return context
+
+
 def _publish_locator(directory: int, name: bytes, value: bytes) -> None:
     with _fd(
         os.open(
@@ -170,7 +183,9 @@ def _publish_locator(directory: int, name: bytes, value: bytes) -> None:
             pass
 
 
-def _reserve_root(root: Path) -> tuple[Context, AttachmentToken]:
+def _reserve_root(
+    root: Path, repository: RepositoryId | None = None
+) -> tuple[Context, AttachmentToken]:
     locators = state_root() / "workspaces"
     _private_directory(locators.parent)
     _private_directory(locators)
@@ -179,7 +194,7 @@ def _reserve_root(root: Path) -> tuple[Context, AttachmentToken]:
         try:
             raw = _read_small(directory, name, private=True)
         except FileNotFoundError:
-            if _marker(root) is not None:
+            if root.exists() and _marker(root) is not None:
                 raise StoreError(
                     "DestinationExists", "use status for this attached directory"
                 )
@@ -189,7 +204,9 @@ def _reserve_root(root: Path) -> tuple[Context, AttachmentToken]:
                 codec.encode(
                     [
                         1,
-                        secrets.token_bytes(32),
+                        secrets.token_bytes(32)
+                        if repository is None
+                        else repository.raw,
                         secrets.token_bytes(16),
                         secrets.token_bytes(16),
                     ]
@@ -197,17 +214,18 @@ def _reserve_root(root: Path) -> tuple[Context, AttachmentToken]:
             )
             raw = _read_small(directory, name, private=True)
         os.fsync(directory)
-    version, repository, space, token = _record(raw, 4)
+    version, identity, space, token = _record(raw, 4)
     if version != 1 or not all(
-        isinstance(part, bytes) for part in (repository, space, token)
+        isinstance(part, bytes) for part in (identity, space, token)
     ):
         raise StoreError("InvalidStore", "invalid initialization locator")
-    assert isinstance(repository, bytes)
+    assert isinstance(identity, bytes)
     assert isinstance(space, bytes)
     assert isinstance(token, bytes)
-    return Context(root, RepositoryId(repository), WorkspaceId(space)), AttachmentToken(
-        token
-    )
+    context = Context(root, RepositoryId(identity), WorkspaceId(space))
+    if repository is not None and context.repository != repository:
+        raise StoreError("RequestMismatch", "directory reserved for another repository")
+    return context, AttachmentToken(token)
 
 
 def _initialize_store(context: Context) -> None:
@@ -232,15 +250,12 @@ def _initialize_store(context: Context) -> None:
             os.fsync(source)
 
 
-def initialize(path: Path) -> tuple[Context, dict[str, object]]:
-    root = path.resolve(strict=True)
+def _project_root(root: Path) -> None:
     state = state_root()
     with _native_errors():
         _components(os.fsencode(root))
         _components(os.fsencode(root.parent))
         _components(os.fsencode(state))
-    if not root.is_dir():
-        raise ContentError(Code.INVALID_CONTENT, "init requires an existing directory")
     if root.parent in state.parents or state in (root, *root.parents):
         raise ContentError(
             Code.INVALID_CONTENT,
@@ -252,8 +267,15 @@ def initialize(path: Path) -> tuple[Context, dict[str, object]]:
         except StoreError as error:
             raise StoreError(
                 "InvalidStore",
-                "init requires an owner-only parent directory (mode 0700)",
+                "the project parent must be owned by you and have mode 0700",
             ) from error
+
+
+def initialize(path: Path) -> tuple[Context, dict[str, object]]:
+    root = path.resolve(strict=True)
+    if not root.is_dir():
+        raise ContentError(Code.INVALID_CONTENT, "init requires an existing directory")
+    _project_root(root)
     context, token = _reserve_root(root)
     staging = context.store.parent / "stage"
     _private_directory(staging)
@@ -278,5 +300,38 @@ def initialize(path: Path) -> tuple[Context, dict[str, object]]:
         "space": context.space.hex(),
         "save": initial.identity.sequence,
         "state": initial.snapshot.hex(),
+        "claim": receipt.claim.hex(),
+    }
+
+
+def continue_save(
+    path: Path, source: SaveReference, key: bytes
+) -> tuple[Context, dict[str, object]]:
+    source_context = for_save(source)
+    root = path.parent.resolve(strict=True) / path.name
+    if root.is_symlink():
+        raise StoreError("DestinationExists", "choose an absent destination directory")
+    _project_root(root)
+    context, token = _reserve_root(root, source.repository)
+    staging = source_context.store.parent / "stage"
+    _private_directory(staging)
+    with GovernedWorkflowStore.open(context.store, context.repository) as store:
+        receipt = store.attach_save(
+            context.space,
+            source,
+            parent=root.parent,
+            staging=staging,
+            leaf=os.fsencode(root.name),
+            key=key,
+            token=token,
+        )
+        store.enroll_rebind(context.space)
+        store.register_managed(context.space)
+    return context, {
+        "status": "Attached",
+        "path": str(root),
+        "space": context.space.hex(),
+        "save": 0,
+        "state": source.state.hex(),
         "claim": receipt.claim.hex(),
     }

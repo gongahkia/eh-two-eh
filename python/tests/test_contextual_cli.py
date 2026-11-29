@@ -103,3 +103,60 @@ def test_human_diff_preview_and_versioned_refusals(tmp_path):
     assert json.loads(error.stderr)["code"] == "InvalidArguments"
     error = invoke(nested, state, "--json", "diff", "0", "99", code=1)
     assert json.loads(error.stderr)["outcome"] == "error"
+
+
+def test_exact_handoff_after_sender_dies_with_later_work(tmp_path):
+    import select
+
+    work, nested, state = project(tmp_path)
+    initial = result(nested, state, "init", "..")
+    writer = """
+import json, signal, subprocess, sys
+from pathlib import Path
+Path('story').write_bytes(b'selected\\n')
+Path('binary').write_bytes(b'\\x00selected')
+receipt = subprocess.check_output([
+    sys.executable, '-B', '-m', 'yeokcham', 'save', '--key', 'hand-off', '--json',
+], stdin=subprocess.DEVNULL)
+Path('story').write_bytes(b'private later version\\n')
+Path('scratch').write_bytes(b'unselected work')
+print(json.loads(receipt)['result']['reference'], flush=True)
+signal.pause()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", writer],
+        cwd=work,
+        env={**os.environ, "XDG_STATE_HOME": str(state)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            assert select.select([process.stdout], [], [], 45)[0]
+            source = process.stdout.readline().decode().strip()
+            assert source.startswith("yc2:")
+        finally:
+            process.kill()
+            process.wait(timeout=10)
+
+    comparison = result(tmp_path, state, "diff", source)
+    assert comparison["from"]["state"] == initial["state"]
+    assert [change["path"] for change in comparison["changes"]] == ["binary", "story"]
+    destination = work.with_name("successor")
+    attach = ("attach", str(destination), "--from", source, "--key", "continue")
+    continued = result(tmp_path, state, *attach)
+    assert continued["space"] != initial["space"] and continued["base"] == source
+    assert (destination / "story").read_bytes() == b"selected\n"
+    assert (destination / "binary").read_bytes() == b"\x00selected"
+    assert not (destination / "scratch").exists()
+    (destination / "story").write_bytes(b"successor continuation\n")
+    saved = result(destination, state, "save", "--key", "continue-work")
+    assert saved["base"] == source
+    assert result(tmp_path, state, *attach) == continued
+    assert (destination / "story").read_bytes() == b"successor continuation\n"
+    assert (work / "story").read_bytes() == b"private later version\n"
+    assert (work / "scratch").read_bytes() == b"unselected work"
+
+    different = source.rsplit(":", 1)[0] + ":" + "00" * 32
+    refused = invoke(tmp_path, state, "diff", different, "--json", code=1)
+    assert json.loads(refused.stderr)["code"] == "IntegrityFailure"

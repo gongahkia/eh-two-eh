@@ -28,6 +28,7 @@ from .copy_out_recovery_store import (
 )
 from .detached_store import SpaceState
 from .errors import Code, ContentError
+from .governed_workflow_store import GovernedWorkflowReader
 from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
 from .ignore_inspection import explain_ignore, ignore_path
 from .local_inspection import (
@@ -54,8 +55,13 @@ from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _at_serial, _lookup_operation
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
+from .save_reference import SaveReference, references, verify_reference
 
 JsonLine = dict[str, object]
+
+
+def _save_argument(value: str) -> int | SaveReference:
+    return SaveReference.parse(value) if value.startswith("yc2:") else int(value)
 
 
 def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
@@ -121,24 +127,40 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
             options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
         return sub
 
-    attach = command(
-        "attach", "register a Space and attach a working directory", key=True
-    )
-    attach.add_argument("--parent", required=True, type=Path)
-    attach.add_argument("--staging", required=True, type=Path)
-    attach.add_argument("--leaf", required=True, type=os.fsencode)
-    attach.add_argument("--token", required=True, type=AttachmentToken.from_hex)
-    source = attach.add_mutually_exclusive_group()
-    source.add_argument(
-        "--record",
-        type=RecordId.from_hex,
-        help="seed a new managed directory from an accepted record",
-    )
-    source.add_argument(
-        "--adopt",
-        action="store_true",
-        help="save and attach the existing directory in place",
-    )
+    if explicit:
+        attach = command(
+            "attach", "register a Space and attach a working directory", key=True
+        )
+        attach.add_argument("--parent", required=True, type=Path)
+        attach.add_argument("--staging", required=True, type=Path)
+        attach.add_argument("--leaf", required=True, type=os.fsencode)
+        attach.add_argument("--token", required=True, type=AttachmentToken.from_hex)
+        source = attach.add_mutually_exclusive_group()
+        source.add_argument(
+            "--record",
+            type=RecordId.from_hex,
+            help="seed a new managed directory from an accepted record",
+        )
+        source.add_argument(
+            "--adopt",
+            action="store_true",
+            help="save and attach the existing directory in place",
+        )
+    else:
+        attach = commands.add_parser(
+            "attach", help="continue an exact Save in a new Space"
+        )
+        attach.add_argument("directory", type=Path)
+        attach.add_argument(
+            "--from",
+            dest="source",
+            required=True,
+            type=SaveReference.parse,
+            metavar="REFERENCE",
+        )
+        options = attach.add_mutually_exclusive_group()
+        options.add_argument("--key", type=os.fsencode)
+        options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
     command("save", "save the attached working directory", key=True, auto_key=True)
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
@@ -156,8 +178,11 @@ def _parser(*, explicit: bool, json_errors: bool) -> argparse.ArgumentParser:
         diff.add_argument("--from-save", required=True, type=int)
         diff.add_argument("--to-save", required=True, type=int)
     else:
-        diff.add_argument("from_save", type=int, metavar="FROM_SAVE")
-        diff.add_argument("to_save", type=int, metavar="TO_SAVE")
+        diff.add_argument("from_save", type=_save_argument, metavar="SAVE")
+        diff.add_argument("to_save", type=_save_argument, nargs="?", metavar="TO_SAVE")
+        diff.epilog = (
+            "With one exact yc2 reference, compare it with its starting point."
+        )
     diff.add_argument("--to-space", type=WorkspaceId.from_hex)
     diff.add_argument("--limit", default=1000, type=int)
     diff.add_argument("--after-path-hex", default=(), type=diff_cursor)
@@ -715,10 +740,11 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
     if args.command == "status":
         return space_status(reader, space, detailed=args.detailed)
     if args.command == "diff":
+        before, after = _diff_saves(reader, args)
         return compare_saves(
             reader,
-            CaptureId(space, args.from_save),
-            CaptureId(args.to_space or space, args.to_save),
+            before,
+            after,
             args.limit,
             args.after_path_hex,
             patches=args.detailed,
@@ -727,7 +753,7 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
         return verify_history(reader, space, args.after, args.limit)
     if args.command == "history":
         state = reader.workspace(space)
-        return {
+        history: JsonLine = {
             "space": space.hex(),
             "cursor": None if state.cursor is None else state.cursor.sequence,
             "saves": [
@@ -739,12 +765,44 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
                 for item in reader.history(space, after=args.after, limit=args.limit)
             ],
         }
+        if args.detailed and state.cursor is not None:
+            history.update(_reference_fields(reader, state.cursor))
+        return history
     if args.command == "restore-status":
         operation = reader.inspect_operation(space, args.key)
         if operation is None:
             raise ContentError(Code.UNAVAILABLE, "missing restore operation")
         return _restore_status(operation)
     return _copy_status(reader, space, args.key)
+
+
+def _reference_fields(reader: CopyOutRecoveryReader, capture: CaptureId) -> JsonLine:
+    saved, base = references(reader, capture)
+    return {"reference": str(saved), "base": None if base is None else str(base)}
+
+
+def _diff_saves(
+    reader: CopyOutRecoveryReader, args: argparse.Namespace
+) -> tuple[CaptureId, CaptureId]:
+    first, second = args.from_save, args.to_save
+    if isinstance(first, SaveReference):
+        verify_reference(reader, first)
+        if second is None:
+            _, base = references(reader, first.capture)
+            if base is None:
+                raise ContentError(
+                    Code.UNAVAILABLE, "this Save has no earlier starting point"
+                )
+            return base.capture, first.capture
+        before = first.capture
+    else:
+        if second is None:
+            raise ValueError("provide two Save numbers or one exact yc2 reference")
+        before = CaptureId(args.space, first)
+    if isinstance(second, SaveReference):
+        verify_reference(reader, second)
+        return before, second.capture
+    return before, CaptureId(args.to_space or args.space, second)
 
 
 def _write(
@@ -801,8 +859,14 @@ def _write(
             }
         case "save":
             if isinstance(store, ManagedCaptureStore):
-                return _saved(store.save_attached(space, key))
-            return _save(store, reader, space, key)
+                result = _saved(store.save_attached(space, key))
+            else:
+                result = _save(store, reader, space, key)
+            if args.detailed:
+                sequence = result["save"]
+                assert type(sequence) is int
+                result.update(_reference_fields(reader, CaptureId(space, sequence)))
+            return result
         case "restore-plan":
             return _restore_plan(
                 store,
@@ -1016,20 +1080,29 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
 
 
 def _bind_context(args: argparse.Namespace) -> cli_context.Context:
-    context = cli_context.discover(
-        Path.cwd(),
-        allow_recovery=args.command == "status"
-        or args.command.startswith(
-            (
-                "rebind-",
-                "restore-recovery-",
-                "restore-recover",
-                "restore-resume",
-                "restore-status",
-                "restore-cancel",
-            )
-        ),
-    )
+    if (
+        args.command == "diff"
+        and isinstance(args.from_save, SaveReference)
+        and (args.to_save is None or isinstance(args.to_save, SaveReference))
+    ):
+        if args.space is not None or args.to_space is not None:
+            raise ValueError("exact references already specify their Spaces")
+        context = cli_context.for_save(args.from_save)
+    else:
+        context = cli_context.discover(
+            Path.cwd(),
+            allow_recovery=args.command == "status"
+            or args.command.startswith(
+                (
+                    "rebind-",
+                    "restore-recovery-",
+                    "restore-recover",
+                    "restore-resume",
+                    "restore-status",
+                    "restore-cancel",
+                )
+            ),
+        )
     args.store, args.repository = context.store, context.repository
     if hasattr(args, "space") and args.space is None:
         args.space = context.space
@@ -1045,9 +1118,19 @@ def main(argv: list[str] | None = None) -> int:
     versioned = "--json" in tokens
     try:
         args = _parse(tokens, versioned, explicit)
-        if not explicit and args.command == "init":
-            context, result = cli_context.initialize(args.directory)
+        if not explicit and args.command in ("init", "attach"):
+            if args.command == "init":
+                context, result = cli_context.initialize(args.directory)
+            else:
+                key = args.key if args.key is not None else b"yeokcham/cli/continue/v1"
+                context, result = cli_context.continue_save(
+                    args.directory, args.source, key
+                )
             args.repository, args.space = context.repository, context.space
+            with GovernedWorkflowReader.open(
+                context.store, context.repository
+            ) as reader:
+                result.update(_reference_fields(reader, CaptureId(context.space, 0)))
         else:
             if not explicit:
                 _bind_context(args)
