@@ -7,6 +7,8 @@ directories on the local `noatime` Btrfs mount or fresh Btrfs guest disks.
 The host stayed running throughout.
 [Fixed acceptance criteria](../V2_DEFINITION_OF_DONE.md)
 
+Subsequent qualification on the same Linux profile exercised two-key team setup, recovery across boots and the warm Save latency gate. [Later candidate results](V2_TEAM_BOOTSTRAP_QUALIFICATION.md)
+
 ## CLI and handoff
 
 - Installed from a clean Git tree into a fresh virtual environment and ran

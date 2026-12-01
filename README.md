@@ -37,6 +37,8 @@ yeokcham-v2 restore 0     # preview the restore and retain the displaced work
 
 For the product rationale, scope and measured results, see the [V2 product RFC](docs/v2/D1_PRODUCT_RFC.md), [definition of done](docs/v2/V2_DEFINITION_OF_DONE.md) and [CLI qualification report](docs/v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md).
 
+The latest Linux qualification verified private team setup and recovery across reboots. Automatic Saves missed the five-second p95 target at the 10,000-file, 100 MiB limit. [Candidate measurements](docs/v2/implementation/V2_TEAM_BOOTSTRAP_QUALIFICATION.md)
+
 ## Archived OCaml version
 
 The last tree with the OCaml client, relay, platform integrations and their build instructions is `63f6c2095e9261d78e4d7bd90265062b33cb8b6a` (archive tag `ocaml-v1-final`). Use that revision to work with existing V1 repositories. Migration of V1 history into Python remains open. [V1 source](https://github.com/gongahkia/yeokcham/tree/63f6c2095e9261d78e4d7bd90265062b33cb8b6a) · [V1 installation and custody](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/INSTALL.md)
