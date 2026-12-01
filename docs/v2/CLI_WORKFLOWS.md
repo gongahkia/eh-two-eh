@@ -61,18 +61,27 @@ repository or Space.
 
 ## Set up the first two peers
 
-On the first machine, `init` starts private history. The team operator
-supplies the authority root, its signed epoch file, the agreed genesis record
-ID, and the signed review policy for this repository. Select an initial Save
-whose **entire contents** the team may receive. An empty initial Save is a
-suitable public base when the team wants to share individual files later.
+Start with `yeokcham-v2 init` in the existing project. Save 0 can contain
+private files. To start a two-person team, obtain one OpenSSH Ed25519
+public key from each person and verify whose key it is. The publisher can
+share selected paths. The reviewer can approve, accept and sign invitations.
+The policy requires one approval from a different person than the author.
+
+From the initialized project, use an SSH agent holding the reviewer's key.
 
 ```sh
-yeokcham-v2 workflow-pin-authority "$ROOT_HEX" "$SIGNED_EPOCH_FILE"
-yeokcham-v2 workflow-seed --save "$PUBLIC_SAVE" --record "$GENESIS_ID"
-yeokcham-v2 workflow-policy "$POLICY_FILE" --signature "$POLICY_SIGNATURE"
-yeokcham-v2 invite ../history-offer --author "$BRANCH_SIGNER" --signer-socket "$SSH_AUTH_SOCK"
+yeokcham-v2 team init --publisher ./author.pub --reviewer ./reviewer.pub --signer-socket "$SSH_AUTH_SOCK"
+yeokcham-v2 invite ../history-offer --author ./reviewer.pub --signer-socket "$SSH_AUTH_SOCK"
 ```
+
+The initial shared tree is empty, even if the project already has private
+Saves. Repeating setup with the same keys returns the original genesis and
+preserves later accepted work. By default the reviewer also signs the
+authority and review policy. To use a separate authority key, add
+`--root ./authority.pub` to `team init` and use its agent for that command.
+For custom grants, multi-device identities or a deliberately populated
+public genesis, the advanced `workflow-pin-authority`, `workflow-seed`
+and `workflow-policy` commands remain available.
 
 Give the second person the offer directory or its HTTPS location. Deliver
 the printed `yc2-clone` trust reference separately over an authenticated

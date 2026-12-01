@@ -348,6 +348,10 @@ def human(
                 )
             if result.get("signing_bytes_hex") and not result.get("intent_file"):
                 yield "Use --write-intent FILE to keep this exact preview for acceptance."
+        case "team":
+            yield "Team initialized with an empty shared history. One independent approval is required."
+            yield from _identity("Genesis record", result["record"], terminal)
+            yield "Run invite with the reviewer's signing key to offer the current accepted history."
         case "workflow-offer" if "clone_trust" in result:
             yield from _identity("Offered record", result["record"], terminal)
             yield "Send this trust reference over a separate trusted channel."

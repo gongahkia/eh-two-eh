@@ -103,6 +103,7 @@ Write = Literal[
     "workflow-reconcile",
     "workflow-checkout",
     "workflow-seed",
+    "team-init",
     "workflow-reserve",
     "workflow-publish",
     "workflow-receive",

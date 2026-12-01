@@ -7,7 +7,7 @@ from enum import IntEnum
 from . import codec
 from .errors import Code, ContentError, require
 from .identities import Identity, RepositoryId
-from .signing_provider import verify_ed25519
+from .signing_provider import ExternalEd25519Signer, verify_ed25519
 
 _SIGNING_DOMAIN = b"yeokcham/authority/epoch/v2\0"
 _IDENTITY_DOMAIN = b"yeokcham/authority/epoch-id/v2\0"
@@ -156,6 +156,17 @@ def _decode_epoch(
     verify_ed25519(root_key, _SIGNING_DOMAIN + body, signature)
     identity = EpochId(hashlib.sha256(_IDENTITY_DOMAIN + wire).digest())
     return AuthorityEpoch(identity, parent, serial, tuple(grants))
+
+
+def sign_initial_epoch(
+    repository: RepositoryId, grants: tuple[Grant, ...], signer: ExternalEd25519Signer
+) -> bytes:
+    rows: list[codec.Value] = [
+        [grant.public_key, int(grant.permissions)]
+        for grant in sorted(grants, key=lambda grant: grant.public_key)
+    ]
+    body = codec.encode({0: 2, 1: repository.raw, 2: None, 3: 0, 4: rows})
+    return codec.encode([body, signer.sign_exact(_SIGNING_DOMAIN + body)])
 
 
 def verify_authority_bundle(

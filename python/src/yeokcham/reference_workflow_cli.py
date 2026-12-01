@@ -13,7 +13,7 @@ from .acceptance_reference import AcceptanceIntent
 from .authority_bundle import EpochId
 from .candidate_reference import BasisKind, TopicId, VerifiedBasis
 from .clone_reference import CloneReference
-from .errors import Code, require
+from .errors import Code, ContentError, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
@@ -84,6 +84,25 @@ def configure[P: argparse.ArgumentParser](
         help="write the exact reconciliation proposal for review",
     )
     if not explicit:
+        team = commands.add_parser(
+            "team", help="start shared history for a publisher and reviewer"
+        )
+        team.add_argument("action", choices=("init",))
+        team.add_argument(
+            "--publisher", required=True, type=_public_key, help=_AUTHOR_HELP
+        )
+        team.add_argument(
+            "--reviewer", required=True, type=_public_key, help=_AUTHOR_HELP
+        )
+        team.add_argument(
+            "--root", type=_public_key, help="authority signing key (default: reviewer)"
+        )
+        team.add_argument(
+            "--signer-socket",
+            required=True,
+            type=Path,
+            help="SSH agent holding the authority key",
+        )
         invite = commands.add_parser(
             "invite",
             help="offer the current accepted history and print its clone trust reference",
@@ -654,6 +673,23 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             "state": basis.state.hex(),
         }
     with store_type.open(args.store, args.repository) as store:
+        if args.command == "team":
+            if not isinstance(store, GovernedWorkflowStore):
+                raise ValueError("team init requires a governed workspace")
+            root = args.root or args.reviewer
+            basis, policy = store.initialize_team(
+                args.publisher,
+                args.reviewer,
+                ssh_agent_signer(args.signer_socket, root),
+            )
+            return {
+                "status": "TeamReady",
+                "record": basis.record.hex(),
+                "state": basis.state.hex(),
+                "root": root.hex(),
+                "epoch": policy.roster.epoch.hex(),
+                "policy": policy.identity.hex(),
+            }
         if args.command in ("workflow-policy", "workflow-review"):
             if not isinstance(store, ReviewWorkflowStore):
                 raise ValueError(
@@ -720,7 +756,18 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             }
         if args.command == "workflow-offer":
             if args.record is None:
-                args.record = store.accepted().record
+                try:
+                    args.record = store.accepted().record
+                except ContentError as exc:
+                    if (
+                        args.requested_command == "invite"
+                        and exc.code == Code.UNAVAILABLE
+                    ):
+                        raise ContentError(
+                            exc.code,
+                            "no accepted branch to invite from; see team init --help",
+                        ) from exc
+                    raise
             if args.incremental and not args.history:
                 raise ValueError("incremental transfer requires --history")
             if args.bootstrap or args.history:

@@ -211,6 +211,15 @@ def _statement(raw: bytes) -> ReviewStatement:
     return result
 
 
+def _insert_policy(
+    db: sqlite3.Connection, generation: int, policy: RequiredReview, signature: bytes
+) -> None:
+    db.execute(
+        "INSERT INTO workflow_policy VALUES(?,?,?,?)",
+        (generation, policy.identity.raw, policy.signing_bytes(), signature),
+    )
+
+
 def _policy_row(db: sqlite3.Connection) -> tuple[int, bytes, bytes, bytes] | None:
     row = db.execute("""
         SELECT generation,id,wire,signature FROM workflow_policy ORDER BY generation DESC LIMIT 1
@@ -385,15 +394,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                 previous = None if row is None else RecordId(row[1])
                 if previous != policy.parent:
                     raise StoreError("Stale", "review policy parent changed")
-                db.execute(
-                    "INSERT INTO workflow_policy VALUES(?,?,?,?)",
-                    (
-                        0 if row is None else row[0] + 1,
-                        policy.identity.raw,
-                        policy.signing_bytes(),
-                        signature,
-                    ),
-                )
+                _insert_policy(db, 0 if row is None else row[0] + 1, policy, signature)
             return policy.identity
 
     def _policy(self, db: sqlite3.Connection, trust: _Trust) -> RequiredReview:

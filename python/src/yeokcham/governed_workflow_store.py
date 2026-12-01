@@ -5,12 +5,18 @@ import sqlite3
 from pathlib import Path
 from typing import Self
 
-from . import codec
+from . import codec, content
 from . import governed_workflow_schema as schema
-from .authority_bundle import AuthorityBundle
-from .candidate_reference import SignedCandidate, VerifiedBasis
+from .authority_bundle import (
+    AuthorityBundle,
+    Grant,
+    Permission,
+    sign_initial_epoch,
+    verify_authority_bundle,
+)
+from .candidate_reference import BasisKind, SignedCandidate, VerifiedBasis
 from .errors import Code, ContentError, require
-from .identities import RecordId, RepositoryId
+from .identities import RecordId, RepositoryId, SnapshotId, TreeId
 from .object_files import StoreError
 from .reference_acceptance import ComposedIntent
 from .reference_history import (
@@ -20,10 +26,17 @@ from .reference_history import (
     HistoryCheckpoint,
     HistoryGraph,
 )
-from .reference_history_db import head_set
+from .reference_history_db import genesis, head_set
 from .reference_reconcile import ReconcileIntent
-from .reference_workflow_store import _accepted, _check_generation, _ReviewGuard, _Trust
-from .review_policy import ReviewSubject
+from .reference_workflow_store import (
+    _accepted,
+    _check_generation,
+    _insert_authority,
+    _install_basis,
+    _ReviewGuard,
+    _Trust,
+)
+from .review_policy import PrincipalId, ReviewSubject
 from .review_proof import ReviewProof, review_context
 from .review_reference import ReviewRoster
 from .review_workflow_store import (
@@ -33,6 +46,7 @@ from .review_workflow_store import (
     ReviewWorkflowStore,
     _composed_review_target,
     _direct_target,
+    _insert_policy,
     _policy_row,
     _ReviewTarget,
     _version,
@@ -43,7 +57,7 @@ from .review_workflow_store import (
 from .review_workflow_store import (
     _ComposedReaderMetadata as _ReviewReaderMetadata,
 )
-from .signing_provider import verify_ed25519
+from .signing_provider import ExternalEd25519Signer, verify_ed25519
 
 MAX_POLICIES = 128
 
@@ -132,6 +146,79 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:
         return cls(_Metadata.open(path, repository, timeout=timeout))
+
+    def initialize_team(
+        self, publisher: bytes, reviewer: bytes, signer: ExternalEd25519Signer
+    ) -> tuple[VerifiedBasis, RequiredReview]:
+        require(
+            len(publisher) == len(reviewer) == 32 and publisher != reviewer,
+            Code.INVALID_CONTENT,
+            "team init requires distinct publisher and reviewer Ed25519 keys",
+        )
+        store = self._metadata
+        repository, root = store.repository, signer.public_key
+        epoch = sign_initial_epoch(
+            repository,
+            (
+                Grant(publisher, Permission.PUBLISH),
+                Grant(reviewer, Permission.ACCEPT | Permission.BRANCH),
+            ),
+            signer,
+        )
+        bundle = verify_authority_bundle(
+            repository=repository, trusted_root=root, records=(epoch,)
+        )
+        devices = tuple(
+            (key, PrincipalId(key)) for key in sorted((publisher, reviewer))
+        )
+        policy = RequiredReview(
+            None, ReviewRoster(repository, bundle.heads[0], devices), 1
+        )
+        signature = signer.sign_exact(policy.signing_bytes())
+
+        tree = content.encode_tree(())
+        tree_id = codec.object_id(tree)
+        snapshot = content.encode_snapshot(TreeId(tree_id.raw))
+        state_id = codec.object_id(snapshot)
+        state = SnapshotId(state_id.raw)
+        record = RecordId(
+            hashlib.sha256(
+                b"yeokcham/reference/team-genesis/v2\0"
+                + policy.identity.raw
+                + state.raw
+            ).digest()
+        )
+        basis = VerifiedBasis(repository, BasisKind.ACCEPTED, record, state)
+        with store._reader():
+            store._publish(
+                state, {tree_id: tree, state_id: snapshot}.get, reuse_existing=True
+            )
+            with store._transaction("team-init") as db:
+                # Compare the original pins even when acceptance or governance has advanced.
+                authority = db.execute(
+                    "SELECT generation,root,proof FROM workflow_authority ORDER BY generation LIMIT 1"
+                ).fetchone()
+                first_policy = db.execute(
+                    "SELECT generation,id,wire,signature FROM workflow_policy ORDER BY generation LIMIT 1"
+                ).fetchone()
+                original = genesis(db, repository)
+                if authority is None and original is None and first_policy is None:
+                    _insert_authority(db, 0, root, (epoch,))
+                    _install_basis(db, basis)
+                    _insert_policy(db, 0, policy, signature)
+                elif (
+                    original != basis
+                    or authority != (0, root, codec.encode([epoch]))
+                    or first_policy
+                    != (0, policy.identity.raw, policy.signing_bytes(), signature)
+                ):
+                    raise StoreError(
+                        "RequestMismatch",
+                        "existing team setup differs; inspect the pinned authority, branch and review policy",
+                    )
+                else:
+                    store._seal()
+        return basis, policy
 
     def _supports_composition(self) -> bool:
         return True

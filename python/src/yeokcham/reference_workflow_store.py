@@ -308,6 +308,15 @@ def _install_basis(db: sqlite3.Connection, basis: VerifiedBasis) -> None:
     )
 
 
+def _insert_authority(
+    db: sqlite3.Connection, generation: int, root: bytes, records: tuple[bytes, ...]
+) -> None:
+    db.execute(
+        "INSERT INTO workflow_authority VALUES(?,?,?)",
+        (generation, root, codec.encode(list(records))),
+    )
+
+
 def _generation(db: sqlite3.Connection) -> int | None:
     number = db.execute("SELECT max(generation) FROM workflow_authority").fetchone()[0]
     if number is not None and type(number) is not int:
@@ -560,13 +569,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     return
             with store._transaction("workflow-authority") as db:
                 _check_generation(db, None if old is None else old.generation)
-                db.execute(
-                    "INSERT INTO workflow_authority VALUES(?,?,?)",
-                    (
-                        0 if old is None else old.generation + 1,
-                        root,
-                        codec.encode(list(normalized)),
-                    ),
+                _insert_authority(
+                    db, 0 if old is None else old.generation + 1, root, normalized
                 )
 
     def seed(self, basis: VerifiedBasis, packet: SnapshotPacket) -> None:

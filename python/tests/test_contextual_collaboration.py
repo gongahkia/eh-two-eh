@@ -4,75 +4,62 @@ import base64
 import json
 
 import pytest
-from ed25519_fixture import authority_epoch, external_signer
 from test_cli_backup import signer
 from test_contextual_cli import invoke, project, result
-from yeokcham.authority_bundle import verify_authority_bundle
-from yeokcham.identities import RecordId, RepositoryId
 from yeokcham.reference_workflow_cli import _public_key
-from yeokcham.review_policy import PrincipalId
-from yeokcham.review_reference import ReviewRoster
-from yeokcham.review_workflow_store import RequiredReview
 
 
 def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
     work, _, state = project(tmp_path)
-    init = json.loads(invoke(work, state, "init", "--json").stdout)
-    repo = RepositoryId.from_hex(init["repository"])
-    genesis = RecordId(b"g" * 32)
-    root = external_signer(tmp_path / "root.pem")
+    (work / "private").write_bytes(b"private from the very first Save")
+    initial = result(work, state, "init")
     reviewer_dir = tmp_path / "r"
     reviewer_dir.mkdir()
     with (
-        signer(tmp_path) as (socket, public),
+        signer(tmp_path) as (socket, _),
         signer(reviewer_dir) as (review_socket, reviewer),
     ):
-        key = bytes.fromhex(public)
-        wire = authority_epoch(
-            root, repo, 0, None, sorted([[key, 1], [bytes.fromhex(reviewer), 6]])
-        )
-        epoch = verify_authority_bundle(
-            repository=repo, trusted_root=root.public_key, records=(wire,)
-        ).heads[0]
-        epoch_file = tmp_path / "epoch"
-        epoch_file.write_bytes(wire)
-        result(
-            work,
-            state,
-            "workflow-pin-authority",
-            root.public_key.hex(),
-            str(epoch_file),
-        )
-        result(work, state, "workflow-seed", "--save", "0", "--record", genesis.hex())
-        policy = RequiredReview(
-            None,
-            ReviewRoster(
-                repo,
-                epoch,
-                tuple(
-                    sorted(
-                        (
-                            (key, PrincipalId(b"p" * 32)),
-                            (bytes.fromhex(reviewer), PrincipalId(b"r" * 32)),
-                        )
-                    )
-                ),
-            ),
-            1,
-        )
-        policy_file, sig_file = tmp_path / "policy", tmp_path / "policy.sig"
-        policy_file.write_bytes(policy.signing_bytes())
-        sig_file.write_bytes(root.sign_exact(policy.signing_bytes()))
-        result(
-            work,
-            state,
-            "workflow-policy",
-            str(policy_file),
-            "--signature",
-            str(sig_file),
-        )
         author_file = str(tmp_path / "signer.pub")
         reviewer_file = str(reviewer_dir / "signer.pub")
+        setup = (
+            "team",
+            "init",
+            "--publisher",
+            author_file,
+            "--reviewer",
+            reviewer_file,
+            "--signer-socket",
+            str(review_socket),
+        )
+        for option, value, code in (
+            ("--publisher", reviewer_file, "InvalidContent"),
+            ("--signer-socket", str(socket), "Unavailable"),
+        ):
+            invalid = list(setup)
+            invalid[invalid.index(option) + 1] = value
+            refused = invoke(work, state, *invalid, "--json", code=1)
+            assert json.loads(refused.stderr)["code"] == code
+        refused = invoke(
+            work,
+            state,
+            "invite",
+            str(tmp_path / "missing"),
+            "--author",
+            reviewer_file,
+            "--signer-socket",
+            str(review_socket),
+            "--json",
+            code=1,
+        )
+        assert "team init" in json.loads(refused.stderr)["error"]
+        team = result(work, state, *setup)
+        assert team["root"] == reviewer and team["state"] != initial["state"]
+        assert result(work, state, *setup) == team
+        assert result(work, state, "status")["cursor"]["state"] == initial["state"]
+        conflicting = list(setup)
+        conflicting[3] = "11" * 32
+        failed = invoke(work, state, *conflicting, "--json", code=1)
+        assert json.loads(failed.stderr)["code"] == "RequestMismatch"
         sign = ("--author", author_file, "--signer-socket", str(socket))
         review_sign = ("--author", reviewer_file, "--signer-socket", str(review_socket))
         bundle = tmp_path / "bundle"
@@ -93,6 +80,8 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             "--trust",
             offered["clone_trust"],
         )
+        assert not (peer / "story").exists() and not (peer / "private").exists()
+        assert (work / "private").read_bytes() == b"private from the very first Save"
         (work / "story").write_text("for review\n")
         (work / "private").write_text("personal notes")
         (peer / "local").write_text("independent edit")
@@ -113,8 +102,10 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert result(work, state, *publish) == shared
         assert b"personal notes" not in offer.read_bytes()
         result(peer, peer_state, "receive", str(offer), "--record", revision)
-        assert result(peer, peer_state, "status")["accepted"]["record"] == genesis.hex()
-        assert (peer / "story").read_text() == "first\n"
+        assert (
+            result(peer, peer_state, "status")["accepted"]["record"] == team["record"]
+        )
+        assert not (peer / "story").exists()
         preview = result(peer, peer_state, "preview", revision)
         assert [change["path"] for change in preview["changes"]] == ["story"]
         assert preview["review_status"] == "ReviewRequired"
@@ -134,10 +125,7 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert json.loads(refused.stdout)["outcome"] == "choice_required"
         assert not premature.exists()
         assert "+for review\n" in preview["comparison"]["changes"][0]["patch"]
-        assert (
-            b"-first\n+for review"
-            in invoke(peer, peer_state, "preview", revision).stdout
-        )
+        assert b"+for review" in invoke(peer, peer_state, "preview", revision).stdout
         result(
             peer, peer_state, "review", "approve", "--select", revision, *review_sign
         )
@@ -169,6 +157,8 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         # The same publication key still describes the original basis after acceptance.
         result(work, state, "review", "approve", "--select", revision, *review_sign)
         result(work, state, *accept)
+        assert result(work, state, *setup) == team
+        assert result(work, state, "status")["accepted"]["record"] == accepted["record"]
         assert result(work, state, *publish) == shared
         refused = invoke(
             work,
