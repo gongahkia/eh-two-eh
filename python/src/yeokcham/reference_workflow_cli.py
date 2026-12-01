@@ -573,11 +573,24 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     if reviewed:
                         with store_type.open(args.store, args.repository) as store:
                             assert isinstance(store, ReviewWorkflowStore)
-                            subject, context = store.acceptance_review_context(
+                            check = (
+                                store.eligible_review_context
+                                if args.requested_command == "preview"
+                                else store.acceptance_review_context
+                            )
+                            subject, context = check(
                                 preview.selected, expected_parent=preview.parent
                             )
-                        reply["review_context"] = context.hex()
                         reply["review_request"] = subject.request.hex()
+                        if context is None:
+                            reply["review_status"] = "ReviewRequired"
+                            reply["reason"] = (
+                                "The review policy still needs an eligible decision for this selection."
+                            )
+                            if args.author is not None:
+                                reply["status"] = "ReviewRequired"
+                            return reply
+                        reply["review_context"] = context.hex()
                     if args.epoch is not None:
                         intent: AcceptanceIntent | ComposedIntent
                         if len(preview.selected) == 1:

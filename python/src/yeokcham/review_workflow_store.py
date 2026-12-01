@@ -457,12 +457,28 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
         assert context is not None
         return subject, context
 
+    def eligible_review_context(
+        self,
+        selected: tuple[RecordId, ...],
+        *,
+        expected_parent: VerifiedBasis,
+    ) -> tuple[ReviewSubject, RecordId | None]:
+        """Return a signing context only when the current review cut permits acceptance."""
+        subject, _, context = self._review_material(
+            selected,
+            expected_parent=expected_parent,
+            signing=True,
+            check_eligibility=True,
+        )
+        return subject, context
+
     def _review_material(
         self,
         selected: tuple[RecordId, ...],
         *,
         expected_parent: VerifiedBasis | None = None,
         signing: bool = False,
+        check_eligibility: bool = False,
     ) -> tuple[ReviewSubject, RequiredReview, RecordId | None]:
         store = self._metadata
         with store._reader():
@@ -481,8 +497,12 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                     raise StoreError("Stale", "review parent advanced")
                 policy = self._policy(db, trust)
                 subject = target.subject(policy)
-                if signing and store._governed_history:
+                if check_eligibility or (signing and store._governed_history):
                     rows = self._decisions(db, subject)
+                    if check_eligibility and not self._assessment(
+                        target, policy, trust.bundle, rows
+                    ):
+                        return subject, policy, None
                     return (
                         subject,
                         policy,

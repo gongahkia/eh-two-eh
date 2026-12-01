@@ -112,6 +112,22 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert (peer / "story").read_text() == "first\n"
         preview = result(peer, peer_state, "preview", revision)
         assert [change["path"] for change in preview["changes"]] == ["story"]
+        assert preview["review_status"] == "ReviewRequired"
+        premature = tmp_path / "premature"
+        refused = invoke(
+            peer,
+            peer_state,
+            "preview",
+            revision,
+            "--author",
+            reviewer,
+            "--write-intent",
+            str(premature),
+            "--json",
+            code=1,
+        )
+        assert json.loads(refused.stdout)["outcome"] == "choice_required"
+        assert not premature.exists()
         assert "+for review\n" in preview["comparison"]["changes"][0]["patch"]
         assert (
             b"-first\n+for review"
