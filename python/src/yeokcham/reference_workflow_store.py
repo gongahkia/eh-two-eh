@@ -1085,6 +1085,56 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         ):
             return _accepted(db, self._metadata.repository)
 
+    def reserve_share(
+        self,
+        source: CaptureId,
+        key: bytes,
+        selections: tuple[Selection, ...],
+        author: bytes,
+    ) -> CandidateIntent:
+        """Start an independent Topic, retaining its original basis and epoch on retry."""
+        _key(key)
+        metadata = self._metadata
+        with metadata._reader(), metadata._connection() as db:
+            row = db.execute(
+                "SELECT intent FROM workflow_outbox WHERE space=? AND key=?",
+                (source.workspace.raw, key),
+            ).fetchone()
+        if row is None:
+            basis = self.accepted()
+            heads = self._trust().bundle.heads
+            require(
+                len(heads) == 1,
+                Code.INTEGRITY,
+                "share needs one pinned authority epoch",
+            )
+            epoch = heads[0]
+        else:
+            original = CandidateIntent.parse(row[0])
+            basis, epoch = original.basis, original.epoch
+        topic = TopicId(
+            hashlib.sha256(
+                codec.encode(
+                    [
+                        b"yeokcham/cli/share-topic/v1",
+                        metadata.repository.raw,
+                        source.workspace.raw,
+                        key,
+                    ]
+                )
+            ).digest()[: TopicId.size]
+        )
+        return self.reserve(
+            source,
+            key,
+            topic=topic,
+            previous=None,
+            basis=basis,
+            selections=selections,
+            epoch=epoch,
+            author=author,
+        )
+
     def reserve(
         self,
         source: CaptureId,

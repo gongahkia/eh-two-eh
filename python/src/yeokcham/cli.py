@@ -356,6 +356,9 @@ def _parser(
             "backup",
             "service-run",
             "auto-saves",
+            "invite",
+            "share",
+            "receive",
             "preview",
             "review",
             "accept",
@@ -1166,6 +1169,8 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
     args = parser.parse_args(argv)
     args.requested_command = args.command
     args.command = {
+        "invite": "workflow-offer",
+        "receive": "workflow-receive",
         "review": "workflow-review",
         "accept": "workflow-accept",
         "preview": "workflow-status",
@@ -1333,7 +1338,7 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
         return cli_autosaves.manage(args.store, args.repository, args.action)
     if args.command == "backup":
         return cli_backup.run(args)
-    if args.command.startswith("workflow-"):
+    if args.command == "share" or args.command.startswith("workflow-"):
         return reference_workflow_cli.run(args)
     if args.command.startswith("rebind-"):
         return _rebind_command(args)

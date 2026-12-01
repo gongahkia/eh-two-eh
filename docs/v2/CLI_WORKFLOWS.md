@@ -59,6 +59,24 @@ without display markers.
 blocked check uses outcome `blocked`. Supervisor-wide events have no
 repository or Space.
 
+## Share paths from a Save
+
+In a project with a pinned authority and an accepted base, select paths from
+an exact Save. Paths are relative to the project root. Use `--delete PATH`
+for an intentional removal. The request key identifies this publication, so
+reuse it if delivery is interrupted.
+
+```sh
+yeokcham-v2 share 1 notes.txt --author "$AUTHOR" --signer-socket "$SSH_AUTH_SOCK" --key notes-v1 --offer ../notes.offer
+yeokcham-v2 receive ../notes.offer --record "$REVISION"
+```
+
+Run the first command on the sender and the second on the receiving peer.
+Each new share starts an independent Topic from the sender's local accepted
+version. Private unselected files stay local. Receipt leaves the recipient's
+working files and accepted history in place. Use `workflow-reserve` when
+continuing an existing Topic or choosing a specific publication basis.
+
 ## Review and accept shared work
 
 From a governed project, preview candidate record IDs returned by a verified

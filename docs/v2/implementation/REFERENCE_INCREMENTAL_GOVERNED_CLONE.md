@@ -6,7 +6,7 @@ These workflows apply to the Linux/Btrfs reference profiles. [Established histor
 
 ## Clone with a trust reference
 
-When the sender runs `workflow-offer HEAD DIRECTORY --history --incremental --author KEY --signer-socket SOCKET` on a governed repository, the CLI prints a `yc2-clone` reference. Send that reference directly to the recipient through a trusted channel independent of the offer directory or HTTPS server. The recipient runs:
+When the sender runs `invite DIRECTORY --author KEY --signer-socket SOCKET` on a governed repository, the CLI prints a `yc2-clone` reference. Send that reference directly to the recipient through a trusted channel independent of the offer directory or HTTPS server. The recipient runs:
 
 ```sh
 yeokcham-v2 clone SOURCE PROJECT --trust "$TRUST_REFERENCE"

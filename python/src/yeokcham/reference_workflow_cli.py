@@ -80,6 +80,34 @@ def configure[P: argparse.ArgumentParser](
         help="write the exact reconciliation proposal for review",
     )
     if not explicit:
+        invite = commands.add_parser(
+            "invite",
+            help="offer the current accepted history and print its clone trust reference",
+        )
+        invite.add_argument("destination", type=Path, metavar="DIRECTORY")
+        invite.add_argument("--author", required=True, type=bytes.fromhex)
+        invite.add_argument("--signer-socket", required=True, type=Path)
+        invite.set_defaults(
+            record=None, history=True, incremental=True, bootstrap=False
+        )
+        share = commands.add_parser(
+            "share", help="publish selected paths from one private Save"
+        )
+        share.add_argument("save", type=int, metavar="SAVE")
+        share.add_argument("paths", nargs="*", type=os.fsencode, metavar="PATH")
+        share.add_argument(
+            "--delete", action="append", default=[], type=os.fsencode, metavar="PATH"
+        )
+        share.add_argument("--space", type=WorkspaceId.from_hex)
+        share.add_argument("--author", required=True, type=bytes.fromhex)
+        share.add_argument("--signer-socket", type=Path, required=True)
+        share.add_argument(
+            "--offer",
+            type=Path,
+            metavar="FILE",
+            help="also write the signed revision for peer exchange",
+        )
+        _keys(share)
         preview = commands.add_parser(
             "preview", help="inspect selected revisions before accepting them"
         )
@@ -154,7 +182,8 @@ def configure[P: argparse.ArgumentParser](
     offer.add_argument("--author", type=bytes.fromhex)
     offer.add_argument("--signer-socket", type=Path)
     receive = commands.add_parser(
-        "workflow-receive",
+        "workflow-receive" if explicit else "receive",
+        aliases=[] if explicit else ["workflow-receive"],
         help="verify and retain an exact file or HTTPS artifact",
     )
     receive.add_argument("source")
@@ -609,6 +638,28 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "record": basis.record.hex(),
                 "state": basis.state.hex(),
             }
+        if args.command == "share":
+            if not args.paths and not args.delete:
+                raise ValueError(
+                    "share needs at least one selected path or explicit deletion"
+                )
+            choices = tuple(
+                Selection(ignore_path(path)) for path in args.paths
+            ) + tuple(Selection(ignore_path(path), delete=True) for path in args.delete)
+            store.reserve_share(
+                CaptureId(args.space, args.save), args.key, choices, args.author
+            )
+            candidate = store.publish(
+                args.space, args.key, ssh_agent_signer(args.signer_socket, args.author)
+            )
+            if args.offer is not None:
+                write_offer(args.offer, store.offer(candidate.identity))
+            return {
+                "status": "Published",
+                "record": candidate.identity.hex(),
+                "state": candidate.intent.state.hex(),
+                "offer": None if args.offer is None else str(args.offer),
+            }
         if args.command == "workflow-reserve":
             return _reserve(store, args)
         if args.command == "workflow-publish":
@@ -619,6 +670,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "state": candidate.intent.state.hex(),
             }
         if args.command == "workflow-offer":
+            if args.record is None:
+                args.record = store.accepted().record
             if args.incremental and not args.history:
                 raise ValueError("incremental transfer requires --history")
             if args.bootstrap or args.history:
