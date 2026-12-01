@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from threading import Event
 
-from . import cli_backup, cli_context, cli_output, reference_workflow_cli
+from . import cli_autosaves, cli_backup, cli_context, cli_output, reference_workflow_cli
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -192,6 +192,10 @@ def _parser(
         options = clone.add_mutually_exclusive_group()
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
+        auto = commands.add_parser(
+            "auto-saves", help="enable, disable or check automatic Saves at login"
+        )
+        auto.add_argument("action", choices=("enable", "disable", "status"))
         backup = commands.add_parser(
             "backup", help="protect or recover private history"
         )
@@ -351,6 +355,7 @@ def _parser(
             "clone",
             "backup",
             "service-run",
+            "auto-saves",
             "preview",
             "review",
             "accept",
@@ -1324,6 +1329,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> JsonLine:
+    if args.command == "auto-saves":
+        return cli_autosaves.manage(args.store, args.repository, args.action)
     if args.command == "backup":
         return cli_backup.run(args)
     if args.command.startswith("workflow-"):

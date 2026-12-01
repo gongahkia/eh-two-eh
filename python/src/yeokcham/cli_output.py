@@ -84,7 +84,9 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
         )
     managed = cast(Fields | None, result["managed"])
     if managed:
-        yield f"Automatic Saves: {_safe(managed['status']).lower()}"
+        yield f"Last automatic check: {_safe(managed['status']).lower()}"
+        if managed["status"] == "Waiting":
+            yield "Start automatic Saves with yeokcham-v2 auto-saves enable."
         if managed.get("failure"):
             for line in terminal.wrap("Blocked: " + _safe(managed["failure"])):
                 yield terminal.paint(line, "1;31")
@@ -343,6 +345,10 @@ def human(
             yield from _identity("Offered record", result["record"], terminal)
             yield "Send this trust reference over a separate trusted channel."
             yield from _identity("Clone trust", result["clone_trust"], terminal)
+        case "auto-saves":
+            yield f"Automatic Saves: {_safe(result['status'])} ({_safe(result['detail'])})"
+            yield "Start at login: " + ("enabled" if result["enabled"] else "disabled")
+            yield from _identity("User service", result["service"], terminal)
         case "backup":
             yield _safe(result["status"])
             for key in (

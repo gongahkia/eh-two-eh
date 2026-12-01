@@ -34,7 +34,9 @@ yeokcham-v2 restore 0                      # preview and preserve working State
 Read the paths in the restore preview, then run the confirmation command it
 prints. `status`, `history`, `diff`, and `restore` also work from a child
 directory. Use `--space ID` to explicitly choose another Space in the same
-repository. See `space-list` for IDs. Starting `service-run` in a second
+repository. See `space-list` for IDs. On a systemd user session, run `yeokcham-v2 auto-saves enable` once in the project. It starts the supervisor now and at future logins for all registered Spaces in this repository. Check it with `yeokcham-v2 auto-saves status` and stop it with `yeokcham-v2 auto-saves disable`. Keep the CLI installation at its current path, or rerun enable after reinstalling.
+
+Starting `service-run` in a second
 terminal enables automatic private Saves for registered Spaces in this
 repository. It uses `XDG_RUNTIME_DIR` unless you specify `--runtime-dir`.
 Check that it reports Ready before relying on automatic Saves.
