@@ -7,8 +7,12 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
 ## Local history and handoff
 
 - `status [--space ID]` reports durable history, pending Save requests,
-  automatic checks, accepted history and any recorded restore. Working files
-  can change after a Save or check.
+  automatic checks, accepted history and any recorded restore. It compares a fresh
+  observation of included working files with the current Save. An incomplete
+  scan reports an unknown working state. Use `status --recorded` to skip the scan.
+- `diff` with no arguments shows unsaved changes relative to the current Save.
+  Each invocation observes the working files anew, including when paging.
+  Use two Save numbers for stable pagination across later edits.
 - `history [--space ID]` draws the parent graph for the displayed Saves,
   newest first. A gold-and-cyan pennant marks the current Save in color
   on a UTF-8 terminal. The plain graph uses `|>`. `diff A B` compares

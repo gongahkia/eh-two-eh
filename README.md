@@ -24,13 +24,14 @@ The experimental Python CLI runs on qualified Linux x86-64 with CPython 3.14.8, 
 ```sh
 yeokcham-v2 init          # record Save 0 in an existing directory
 # Edit files, then save the next version.
+yeokcham-v2 diff          # inspect unsaved changes
 yeokcham-v2 save
 yeokcham-v2 diff 0 1
 yeokcham-v2 history
 yeokcham-v2 restore 0     # preview the restore and retain the displaced work
 ```
 
-- **Private history and recovery.** Snapshots preserve file bytes, executable bits, symlink targets and empty directories. Run `service-run` for automatic Saves. `status` reports the last recorded Save and automatic check. `diff` compares retained Saves. The managed scan admits up to 10,000 entries and 100 MiB of source data per observation. [Local workflows and encrypted backups](docs/v2/CLI_WORKFLOWS.md)
+- **Private history and recovery.** Snapshots preserve file bytes, executable bits, symlink targets and empty directories. Run `service-run` for automatic Saves. `status` checks whether working files match the current Save. `diff` shows unsaved changes, or compares two retained Saves. The managed scan admits up to 10,000 entries and 100 MiB of source data per observation. [Local workflows and encrypted backups](docs/v2/CLI_WORKFLOWS.md)
 - **Handoff.** A Save prints an exact reference. Use `attach DIRECTORY --from REFERENCE` to continue in another Space with its own files and history. [Local quickstart](docs/v2/QUICKSTART.md)
 - **Collaboration.** Peers exchange signed revisions offline or over operator-managed HTTPS. Teams can inspect competing revisions, record reviews and accept a selection while retaining the other versions. Setup requires independently exchanged trust information. [Peer setup and clone](docs/v2/implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md) · [Review and reconciliation](docs/v2/implementation/REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md)
 

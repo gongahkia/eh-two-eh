@@ -118,12 +118,26 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 str(restore["key_hex"]),
             ]
         )
-    yield from terminal.wrap("Working files can change after the last Save or check.")
+    working = result.get("working_state", "unknown")
+    if working == "clean":
+        yield "Working files match the current Save."
+    elif working == "modified":
+        yield "Working files have unsaved changes. Run yeokcham-v2 diff."
+    else:
+        yield from terminal.wrap(
+            "Working files unchecked."
+            + (
+                " " + _safe(result["working_reason"])
+                if result.get("working_reason")
+                else ""
+            )
+        )
 
 
 def _diff(result: Fields, terminal: Terminal) -> Iterator[str]:
     left, right = (cast(Fields, result[side]) for side in ("from", "to"))
-    yield from terminal.wrap(f"Save #{left['save']} → #{right['save']}")
+    target = "working files" if right.get("working") else f"#{right['save']}"
+    yield from terminal.wrap(f"Save #{left['save']} → {target}")
     changes = _rows(result["changes"])
     if not changes:
         yield "No changes."

@@ -68,6 +68,33 @@ def test_everyday_commands_and_exact_confirmation_from_child(tmp_path):
     assert (work / "story").read_text() == "first\n"
 
 
+def test_read_working_edits_without_saving(tmp_path):
+    work, nested, state = project(tmp_path)
+    (work / ".yeokchamignore").write_text("generated\n")
+    initial = result(work, state, "init")
+    assert result(nested, state, "status")["working_state"] == "clean"
+    (work / "generated").write_text("ignored")
+    assert result(nested, state, "diff")["changes"] == []
+    (work / "story").write_text("unsaved\n")
+    (work / "asset").write_bytes(b"\x00asset")
+    assert result(nested, state, "status")["working_state"] == "modified"
+    assert result(nested, state, "status", "--recorded")["working_state"] == "unknown"
+    page = result(nested, state, "diff", "--limit", "1")
+    assert page["changes"][0]["path"] == "asset"
+    assert page["changes"][0]["patch"] is None
+    tail = result(
+        nested, state, "diff", "--after-path-hex", page["next_after_path_hex"]
+    )
+    assert tail["from"]["save"] == 0 and tail["to"]["working"]
+    assert "+unsaved\n" in tail["changes"][0]["patch"]
+    assert len(result(nested, state, "history")["saves"]) == 1
+    assert (
+        result(nested, state, "save")["state"]
+        == page["to"]["state"]
+        != initial["state"]
+    )
+
+
 def test_discovery_refuses_copied_workspace_marker(tmp_path):
     work, nested, state = project(tmp_path)
     result(nested, state, "init", "..")

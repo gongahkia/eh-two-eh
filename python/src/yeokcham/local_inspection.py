@@ -1,17 +1,22 @@
 """Read immutable local facts for the command line."""
 
 import os
+import sqlite3
 from difflib import unified_diff
 
 from . import _attachment_linux as native
+from .attached_observation import observe_attached
+from .attachment_reader import RecordedPhase
 from .content import Entry, Verifier
 from .copy_out_recovery_store import CopyOutRecoveryReader
+from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, SnapshotId, WorkspaceId
 from .managed_capture import ManagedCaptureReader, _managed
 from .managed_rebind import ManagedRebindReader
 from .managed_service import status_fields
 from .object_files import StoreError
+from .observation import ObservationRefused
 from .private_store import MAX_SEQUENCE
 from .reference_workflow_store import ReferenceWorkflowReader
 from .restore_operation_store import _lookup_operation
@@ -40,7 +45,11 @@ def list_spaces(
 
 
 def space_status(
-    reader: CopyOutRecoveryReader, space: WorkspaceId, *, detailed: bool = False
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    *,
+    detailed: bool = False,
+    live: bool = False,
 ) -> Fields:
     metadata = reader._metadata
     with metadata._reader(), metadata._connection() as db:
@@ -115,6 +124,17 @@ def space_status(
             "target_save": active.plan.intent.target.sequence,
         },
     }
+    if live and cursor is not None and active is None:
+        try:
+            observed = _working_comparison(reader, space, state.version)
+        except StoreError as error:
+            if error.code not in ("RecoveryRequired", "Stale"):
+                raise
+            result["working_reason"] = str(error)
+        else:
+            result["working_state"] = (
+                "clean" if observed["matches_save"] else "modified"
+            )
     if detailed:
         result["pending_saves"] = pending
         result["accepted"] = None
@@ -191,16 +211,6 @@ def _text(verifier: Verifier, entry: Entry | None) -> list[str] | None:
     return lines if len(lines) <= 400 else None
 
 
-def _patch(
-    verifier: Verifier, old: Entry | None, new: Entry | None
-) -> list[str] | None:
-    before, after = _text(verifier, old), _text(verifier, new)
-    if before is None or after is None:
-        return None
-    # The surrounding change record carries both exact path and content IDs.
-    return list(unified_diff(before, after))[2:]
-
-
 def compare_saves(
     reader: CopyOutRecoveryReader,
     before: CaptureId,
@@ -225,40 +235,7 @@ def compare_saves(
         )
 
         verifier = Verifier(metadata._files.read_frame)
-        changes: list[Fields] = []
-        more = False
-        remaining = 1024 * 1024
-        for path in sorted(old.keys() | new.keys()):
-            if path <= after_path:
-                continue
-            previous, current = _entry(old.get(path)), _entry(new.get(path))
-            if previous == current:
-                continue
-            if len(changes) == limit:
-                more = True
-                break
-            change: Fields = {
-                "path": os.fsdecode(b"/".join(path)),
-                "path_hex": b"/".join(path).hex(),
-                "change": "added"
-                if previous is None
-                else "removed"
-                if current is None
-                else "modified",
-                "before": previous,
-                "after": current,
-            }
-            if patches and remaining > 0:
-                patch = _patch(verifier, old.get(path), new.get(path))
-                size = (
-                    0
-                    if patch is None
-                    else sum(len(line.encode("utf-8")) for line in patch)
-                )
-                if size <= remaining:
-                    change["patch"] = patch
-                remaining -= size
-            changes.append(change)
+        page = _changes(old, new, verifier, verifier, limit, after_path, patches)
     return {
         "from": {
             "space": before.workspace.hex(),
@@ -270,9 +247,170 @@ def compare_saves(
             "save": after.sequence,
             "state": right.snapshot.hex(),
         },
+        **page,
+    }
+
+
+def _changes(
+    old: dict[tuple[bytes, ...], Entry],
+    new: dict[tuple[bytes, ...], Entry],
+    left: Verifier,
+    right: Verifier,
+    limit: int,
+    after_path: tuple[bytes, ...],
+    patches: bool,
+) -> Fields:
+    changes: list[Fields] = []
+    more = False
+    remaining = 1024 * 1024
+    for path in sorted(old.keys() | new.keys()):
+        if path <= after_path:
+            continue
+        previous, current = _entry(old.get(path)), _entry(new.get(path))
+        if previous == current:
+            continue
+        if len(changes) == limit:
+            more = True
+            break
+        change: Fields = {
+            "path": os.fsdecode(b"/".join(path)),
+            "path_hex": b"/".join(path).hex(),
+            "change": "added"
+            if previous is None
+            else "removed"
+            if current is None
+            else "modified",
+            "before": previous,
+            "after": current,
+        }
+        if patches and remaining > 0:
+            before_lines = _text(left, old.get(path))
+            after_lines = _text(right, new.get(path))
+            patch = (
+                None
+                if before_lines is None or after_lines is None
+                else list(unified_diff(before_lines, after_lines))[2:]
+            )
+            size = (
+                0 if patch is None else sum(len(line.encode("utf-8")) for line in patch)
+            )
+            if size <= remaining:
+                change["patch"] = patch
+            remaining -= size
+        changes.append(change)
+    return {
         "changes": changes,
         "next_after_path_hex": changes[-1]["path_hex"] if more else None,
     }
+
+
+def _working_position(
+    reader: ManagedCaptureReader, db: sqlite3.Connection, space: WorkspaceId
+) -> SpaceState:
+    db.execute("BEGIN")
+    if db.execute(
+        "SELECT 1 FROM restore_active_owner WHERE space=?", (space.raw,)
+    ).fetchone():
+        raise StoreError("RecoveryRequired", "a restore owns this Space")
+    return reader._metadata._state(db, space)
+
+
+def _working_comparison(
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    version: int,
+    *,
+    limit: int = 0,
+    after_path: tuple[bytes, ...] = (),
+) -> Fields:
+    if not isinstance(reader, ManagedCaptureReader):
+        raise StoreError("RecoveryRequired", "working comparison needs a managed Space")
+    metadata = reader._metadata
+    with metadata._reader():
+        with metadata._connection() as db:
+            state = _working_position(reader, db, space)
+            if state.cursor is None:
+                raise StoreError("RecoveryRequired", "this Space has no current Save")
+            saved = metadata._capture(db, state.cursor)
+        attachment = reader.inspect_capture_attachment(space)
+        if (
+            attachment is None
+            or attachment.phase is not RecordedPhase.ACTIVATION
+            or attachment.seal is None
+        ):
+            raise StoreError(
+                "RecoveryRequired", "working comparison needs an active attachment"
+            )
+        with observe_attached(
+            attachment.claim,
+            attachment.seal,
+            limits=metadata._capture_export_limits,
+            protected=metadata._protected_directories(),
+            use_ignore_rules=True,
+        ) as observed:
+            if isinstance(observed, ObservationRefused):
+                raise StoreError("RecoveryRequired", observed.detail)
+            same = saved.snapshot == observed.snapshot
+            result: Fields = {"matches_save": same}
+            if limit:
+                result.update(
+                    {
+                        "from": {
+                            "space": space.hex(),
+                            "save": saved.identity.sequence,
+                            "state": saved.snapshot.hex(),
+                        },
+                        "to": {
+                            "space": space.hex(),
+                            "working": True,
+                            "state": observed.snapshot.hex(),
+                        },
+                        "changes": [],
+                        "next_after_path_hex": None,
+                    }
+                )
+                if not same:
+                    left = Verifier(metadata._files.read_frame)
+                    right = Verifier(observed.resolve)
+                    result.update(
+                        _changes(
+                            left.snapshot_structure(saved.snapshot),
+                            right.snapshot_structure(observed.snapshot),
+                            left,
+                            right,
+                            limit,
+                            after_path,
+                            True,
+                        )
+                    )
+        with metadata._connection() as db:
+            current = _working_position(reader, db, space)
+        if (
+            current != state
+            or state.version != version
+            or reader.inspect_capture_attachment(space) != attachment
+        ):
+            raise StoreError(
+                "Stale", "the current Save or attachment changed during inspection"
+            )
+    return result
+
+
+def compare_working(
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    limit: int,
+    after_path: tuple[bytes, ...],
+) -> Fields:
+    if not 1 <= limit <= 1000:
+        raise ValueError("diff page requires a limit of 1..1000")
+    return _working_comparison(
+        reader,
+        space,
+        reader.workspace(space).version,
+        limit=limit,
+        after_path=after_path,
+    )
 
 
 def diff_cursor(raw: str) -> tuple[bytes, ...]:

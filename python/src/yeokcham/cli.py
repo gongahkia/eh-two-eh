@@ -34,6 +34,7 @@ from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, Workspace
 from .ignore_inspection import explain_ignore, ignore_path
 from .local_inspection import (
     compare_saves,
+    compare_working,
     diff_cursor,
     list_spaces,
     space_status,
@@ -200,17 +201,19 @@ def _parser(
     spaces = commands.add_parser("space-list", help="discover local Spaces")
     spaces.add_argument("--after", type=WorkspaceId.from_hex)
     spaces.add_argument("--limit", default=100, type=int)
-    command("status", "inspect a Space and its active restore")
-    diff = command("diff", "compare two exact retained Saves")
+    status = command("status", "show working changes, the current Save and recovery")
+    if not explicit:
+        status.add_argument(
+            "--recorded", action="store_true", help="skip the live filesystem scan"
+        )
+    diff = command("diff", "compare working files or two retained Saves")
     if explicit:
         diff.add_argument("--from-save", required=True, type=int)
         diff.add_argument("--to-save", required=True, type=int)
     else:
-        diff.add_argument("from_save", type=_save_argument, metavar="SAVE")
+        diff.add_argument("from_save", type=_save_argument, nargs="?", metavar="SAVE")
         diff.add_argument("to_save", type=_save_argument, nargs="?", metavar="TO_SAVE")
-        diff.epilog = (
-            "With one exact yc2 reference, compare it with its starting point."
-        )
+        diff.epilog = "With no arguments compare working files with their current Save. With one exact yc2 reference, compare it with its starting point."
     diff.add_argument("--to-space", type=WorkspaceId.from_hex)
     diff.add_argument("--limit", default=1000, type=int)
     diff.add_argument("--after-path-hex", default=(), type=diff_cursor)
@@ -783,8 +786,17 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
         return list_spaces(reader, args.after, args.limit)
     space = args.space
     if args.command == "status":
-        return space_status(reader, space, detailed=args.detailed)
+        return space_status(
+            reader,
+            space,
+            detailed=args.detailed,
+            live=getattr(args, "recorded", True) is False,
+        )
     if args.command == "diff":
+        if args.from_save is None:
+            if args.to_space is not None:
+                raise ValueError("--to-space requires a retained Save comparison")
+            return compare_working(reader, space, args.limit, args.after_path_hex)
         before, after = _diff_saves(reader, args)
         return compare_saves(
             reader,
