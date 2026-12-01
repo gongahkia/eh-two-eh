@@ -1,50 +1,44 @@
 SHELL := /bin/sh
-OPAM ?= opam
-DUNE := $(OPAM) exec -- dune
-OCAML_VERSION := 5.5.0
-OCAMLFORMAT_VERSION := 0.29.0
-LOCAL_SWITCH := $(CURDIR)
-RELEASE_REPOSITORY ?= .
+PYTHON ?= python3.14
+VENV ?= .venv
+VENV_PYTHON := $(abspath $(VENV))/bin/python
+PORTABLE_TESTS := python/tests/test_core.py python/tests/test_normalization.py \
+	python/tests/test_public_composition.py python/tests/test_public_projection.py \
+	python/tests/test_review_policy.py python/tests/test_snapshot_packet.py python/tests/test_terminal_output.py
 
-.PHONY: setup deps build test lint format ci docs-check workflow-security-test workflow-ci-test linux-watch-test relay-container-test tutorial-container-test development-artifact-test development-build-record-test release-verify release-verify-test
+.PHONY: setup deps build test test-portable lint format ci docs-check workflow-security-test workflow-ci-test
 
 setup:
-	$(OPAM) init --bare --no-setup --yes
-	$(OPAM) switch list --short | grep -Fqx '$(LOCAL_SWITCH)' || $(OPAM) switch create . ocaml-base-compiler.$(OCAML_VERSION) --no-install --yes
+	$(PYTHON) -m venv "$(VENV)"
 	$(MAKE) deps
 
 deps:
-	$(OPAM) install . --deps-only --with-test --yes
-	$(OPAM) install ocamlformat.$(OCAMLFORMAT_VERSION) --yes
+	"$(VENV_PYTHON)" -m pip install -e './python[test,dev]'
 
 build:
-	$(DUNE) build @all
+	"$(VENV_PYTHON)" -m build python
 
 test:
-	$(DUNE) runtest
+	@set -eu; \
+	scratch=$$(mktemp -d "$$HOME/yt.XXXXXX"); \
+	trap 'rm -rf -- "$$scratch"' EXIT; \
+	"$(VENV_PYTHON)" -c 'from pathlib import Path; import sys; from yeokcham.object_files import check_runtime; check_runtime(Path(sys.argv[1]))' "$$scratch"; \
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$(CURDIR)/python/src" HYPOTHESIS_STORAGE_DIRECTORY="$$scratch/hypothesis" \
+	  "$(VENV_PYTHON)" -m pytest -p no:cacheprovider --basetemp="$$scratch/t" python/tests test/test_benchmark_fixture.py
 
-linux-watch-test:
-	test "$$(uname)" = Linux
-	$(DUNE) exec test/test_v1_watch.exe
-
-relay-container-test: build
-	sh test/test_relay_container.sh
-
-tutorial-container-test:
-	sh test/test_tutorial_container.sh
-
-development-artifact-test: build
-	sh test/test_development_artifacts.sh
-
-development-build-record-test: build
-	sh test/test_development_build_record.sh
+test-portable:
+	"$(VENV_PYTHON)" -m pytest $(PORTABLE_TESTS) test/test_benchmark_fixture.py
 
 lint:
-	$(DUNE) build @fmt @lint @all
-	$(OPAM) lint yeokcham.opam
+	"$(VENV_PYTHON)" -m ruff check python
+	"$(VENV_PYTHON)" -m ruff format --check python
+	"$(VENV_PYTHON)" -m mypy --config-file python/pyproject.toml python/src
 
 format:
-	$(DUNE) fmt
+	"$(VENV_PYTHON)" -m ruff format python
+
+docs-check:
+	$(PYTHON) tools/check_doc_links.py
 
 workflow-security-test:
 	sh test/test_workflow_security.sh
@@ -52,13 +46,4 @@ workflow-security-test:
 workflow-ci-test:
 	sh test/test_workflow_ci.sh
 
-docs-check:
-	python3 tools/check_doc_links.py
-
-ci: lint test docs-check workflow-security-test workflow-ci-test
-
-release-verify:
-	tools/verify-v1-source-release.sh --repo "$(RELEASE_REPOSITORY)" --tag "$(RELEASE_TAG)" --commit "$(RELEASE_COMMIT)" --fingerprint "$(RELEASE_FINGERPRINT)" --archive "$(RELEASE_ARCHIVE)" --sha256 "$(RELEASE_SHA256)"
-
-release-verify-test:
-	sh test/test_release_verify.sh tools/verify-v1-source-release.sh
+ci: lint test docs-check workflow-security-test workflow-ci-test build

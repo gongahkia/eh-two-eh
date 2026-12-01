@@ -55,7 +55,7 @@ itself saved exactly. Refuse every effective or malformed rule,
 nonregular ignore files and over-limit configuration before a Save.
 This consciously leaves the retained OCaml glob and override syntax
 unavailable. Files otherwise receive no implicit filtering.
-[Retained ignore parser](../../../lib/yeokcham_snapshot/ignore.ml)
+[Retained ignore parser](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/ignore.ml)
 
 ## Evidence and transaction boundary
 

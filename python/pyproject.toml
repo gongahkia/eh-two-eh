@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "yeokcham-content"
 version = "0.1.0"
 requires-python = ">=3.13"
-description = "Experimental Yeokcham V2 retained content and local workflows"
+description = "Local-first version control with an experimental CLI for qualified Linux x86-64/Btrfs, CPython 3.14.8 and SQLite 3.54.0"
 
 [project.scripts]
 yeokcham-v2 = "yeokcham.cli:main"

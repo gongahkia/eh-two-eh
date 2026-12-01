@@ -1,8 +1,10 @@
 # Local recovery tutorial
 
+This guide describes the archived OCaml implementation. See the [Python quickstart](v2/QUICKSTART.md) for the current CLI or read this guide in the [archived source tree](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/GETTING_STARTED.md).
+
 This is a local, source-checkout evaluation of the V1 scratch/recovery path.
 It does not contact a relay, create a team member, or exchange Git data. Build
-the command first with [Installation and support](INSTALL.md). Use a private
+the command first with [Installation and support](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/INSTALL.md). Use a private
 terminal: `init` prints a real recovery mnemonic once.
 
 The examples use a source-build command variable. If a future supported release
@@ -106,7 +108,7 @@ as well as its files. Do not use it on an actual repository.
 
 ## Disposable container alternative
 
-The [Docker tutorial](../containers/tutorial/USAGE.md) provides the same local
+The [Docker tutorial](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/containers/tutorial/USAGE.md) provides the same local
 recovery journey with an isolated Linux signer. It includes a sample project
 and an empty restore destination; no host compiler installation is required.
 

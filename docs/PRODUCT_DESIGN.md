@@ -724,13 +724,13 @@ be promoted into implementation scope merely because they are listed here.
   comparisons for working-state history and recovery; assess the whole experience.
 
 Implementation evidence is in the [architecture](ARCHITECTURE.md),
-[watch runner](../bin/v1_watch_runner.ml),
-[snapshot scanner](../lib/yeokcham_snapshot/yeokcham_snapshot.ml),
-[chunker](../lib/yeokcham_chunking/yeokcham_chunking.ml),
-[object store](../lib/yeokcham_store/yeokcham_store.ml),
-[local state store](../lib/yeokcham_v1_store/yeokcham_v1_store.ml),
-[undo model](../lib/yeokcham_v1_undo/yeokcham_v1_undo.ml), and
-[delivery transition](../lib/yeokcham_v1_model/yeokcham_v1_model.ml).
+[watch runner](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/bin/v1_watch_runner.ml),
+[snapshot scanner](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_snapshot.ml),
+[chunker](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_chunking/yeokcham_chunking.ml),
+[object store](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_store/yeokcham_store.ml),
+[local state store](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_store/yeokcham_v1_store.ml),
+[undo model](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_undo/yeokcham_v1_undo.ml), and
+[delivery transition](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_model/yeokcham_v1_model.ml).
 
 ## Implementation handoffs
 

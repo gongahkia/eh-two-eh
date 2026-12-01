@@ -122,7 +122,7 @@ unless a necessary comparison was unsupported, when ChoiceRequired takes priorit
 Canonical state order is Absent, Directory, then File(mode,length,raw bytes);
 origin order uses raw typed IDs/slot/component tuples, never display names.
 
-Leaf semantics retain [actual OCaml line hunks](../../../../lib/yeokcham_v1_composition/line_hunks.ml):
+Leaf semantics retain [actual OCaml line hunks](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_composition/line_hunks.ml):
 whole-state equality/unchanged cases first; regular/executable mode and content
 changes selected separately; incompatible type/deletion or differing opaque
 values conflict. Text is strict UTF-8 without NUL; split only on LF, preserve

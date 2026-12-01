@@ -1,7 +1,4 @@
-[![](https://img.shields.io/badge/yeokcham_1.0.0-passing-green)](https://github.com/gongahkia/yeokcham/releases/tag/1.0.0)
 [![](https://github.com/gongahkia/yeokcham/actions/workflows/ci.yml/badge.svg)](https://github.com/gongahkia/yeokcham/actions/workflows/ci.yml)
-[![](https://github.com/gongahkia/yeokcham/actions/workflows/development-client-artifact.yml/badge.svg)](https://github.com/gongahkia/yeokcham/actions/workflows/development-client-artifact.yml)
-[![](https://github.com/gongahkia/yeokcham/actions/workflows/relay-artifact.yml/badge.svg)](https://github.com/gongahkia/yeokcham/actions/workflows/relay-artifact.yml)
 
 # `Yeokcham`
 
@@ -16,74 +13,36 @@
 
 In a bid to *(attempt to)* learn how to make a [VCS](https://deepsource.com/glossary/version-control-system), I tried to build `Yeokcham` on one simple premise - that the singular `git commit` overly simplifies the varied granular states *'informal submissions of work'* can take in real projects.
 
-`Yeokcham` separates automatic scratch recovery, explicit shared changes, unresolved decisions, and delivery history and [***never blocks***](#reference) by being deliberately conservative.
+Yeokcham keeps work private as you edit. A Save records an exact local version. You can hand that version to another person or agent in a separate working directory, publish selected paths as an immutable revision, and choose which revisions enter the team's accepted history. People can keep working independently while a shared decision is open.
 
-## Features
+The original design recorded delivery as a separate milestone. The current design records which revisions the team integrated when someone explicitly accepts them. [Product decision D05](docs/PRODUCT_DESIGN.md)
 
-I wanted `Yeokcham` to be as joyful as possible. It [currently](https://github.com/gongahkia/yeokcham/issues) has the below capabilities.
+## Using Yeokcham
 
-* Exact byte, mode, directory, and symlink snapshots, with saved checkpoints, pins, bounded retention, and journaled restore
-* Exact comparison of the working tree against the active draft's latest checkpoint
-* Explicit drafts, immutable shared revisions, unresolved decisions, and delivery milestones 
-* Inspectable local storage collection
-* Offline directory packages, signed relay publication and bootstrap with complete snapshot & closure verification
-* Receiver-aware relay object transfer
-* Explicit multi-administrator authority, device enrolment and revocation with first-class support for recovery packages and local device custody 
-* Read-only history views *(and an optional LSP)*
+The experimental Python CLI runs on qualified Linux x86-64 with CPython 3.14.8, the approved SQLite 3.54.0 binaries, local `noatime` Btrfs under `/home`, and tmpfs at `/tmp`. Follow the [installation instructions](docs/INSTALL.md) and the [local quickstart](docs/v2/QUICKSTART.md) to prepare a project.
 
-## Usage
-
-For the experimental Python V2 on Linux/Btrfs, see the
-[V2 quickstart](docs/v2/QUICKSTART.md).
-
-> [!NOTE]  
-> For installation instructions, refer to [INSTALL.md](docs/INSTALL.md).
-
-1. Optionally bind Yeokcham to its installed binary executable.
-
-```console
-$ YEOKCHAM="$PWD/_build/default/bin/yeokcham_v1.exe"
+```sh
+yeokcham-v2 init          # record Save 0 in an existing directory
+# Edit files, then save the next version.
+yeokcham-v2 save
+yeokcham-v2 diff 0 1
+yeokcham-v2 history
+yeokcham-v2 restore 0     # preview the restore and retain the displaced work
 ```
 
-2. To get started, first run `init` inside a folder to create a new Yeokcham project.
+- **Private history and recovery.** Snapshots preserve file bytes, executable bits, symlink targets and empty directories. Run `service-run` for automatic Saves. `status` reports the last recorded Save and automatic check. `diff` compares retained Saves. The managed scan admits up to 10,000 entries and 100 MiB of source data per observation. [Local workflows and encrypted backups](docs/v2/CLI_WORKFLOWS.md)
+- **Handoff.** A Save prints an exact reference. Use `attach DIRECTORY --from REFERENCE` to continue in another Space with its own files and history. [Local quickstart](docs/v2/QUICKSTART.md)
+- **Collaboration.** Peers exchange signed revisions offline or over operator-managed HTTPS. Teams can inspect competing revisions, record reviews and accept a selection while retaining the other versions. Setup requires independently exchanged trust information. [Peer setup and clone](docs/v2/implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md) · [Review and reconciliation](docs/v2/implementation/REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md)
 
-3. A 24-word recovery mnemonic will be displayed exactly once, please record it offline before continuing.
+For the product rationale, scope and measured results, see the [V2 product RFC](docs/v2/D1_PRODUCT_RFC.md), [definition of done](docs/v2/V2_DEFINITION_OF_DONE.md) and [CLI qualification report](docs/v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md).
 
-```console
-$ mkdir first-task && cd first-task
-$ "$YEOKCHAM" init --username alice --draft first-task --title "first task"
-$ printf 'hello\n' > note.txt
+## Archived OCaml version
+
+The last tree with the OCaml client, relay, platform integrations and their build instructions is `63f6c2095e9261d78e4d7bd90265062b33cb8b6a` (archive tag `ocaml-v1-final`). Use that revision to work with existing V1 repositories. Migration of V1 history into Python remains open. [V1 source](https://github.com/gongahkia/yeokcham/tree/63f6c2095e9261d78e4d7bd90265062b33cb8b6a) · [V1 installation and custody](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/INSTALL.md)
+
+```sh
+git worktree add --detach ../yeokcham-ocaml 63f6c2095e9261d78e4d7bd90265062b33cb8b6a
 ```
-
-4. Next, run any of the below commands to interact with Yeokcham's functionality.
-
-```console
-$ "$YEOKCHAM" changes # reflects all repo changes
-$ "$YEOKCHAM" save # creates a local scratch & explicit save checkpoint
-$ "$YEOKCHAM" timeline # lists retained checkpoints
-```
-
-5. For a more detailed tutorial, run `yeokcham --help` or refer to [GETTING_STARTED.md](./docs/GETTING_STARTED.md).
-
-6. For the fastest path to getting started with Yeokcham, see [YEOKCHAM_GUIDE.md](./docs/YEOKCHAM_GUIDE.md).
-
-## Other docs
-
-General docs live here.
-
-* [Installation and support](docs/INSTALL.md) for the supported source-build and platform paths
-* [Yeokcham simple guide](docs/YEOKCHAM_GUIDE.md) for the shortest path from initialization to safe recovery and explicit sharing
-* [Local recovery tutorial](docs/GETTING_STARTED.md) for an even shorter version of the simple guide
-* [Concepts glossary](docs/CONCEPTS.md) for the higher-level ideas behind `Yeokcham`'s scratch, drafts, revisions, decisions, delivery, and custody.
-* [Collaboration and relay guide](docs/COLLABORATION.md) for small teams planning to use `Yeokcham` for collaboration and sync
-* [Troubleshooting](docs/TROUBLESHOOTING.md) for recovery and operational failures
-
-## Nerd stuff
-
-Nerd documentation lives here.
-
-* [`FORMAL_MODEL.md`](docs/FORMAL_MODEL.md) for `Yeokcham`'s formal model and philosophical grounding
-* [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) for `Yeokcham`'s implementation structure and the engineering thinking behind it.
 
 ## Reference
 

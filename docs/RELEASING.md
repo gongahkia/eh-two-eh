@@ -1,5 +1,7 @@
 # Source-release verification
 
+This guide describes the archived OCaml implementation. See the [Python quickstart](v2/QUICKSTART.md) for the current CLI or read this guide in the [archived source tree](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/RELEASING.md).
+
 The repository includes a verifier for an explicitly supplied source-release
 candidate. It requires an annotated OpenPGP-signed Git tag, its exact commit,
 an independently trusted full signing fingerprint, a local archive, and the
@@ -15,7 +17,7 @@ tools/verify-v1-source-release.sh --repo SOURCE_CHECKOUT \
   --archive ARCHIVE_PATH --sha256 ARCHIVE_SHA256
 ```
 
-The [verifier](../tools/verify-v1-source-release.sh) fails on unsigned or
+The [verifier](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/tools/verify-v1-source-release.sh) fails on unsigned or
 lightweight tags, unexpected commits or signers, and mismatched archive bytes.
 It checks the supplied digest, not a reconstruction of the archive from the
 tag. A maintainer must establish that correspondence when publishing the

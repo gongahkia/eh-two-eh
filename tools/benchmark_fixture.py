@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Versioned deterministic benchmark fixtures; standard library only."""
 import argparse
+import copy
 import binascii
 import struct
 import hashlib
@@ -141,6 +142,20 @@ def generate(root, total_bytes, files, suite='source', seed=1, depth=3, fanout=8
     }
     verify(root, manifest)
     return manifest
+
+
+def edit(root, base, step):
+    """Replace up to 64 bytes in exactly one file, preserving its length and mode."""
+    entry = next(e for e in base['entries'] if e['kind'] == 'file')
+    path = root / entry['path']
+    marker = hashlib.sha256(f'edit-{step}'.encode()).hexdigest().encode()[:min(64, entry['bytes'])]
+    with path.open('r+b') as stream:
+        stream.write(marker)
+    expected = copy.deepcopy(base)
+    target = next(e for e in expected['entries'] if e['path'] == entry['path'])
+    target['sha256'] = file_hash(path)
+    expected['tree_sha256'] = digest(expected['entries'])
+    return expected
 
 
 def main():

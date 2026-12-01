@@ -18,7 +18,7 @@ do not replace the machine inventory.
   every positive tree and chunk closure, rehashes objects and checks the frozen
   manifest against a fresh emission. This is a small fixture checker, not a
   streaming production parser or resource-qualified store.
-* [OCaml probe](probe_ocaml_reference.py) compiles exact copied Encoding,
+* [OCaml probe](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/v2/m0/m1a-reference/probe_ocaml_reference.py) compiles exact copied Encoding,
   Chunking and Line_hunks sources externally. It extracts Content payload/store/
   decode with helpers, using fixture adapters to observe writer branch and
   encoded inline bytes. It compares chunk boundaries, table, generic CBOR and
@@ -136,7 +136,10 @@ From checkout root, choose two nonexistent directories **outside** the checkout:
 python3 -B docs/v2/m0/m1a-reference/emit_content_reference.py --out "$REF_OUT"
 python3 -B docs/v2/m0/m1a-reference/verify_content_reference.py \
   --emission "$REF_OUT" --manifest docs/v2/m0/m1a-reference/content-vectors.json
-python3 -B docs/v2/m0/m1a-reference/probe_ocaml_reference.py \
+# Run the historical comparison against the archived OCaml sources.
+REF_LEGACY=$(mktemp -d)
+git archive 63f6c2095e9261d78e4d7bd90265062b33cb8b6a | tar -x -C "$REF_LEGACY"
+python3 -B "$REF_LEGACY/docs/v2/m0/m1a-reference/probe_ocaml_reference.py" \
   --emission "$REF_OUT" --work "$REF_OCAML"
 ```
 

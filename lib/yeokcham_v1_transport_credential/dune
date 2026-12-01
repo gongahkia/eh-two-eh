@@ -1,3 +1,0 @@
-(library
- (name yeokcham_v1_transport_credential)
- (libraries unix yeokcham_v1_transport))

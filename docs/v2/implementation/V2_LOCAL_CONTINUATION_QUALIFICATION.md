@@ -106,7 +106,7 @@ The OCaml readlink stub now roots the destination and obtains the source
 pointer only after allocating. The historical stub failed the allocator
 fixture. The repaired stub returned all 50,000 exact symlink targets. The
 same regression is in the V1 native test suite.
-[Native regression](../../../test/test_snapshot_materialize.ml)
+[Native regression](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_snapshot_materialize.ml)
 
 The rebuilt native materialisation suite passed all four cases. The
 eight tests for the historical benchmark runner also passed, including

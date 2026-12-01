@@ -6,7 +6,7 @@ Status distinctions and scope: [closure](M1A_REFERENCE_CLOSURE.md).
 
 ## The discrepancy, established from source
 
-In [Snapshot](../../../../lib/yeokcham_snapshot/yeokcham_snapshot.ml),
+In [Snapshot](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_snapshot.ml),
 `inline_file_limit = 64 * 1024`; `Content.store` emits Content for **file byte
 length <=65536** and delegates larger bytes to `Manifest.store_bytes`.
 `Content.decode` verifies version/shape/bytes but does not check this threshold.

@@ -23,13 +23,12 @@ def asset(tmp_path, monkeypatch):
     tools = Path(__file__).resolve().parents[2] / "tools"
     monkeypatch.syspath_prepend(str(tools))
     generator = importlib.import_module("benchmark_fixture")
-    runner = importlib.import_module("benchmark_runner")
     original = tmp_path / "asset"
     manifest = generator.generate(original, 8192, 8, "asset", attributes=True)
     assert manifest["tree_sha256"] == HISTORICAL_MANIFEST
     assert len(manifest["entries"]) == 34
     assert os.readlink(os.fsencode(original / "fixture-link")) == TARGET
-    return original, manifest, generator, runner
+    return original, manifest, generator
 
 
 def verify_live(work, manifest, generator):
@@ -117,7 +116,7 @@ def apply_with_link_check(restore, *, interrupt=False):
 def test_asset_five_node_history_and_interrupted_initial_capture(
     tmp_path, asset, shape
 ):
-    pristine, manifest, generator, runner = asset
+    pristine, manifest, generator = asset
     with executor.attached(tmp_path / "history") as (store, path, work, attachment):
         populate(work, pristine)
         first = save_sample(store, work, tmp_path / "node-0", b"node-0")
@@ -140,7 +139,7 @@ def test_asset_five_node_history_and_interrupted_initial_capture(
                 shutil.copy2(pristine / filename, work / filename)
                 node_manifest = manifest
             else:
-                node_manifest = runner.edit(work, manifest, node)
+                node_manifest = generator.edit(work, manifest, node)
             verify_live(work, node_manifest, generator)
             name = f"node-{node}"
             history.append(save_sample(store, work, tmp_path / name, name.encode()))
@@ -174,7 +173,7 @@ def test_asset_five_node_history_and_interrupted_initial_capture(
         populate(work, pristine)
         sample = save_sample(store, work, tmp_path / "single-node", b"node-0")
         assert sample.snapshot == first.snapshot
-        runner.edit(work, manifest, -1)
+        generator.edit(work, manifest, -1)
         replace_link(work, WRONG_TARGET)
         restore = executor.stage(
             store, path, work, attachment, sample, b"sample-restore"
@@ -186,7 +185,7 @@ def test_asset_five_node_history_and_interrupted_initial_capture(
 
 
 def test_changed_installed_symlink_is_refused_before_materialized(tmp_path, asset):
-    pristine, manifest, generator, _ = asset
+    pristine, manifest, generator = asset
     with executor.attached(tmp_path / "negative") as (store, path, work, attachment):
         populate(work, pristine)
         saved = save_sample(store, work, tmp_path / "negative-node", b"node-0")

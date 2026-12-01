@@ -1,3 +1,0 @@
-(library
- (name yeokcham_v1_undo)
- (libraries yeokcham_encoding yeokcham_v1_model))

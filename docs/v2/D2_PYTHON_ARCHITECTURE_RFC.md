@@ -70,17 +70,17 @@ conversation findings are consolidated here rather than required context.
 
 | Current fact | Exact source/symbol | Evidence and limit |
 | --- | --- | --- |
-| Private capture and unchanged-save behavior | [local service](../../lib/yeokcham_v1_local_service/yeokcham_v1_local_service.ml), `save`, lines 1439–1450 | Capture-consistency/history tests; not a managed-service completion claim |
-| Stable namespaced local positions | [undo](../../lib/yeokcham_v1_undo/yeokcham_v1_undo.ml), `identity`, `record`, `record_exact`, `validate_update` | [history tests](../../test/test_history_identity.ml): restart, collisions, exhaustion, before/after root CAS |
-| Nested V1/Core persistence | [state store](../../lib/yeokcham_v1_store/yeokcham_v1_store.ml), `store_with_history`, lines 701–746 | Whole history, V1 project/collaboration and Local metadata share one head; G06 incremental replacement incomplete |
-| Fork-capable pure revision pool | [Core model](../../lib/yeokcham_v1_model/core.ml), `change_heads`, `retain`, lines 424–439, 509 onward | Scope/identity/reference checks are not complete trust/composition proof |
-| Current fork-update gate | [native share](../../lib/yeokcham_v1_local_service/native_share.ml), `prepare`, lines 106–140 | Requires accepted representation of all current change heads before update |
-| Current all-change-head selection gate | [integration](../../lib/yeokcham_v1_integration/yeokcham_v1_integration.ml), `selection_root`, lines 262–309 | Exact partial selection is a proposed behavior change |
-| Exact public base/correspondence proof | [composition](../../lib/yeokcham_v1_composition/yeokcham_v1_composition.ml), `Graph.reconciled_base`, `effective_base`; [publication receipt](../../lib/yeokcham_v1_store/publication_receipt.ml), `proof` | Existing multi-parent protections must not simply be removed |
-| Nonapplying receipt | [native receipt](../../lib/yeokcham_v1_local_service/native_receipt.ml), `receive_with`, lines 113–244 | Public-package tests preserve files/history/positions and exercise root faults |
-| Exact D/E acceptance and recovery | [native integration](../../lib/yeokcham_v1_local_service/native_integration.ml), `apply_with`, `perform`; [safe apply](../../lib/yeokcham_v1_local_service/safe_apply.ml) | Local-state, integration CLI and recovery fault tests; no filesystem-wide atomicity |
-| Historical/current trust separation | [trust](../../lib/yeokcham_v1_trust/yeokcham_v1_trust.ml), `Core.sign`, `verify`, `receive`, lines 2257–2323 | Core adoption/required policy currently refuse; native onboarding not fully qualified |
-| Watch hints call save | [watch runner](../../bin/v1_watch_runner.ml), `Make.capture`, lines 38–46 | Foreground/explicit Linux runtime is not TC04 managed scheduling |
+| Private capture and unchanged-save behavior | [local service](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/yeokcham_v1_local_service.ml), `save`, lines 1439–1450 | Capture-consistency/history tests; not a managed-service completion claim |
+| Stable namespaced local positions | [undo](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_undo/yeokcham_v1_undo.ml), `identity`, `record`, `record_exact`, `validate_update` | [history tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_history_identity.ml): restart, collisions, exhaustion, before/after root CAS |
+| Nested V1/Core persistence | [state store](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_store/yeokcham_v1_store.ml), `store_with_history`, lines 701–746 | Whole history, V1 project/collaboration and Local metadata share one head; G06 incremental replacement incomplete |
+| Fork-capable pure revision pool | [Core model](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_model/core.ml), `change_heads`, `retain`, lines 424–439, 509 onward | Scope/identity/reference checks are not complete trust/composition proof |
+| Current fork-update gate | [native share](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/native_share.ml), `prepare`, lines 106–140 | Requires accepted representation of all current change heads before update |
+| Current all-change-head selection gate | [integration](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_integration/yeokcham_v1_integration.ml), `selection_root`, lines 262–309 | Exact partial selection is a proposed behavior change |
+| Exact public base/correspondence proof | [composition](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_composition/yeokcham_v1_composition.ml), `Graph.reconciled_base`, `effective_base`; [publication receipt](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_store/publication_receipt.ml), `proof` | Existing multi-parent protections must not simply be removed |
+| Nonapplying receipt | [native receipt](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/native_receipt.ml), `receive_with`, lines 113–244 | Public-package tests preserve files/history/positions and exercise root faults |
+| Exact D/E acceptance and recovery | [native integration](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/native_integration.ml), `apply_with`, `perform`; [safe apply](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/safe_apply.ml) | Local-state, integration CLI and recovery fault tests; no filesystem-wide atomicity |
+| Historical/current trust separation | [trust](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_trust/yeokcham_v1_trust.ml), `Core.sign`, `verify`, `receive`, lines 2257–2323 | Core adoption/required policy currently refuse; native onboarding not fully qualified |
+| Watch hints call save | [watch runner](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/bin/v1_watch_runner.ml), `Make.capture`, lines 38–46 | Foreground/explicit Linux runtime is not TC04 managed scheduling |
 
 [P03 report](../implementation/reports/P03-attempt-01.md), lines 16–59 and 83–124,
 records scoped historical build/lint/CI and TLS/privacy/recovery evidence. The
@@ -469,14 +469,14 @@ newer filesystem changes. Keep the matching reader/recovery tool.
 
 | Identity/format | Current formula/default and source |
 | --- | --- |
-| Stored-object ID | `SHA256(ASCII("yeokcham:object:v1") || 0x00 || canonical_envelope)`; [store](../../lib/yeokcham_store/yeokcham_store.ml), lines 302, 465–469 |
-| Logical Core record ID | `SHA256(complete signed canonical envelope)`; [core_record.ml](../../lib/yeokcham_v1_record/core_record.ml), `id`, lines 399–402 |
-| Full file-content identity | `SHA256(ASCII("yeokcham:content:v1") || 0x00 || file_bytes)`; [snapshot](../../lib/yeokcham_snapshot/yeokcham_snapshot.ml), lines 161–166 |
+| Stored-object ID | `SHA256(ASCII("yeokcham:object:v1") || 0x00 || canonical_envelope)`; [store](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_store/yeokcham_store.ml), lines 302, 465–469 |
+| Logical Core record ID | `SHA256(complete signed canonical envelope)`; [core_record.ml](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_record/core_record.ml), `id`, lines 399–402 |
+| Full file-content identity | `SHA256(ASCII("yeokcham:content:v1") || 0x00 || file_bytes)`; [snapshot](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_snapshot.ml), lines 161–166 |
 | Content reference | `Content.id` is a stored inline object or file-manifest ID, not the full-content digest; inline <=64 KiB, larger files chunked |
-| Chunking | Buzhash-v1, window 64 bytes, min 16 KiB, average 64 KiB, max 128 KiB; [chunker](../../lib/yeokcham_chunking/yeokcham_chunking.ml), `default`, lines 28–35 |
-| Canonical encoding | Restricted CBOR integer-key maps, exact bytes/text, bounded items/depth, minimal arguments, ordered sets; [encoding](../../lib/yeokcham_encoding/yeokcham_encoding.mli) |
-| Envelope | `YEOK`, envelope version 1, typed header and checksum; header size 57, prefix size 25; [envelope](../../lib/yeokcham_envelope/yeokcham_envelope.ml), lines 4–10 |
-| Signatures | Ed25519 over `yeokcham/record/<kind>/v1` immediately followed by canonical body; no separator; [record codec](../../lib/yeokcham_v1_record/core_record.ml), `signature_domain`, `signing_input` |
+| Chunking | Buzhash-v1, window 64 bytes, min 16 KiB, average 64 KiB, max 128 KiB; [chunker](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_chunking/yeokcham_chunking.ml), `default`, lines 28–35 |
+| Canonical encoding | Restricted CBOR integer-key maps, exact bytes/text, bounded items/depth, minimal arguments, ordered sets; [encoding](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_encoding/yeokcham_encoding.mli) |
+| Envelope | `YEOK`, envelope version 1, typed header and checksum; header size 57, prefix size 25; [envelope](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_envelope/yeokcham_envelope.ml), lines 4–10 |
+| Signatures | Ed25519 over `yeokcham/record/<kind>/v1` immediately followed by canonical body; no separator; [record codec](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_record/core_record.ml), `signature_domain`, `signing_input` |
 | Control bounds | Core controls 8 MiB; reference sets 16,384; pages 1 MiB; raw store global object bound 128 MiB; limits are not total file-size limits |
 
 Here `||` means byte concatenation and `0x00` is one NUL byte. The formulas are
@@ -899,7 +899,7 @@ contract over scattering `ctypes` calls):
   emulate with overwrite/unlink. Unsupported in-place actions must refuse; a
   verified safe new-destination export can be a narrower supported capability.
 
-The existing [C scanner/materializer](../../lib/yeokcham_snapshot/yeokcham_scan_stubs.c),
+The existing [C scanner/materializer](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_scan_stubs.c),
 lines 55–73 and 138–160, is evidence for the first two contracts, not a ready
 Python binding or Windows proof. Python `os` exposes useful descriptor-relative
 operations, but `os.replace` permits replacement and does not preserve displaced
@@ -937,7 +937,7 @@ Sync files, every newly created ancestor/shard entry and replacement directories
 then publish durable SQL facts in order. Physical hardware, filesystem and flush
 semantics constrain what can be promised. Process-kill tests do not prove power
 failure durability. The current store tolerates unsupported directory fsync
-errors ([store](../../lib/yeokcham_store/yeokcham_store.ml), lines 379–399);
+errors ([store](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_store/yeokcham_store.ml), lines 379–399);
 do not quietly present that as qualified strong durability in Python. Probe
 capabilities, report the actual durability class, and refuse a required strong
 mode where primitives cannot support it. Qualify native local filesystems before
@@ -946,7 +946,7 @@ making release claims; network/shared metadata filesystems are initially unsuppo
 ### 9.6 Named unresolved copy-out issue
 
 Issue identifier: **BASELINE-COPYOUT-20261116** (documentation label only).
-Exact test: [test_benchmark_runner.py](../../test/test_benchmark_runner.py),
+Exact test: [test_benchmark_runner.py](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_benchmark_runner.py),
 `RunnerTests.test_resume_preserves_samples_and_refuses_changed_inputs`, line 23.
 Both linear and branching asset-8192-8 fixtures fail in retained CI evidence.
 Child restore exits 8; `make ci` exits 2. Error:
@@ -1342,15 +1342,15 @@ directories to make a command work.
 
 | Invariant | Existing evidence to preserve | New discriminating tests |
 | --- | --- | --- |
-| Exact supported bytes/structure | [capture consistency](../../test/test_capture_consistency.ml), `fidelity_and_special_file`, `symlink_races`; [content verification](../../test/test_content_verification.ml) | Independent retained snapshot vectors, chunk boundaries, byte names, empty dirs, full large streaming round-trip |
-| History identity separate from content | [history identity](../../test/test_history_identity.ml), `namespaced_positions`, `interrupted_root_publication` | SQL append/counter/cursor kill boundaries, duplicate key mismatch, copied workspace namespace, exhaustion |
-| Public/private separation | [package](../../test/test_core_package.ml), `public_closure_preserves_d_e_and_mixed_fidelity`, private-blob smuggling rejection | Selected deleted/ignored/type paths; exact-source publication after later capture; no private-cache oracle |
+| Exact supported bytes/structure | [capture consistency](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_capture_consistency.ml), `fidelity_and_special_file`, `symlink_races`; [content verification](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_content_verification.ml) | Independent retained snapshot vectors, chunk boundaries, byte names, empty dirs, full large streaming round-trip |
+| History identity separate from content | [history identity](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_history_identity.ml), `namespaced_positions`, `interrupted_root_publication` | SQL append/counter/cursor kill boundaries, duplicate key mismatch, copied workspace namespace, exhaustion |
+| Public/private separation | [package](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_core_package.ml), `public_closure_preserves_d_e_and_mixed_fidelity`, private-blob smuggling rejection | Selected deleted/ignored/type paths; exact-source publication after later capture; no private-cache oracle |
 | Nonapplying receipt | `native_receipt_preserves_history_files_and_private_positions`, `native_receipt_during_integration_preserves_the_operation_and_new_records` | Receipt concurrent with A/B workspace operations; no cursor/file changes in any order |
-| Model A / selective acceptance | Existing [graph tests](../../test/test_composition_graph.ml) supply base/result negatives; old gate expectations intentionally differ | A1/B1 then A2/B2 in every valid causal receipt order; A2 accepted/B2 pending; A1 accepted then A2 once; no inferred multi-parent merge |
-| Exact composition and D/E | [integration CLI](../../test/test_native_integration_cli.py), `test_preview_exact_outputs_then_accept_private_E_and_retry` | PublicBasis recipes, selected dependency closure, equal-content distinct ancestry, opaque/mode/symlink decisions, private-witness GC |
-| Relevant staleness only | Current [local Core](../../test/test_local_core.ml) plan/provider/fault cases | B3/unrelated workspace leaves exact-A2 plan valid; accepted-parent/authority/disk mutation invalidates; complete-fork plan notices new covered variant |
-| No unsafe replay | [safe apply](../../test/test_safe_apply.ml), `crash_boundaries`, `edit_after_interruption`, `concurrent_old_descriptor_edit` | Every SQL intent/native mutation/sync/progress boundary, same inode/size/mtime byte change, directory/root swaps, Materialized late edits |
-| Authority/review cannot be bypassed | [Core trust](../../test/test_core_trust.ml), `authority_concurrency`; unsupported-policy tests | Stable principal proof, revoked/late records, withheld admission, required review/freshness matrix, no lane privilege |
+| Model A / selective acceptance | Existing [graph tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_composition_graph.ml) supply base/result negatives; old gate expectations intentionally differ | A1/B1 then A2/B2 in every valid causal receipt order; A2 accepted/B2 pending; A1 accepted then A2 once; no inferred multi-parent merge |
+| Exact composition and D/E | [integration CLI](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_native_integration_cli.py), `test_preview_exact_outputs_then_accept_private_E_and_retry` | PublicBasis recipes, selected dependency closure, equal-content distinct ancestry, opaque/mode/symlink decisions, private-witness GC |
+| Relevant staleness only | Current [local Core](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_local_core.ml) plan/provider/fault cases | B3/unrelated workspace leaves exact-A2 plan valid; accepted-parent/authority/disk mutation invalidates; complete-fork plan notices new covered variant |
+| No unsafe replay | [safe apply](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_safe_apply.ml), `crash_boundaries`, `edit_after_interruption`, `concurrent_old_descriptor_edit` | Every SQL intent/native mutation/sync/progress boundary, same inode/size/mtime byte change, directory/root swaps, Materialized late edits |
+| Authority/review cannot be bypassed | [Core trust](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_core_trust.ml), `authority_concurrency`; unsupported-policy tests | Stable principal proof, revoked/late records, withheld admission, required review/freshness matrix, no lane privilege |
 | Complete backup before eviction | TC03/TC05 planned contracts, not working-product proof | Missing final object/key envelope, lost ack, fresh-device recovery, rollback/unknown freshness, offline J8 and no sole-copy eviction |
 
 Layer tests: pure transition examples/property state machines; independent codec

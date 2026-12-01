@@ -1,5 +1,7 @@
 # Native ignore rules
 
+This guide describes the archived OCaml implementation. See the [Python quickstart](v2/QUICKSTART.md) for the current CLI or read this guide in the [archived source tree](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/NATIVE_IGNORE.md).
+
 Capture uses `.yeokchamignore` in the workspace root and included subdirectories.
 It does not read `.gitignore`, global Git rules or invoke Git. Files of any
 extension are captured unless a native rule excludes them. Root `.git` and

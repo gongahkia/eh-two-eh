@@ -3,83 +3,41 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      native:
+        description: Run the full suite on the qualified self-hosted runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  repository-checks:
+  python:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - run: make docs-check workflow-security-test workflow-ci-test
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends gnupg openssl socat softhsm2 zsh fish
-      - if: runner.os == 'macOS'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.14'
+      - run: make setup
+      - run: make lint test-portable docs-check workflow-security-test workflow-ci-test build
+      - name: Run the installed wheel outside the checkout
         run: |
-          brew install gnupg openssl socat softhsm zsh fish
-          echo "$(brew --prefix zsh)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix fish)/bin" >> "$GITHUB_PATH"
-          echo "YEOKCHAM_V1_TEST_OPENSSL=$(brew --prefix openssl)/bin/openssl" >> "$GITHUB_ENV"
-          echo "YEOKCHAM_V1_TEST_SOCAT=$(brew --prefix socat)/bin/socat" >> "$GITHUB_ENV"
-      - uses: ocaml/setup-ocaml@e89b2ded52a6e13f50162220cf5fe47290162032 # v3.8.0
-        with:
-          ocaml-compiler: "5.5.0"
-          dune-cache: true
-      - run: opam install . --deps-only --with-test
-      - name: create disposable PKCS#11 token
-        shell: bash
-        run: |
-          token_root="$RUNNER_TEMP/yeokcham-softhsm"
-          mkdir -p "$token_root/tokens"
-          cat > "$token_root/softhsm2.conf" <<EOF
-          directories.tokendir = $token_root/tokens/
-          objectstore.backend = file
-          log.level = ERROR
-          EOF
-          export SOFTHSM2_CONF="$token_root/softhsm2.conf"
-          softhsm2-util --init-token --free --label yeokcham-v1-test --so-pin 12345678 --pin 1234
-          module_path=
-          for prefix in /usr/local /opt/homebrew /usr/lib; do
-            test -d "$prefix" || continue
-            module_path="$(find "$prefix" -name libsofthsm2.so -type f -print -quit)"
-            test -z "$module_path" || break
-          done
-          test -n "$module_path"
-          echo "SOFTHSM2_CONF=$SOFTHSM2_CONF" >> "$GITHUB_ENV"
-          echo "YEOKCHAM_V1_TEST_PKCS11_MODULE=$module_path" >> "$GITHUB_ENV"
-      - run: opam exec -- dune build @lint @all
-      - run: opam exec -- dune runtest
-  format:
-    runs-on: ubuntu-latest
+          python -m venv "$RUNNER_TEMP/yc-wheel"
+          "$RUNNER_TEMP/yc-wheel/bin/python" -m pip install --no-deps python/dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/yc-wheel/bin/yeokcham-v2" --help
+
+  native:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.native
+    runs-on: [self-hosted, linux, x64, yeokcham-native]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: ocaml/setup-ocaml@e89b2ded52a6e13f50162220cf5fe47290162032 # v3.8.0
         with:
-          ocaml-compiler: "5.5.0"
-      - uses: ocaml/setup-ocaml/lint-fmt@e89b2ded52a6e13f50162220cf5fe47290162032 # v3.8.0
-  package-and-oci-smoke:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends socat
-      - uses: ocaml/setup-ocaml@e89b2ded52a6e13f50162220cf5fe47290162032 # v3.8.0
-        with:
-          ocaml-compiler: "5.5.0"
-          dune-cache: true
-      - run: opam install . --deps-only --with-test
-      - name: verify Docker service
-        run: docker info
-      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
-      - name: build client package and run OCI relay smoke
-        run: make development-artifact-test
+          persist-credentials: false
+      - run: make setup
+      - run: make test

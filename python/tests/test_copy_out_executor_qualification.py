@@ -45,7 +45,7 @@ def finish(store, plan, key):
 
 @pytest.mark.parametrize("shape", ("linear", "branching"))
 def test_copy_out_preserves_every_historical_save_occurrence(tmp_path, asset, shape):
-    pristine, manifest, generator, runner = asset
+    pristine, manifest, generator = asset
     with executor.attached(tmp_path / shape, store_type=CopyOutRecoveryStore) as (
         store,
         path,
@@ -73,7 +73,7 @@ def test_copy_out_preserves_every_historical_save_occurrence(tmp_path, asset, sh
                 copy2(pristine / filename, work / filename)
                 current = manifest
             else:
-                current = runner.edit(work, manifest, node)
+                current = generator.edit(work, manifest, node)
             name = f"node-{node}"
             history.append(
                 symlinks.save_sample(store, work, tmp_path / name, name.encode())
@@ -135,7 +135,7 @@ with CopyOutRecoveryStore.open(Path(sys.argv[1]), RepositoryId(b'r'*32), timeout
 
 @pytest.mark.parametrize("drift", (False, True))
 def test_historical_single_save_after_rename_before_ack(tmp_path, asset, drift):
-    pristine, manifest, generator, runner = asset
+    pristine, manifest, generator = asset
     action_dir = tmp_path / "dune_actions"
     action_dir.mkdir()
     with executor.attached(action_dir / "single", store_type=CopyOutRecoveryStore) as (
@@ -147,7 +147,7 @@ def test_historical_single_save_after_rename_before_ack(tmp_path, asset, drift):
         symlinks.populate(work, pristine)
         saved = symlinks.save_sample(store, work, action_dir / "retained", b"save")
         assert saved.snapshot.hex() == symlinks.HISTORICAL_STATE
-        runner.edit(work, manifest, -1)
+        generator.edit(work, manifest, -1)
         dest = action_dir / "export"
         plan, staged = plan_and_begin(store, saved, dest, b"fresh")
         candidate = stages.path_for(path, staged.claim.token)

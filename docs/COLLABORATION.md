@@ -1,5 +1,7 @@
 # Collaboration and relay operations
 
+This guide describes the archived OCaml implementation. See the [Python quickstart](v2/QUICKSTART.md) for the current CLI or read this guide in the [archived source tree](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/COLLABORATION.md).
+
 This guide is for a small trusted team using V1's explicit authority and
 transfer boundaries. Native clone requires prior enrollment; it does not perform
 online membership enrollment or Git migration. Start with the local recovery tutorial before

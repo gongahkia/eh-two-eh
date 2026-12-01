@@ -23,11 +23,11 @@ authorized correction or isolation and full N01–N15 verification.
 | Item | Evidence |
 | --- | --- |
 | Earliest recorded failing source | `fba3daa945eb2c670595ab660576be30b8b3d380`. The UI closeout also recorded it at `8a0c768fefc3bdb9b62d92250de4b6e180bd3f16`. [2026-11-16 receipt](../../implementation/results/cli-graph-20261116.json) · [implementation ledger](../../IMPLEMENTATION_PROGRESS.md) |
-| Original invocation | `DUNE_JOBS=1 make ci` exited 2. Dune's runtest alias runs `python3 test_benchmark_runner.py` with the V1 binary and the three benchmark tools declared as dependencies. The observed failing unittest was `RunnerTests.test_resume_preserves_samples_and_refuses_changed_inputs` for both shapes. [Dune rule](../../../test/dune) · [original test](../../../test/test_benchmark_runner.py) |
+| Original invocation | `DUNE_JOBS=1 make ci` exited 2. Dune's runtest alias runs `python3 test_benchmark_runner.py` with the V1 binary and the three benchmark tools declared as dependencies. The observed failing unittest was `RunnerTests.test_resume_preserves_samples_and_refuses_changed_inputs` for both shapes. [Dune rule](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/dune) · [original test](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_benchmark_runner.py) |
 | Build and environment | Receipt records OCaml 5.5.0, Dune 3.25.0, ocamlformat 0.29.0, the P1 environment file and a Git archive with an independent build directory for the earliest revision. Historical `TMPDIR=/tmp/dune_87d263_actions`. The historical mount options, complete action environment, and contents of those exact per-test temporary directories were unavailable. |
 | Recovered binary | Cache `~/.cache/yeokcham-cli-graph-20261116/baseline-build/default/bin/yeokcham_v1.exe`, ELF Linux x86-64, build ID `3031c59ac091ff2d2727352a8774de43f4dc542e`, SHA-256 `b5b8528d5aee3ada78dc4bd5c24fd702aa57a0b33dd5d9050551e8e3f0d0aca5`. Its dependencies resolved on the current host. |
 | Recovered receipt inputs | `baseline-comparison.json` SHA-256 `0a94472d65a81e0bcaccad8493e597e445d8ab3eebc5abfe145ef75587b5eea9`. `baseline-copyout-02.log` SHA-256 `915048d72e85148894561198ea824b1194da85e65f9b6d453e6f63725e04ebcd`. Both matched the committed receipt and the log contained the two original exit-8 refusals. |
-| Detector | `verify_checkpoint` copies only metadata to a disposable `source`, creates an empty `restored`, calls `restore --yes --root … --checkpoint … --destination …`, then compares the complete fixture manifest. The historical CLI refused before this last manifest check. [Runner](../../../tools/benchmark_runner.py) |
+| Detector | `verify_checkpoint` copies only metadata to a disposable `source`, creates an empty `restored`, calls `restore --yes --root … --checkpoint … --destination …`, then compares the complete fixture manifest. The historical CLI refused before this last manifest check. [Runner](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/tools/benchmark_runner.py) |
 
 The fixture is generator v1, suite `asset`, seed 1, depth 3, fanout 8,
 no designated large file, 8,192 total content bytes across eight 1,024-byte
@@ -43,7 +43,7 @@ verification of an initial-capture sample with a fresh one-node capture
 after all five main-history checkpoints verified. Both specified checkpoint
 `c12b2f7fbfe29e53e4accdf369c4c02b1edf44c2f431bcd9a8b3dfb0079089f3`.
 [Fixture generator](../../../tools/benchmark_fixture.py) ·
-[Benchmark runner](../../../tools/benchmark_runner.py)
+[Benchmark runner](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/tools/benchmark_runner.py)
 
 ## Reproduction and contrasts
 
@@ -119,8 +119,8 @@ verified the precondition, exchanged with the existing empty destination,
 synced both affected directories and re-ran `checked`. The error occurred
 in its post-application full-content validation. It is a conservative
 refusal after physical installation. This does not confer completion.
-[Safe apply](../../../lib/yeokcham_v1_local_service/safe_apply.ml) ·
-[V1 restore journal](../../../lib/yeokcham_v1_restore_journal/yeokcham_v1_restore_journal.ml)
+[Safe apply](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/safe_apply.ml) ·
+[V1 restore journal](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_restore_journal/yeokcham_v1_restore_journal.ml)
 
 ## Cause discrimination
 
@@ -138,7 +138,7 @@ source. In passing calls the pointer and bytes stayed equal. This evidence
 supports a stale interior pointer across a moving allocation in the stub.
 The OCaml C FFI rooting rule for values allows the collector to update a
 registered value and does not update a separately copied C address.
-[Native C stub](../../../lib/yeokcham_snapshot/yeokcham_scan_stubs.c) ·
+[Native C stub](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_scan_stubs.c) ·
 [OCaml C interface, GC rules](https://ocaml.org/manual/5.4/intfc.html)
 
 | Candidate explanation | Discriminating test and outcome |

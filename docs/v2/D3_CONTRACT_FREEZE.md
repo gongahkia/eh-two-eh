@@ -422,7 +422,7 @@ No implementation of the OPEN pseudocode line is authorized by this document.
 
 ### 5.1 Registry and common encoding
 
-Observed [registry](../../lib/yeokcham_envelope/yeokcham_envelope.ml): codes 1–47
+Observed [registry](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_envelope/yeokcham_envelope.ml): codes 1–47
 are allocated. In particular 41/42/43/47 are existing Core signed controls;
 44/45/46 are scope/page/private plan. There is no allocation at 48–51 in this
 HEAD. The following are **D3 proposed reservations only**, to re-audit and enter
@@ -554,7 +554,7 @@ unimplemented review/adoption/principal capability refuses. The context must bin
 an exact certificate and verified incomparable authority heads; signers must be
 active at the required current heads, while historical verification remains
 separate from admission. Existing V1 certificate/epoch codecs have their own
-identity/signing domains in [trust](../../lib/yeokcham_v1_trust/yeokcham_v1_trust.ml).
+identity/signing domains in [trust](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_trust/yeokcham_v1_trust.ml).
 Exact V2 authority bundle carriage/reuse vectors are **OPEN B2**; these references
 do not allocate new principal/policy codes or authorize accepting old-domain
 adoption records for new controls.
@@ -1302,7 +1302,7 @@ wait on a human or the source's unresolved content conflicts.
 
 ### 9.4 Native qualification and baseline issue
 
-Source [C adapter](../../lib/yeokcham_snapshot/yeokcham_scan_stubs.c) uses
+Source [C adapter](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_scan_stubs.c) uses
 `openat`/`fstatat` no-follow, Linux `renameat2(RENAME_NOREPLACE/RENAME_EXCHANGE)`
 and macOS `renameatx_np(RENAME_EXCL/RENAME_SWAP)`. Linux documentation confirms
 open descriptors survive rename; Apple's published headers define the distinct

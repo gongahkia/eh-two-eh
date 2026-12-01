@@ -1,6 +1,8 @@
 # Development artifacts
 
-The [development client workflow](../.github/workflows/development-client-artifact.yml)
+This guide describes the archived OCaml implementation. See the [Python quickstart](v2/QUICKSTART.md) for the current CLI or read this guide in the [archived source tree](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/DEVELOPMENT_ARTIFACTS.md).
+
+The [development client workflow](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/.github/workflows/development-client-artifact.yml)
 produces Linux x86_64 archives and Fedora RPMs, an SPDX SBOM, provenance, and
 an external build record. Successful runs retain the download for 14 days.
 These are development builds of a named commit.
@@ -29,10 +31,10 @@ Check that the verified build record's `source_commit` is the commit you
 selected, then inspect its architecture, artifact names, sizes, and digests.
 Only use the archive or RPM after verification succeeds. The archive contains
 `usr/bin/yeokcham`; extract it into an empty directory. The source tree's
-[artifact smoke test](../test/test_development_artifacts.sh) exercises the
+[artifact smoke test](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_development_artifacts.sh) exercises the
 archive, RPM install/remove lifecycle, and HTTPS relay journey.
 
-The [relay workflow](../.github/workflows/relay-artifact.yml) publishes an OCI
+The [relay workflow](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/.github/workflows/relay-artifact.yml) publishes an OCI
 candidate under `ghcr.io/gongahkia/yeokcham/relay`. Its job summary records the
 immutable digest. Verify that digest with `cosign verify`, using the identity
 `https://github.com/gongahkia/yeokcham/.github/workflows/relay-artifact.yml@refs/heads/main`

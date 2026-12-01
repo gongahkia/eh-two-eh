@@ -3,9 +3,9 @@
 P1 supplies the pure canonical model/record/trust interfaces. P2 connects them
 to durable local branches, workspace/history identities, capture, inspection and
 verified local selection/recovery. Read actual signatures in
-[model Core](../../lib/yeokcham_v1_model/core.mli),
-[record Core](../../lib/yeokcham_v1_record/core_record.mli),
-[trust Core](../../lib/yeokcham_v1_trust/yeokcham_v1_trust.mli) and the local
+[model Core](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_model/core.mli),
+[record Core](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_record/core_record.mli),
+[trust Core](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_trust/yeokcham_v1_trust.mli) and the local
 adapters below. P1 left V1 CLI/wrappers unchanged; P2 extends the existing local
 state root while preserving public package/transport formats. P3 connects selected
 sharing, native clone/exchange, exact composition, confirmed recoverable integration
@@ -330,7 +330,7 @@ does not implement P3 exchange/composition; CLI selection is tested separately.
 ### P2 authenticated local branch state
 
 `Yeokcham_v1_store.Local` aliases `Local_core`. Its concrete signatures are in
-[local_core.mli](../../lib/yeokcham_v1_store/local_core.mli). It creates signed
+[local_core.mli](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_store/local_core.mli). It creates signed
 empty accepted genesis and a generated `main` branch, creates named forks of the
 selected accepted version, resolves names conservatively and retains a private
 `{ branch; cursor; basis }` position per branch. Duplicate names, identity

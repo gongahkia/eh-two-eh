@@ -1,3 +1,0 @@
-(executable
- (name render_development_build_record)
- (libraries yeokcham_development_artifact))

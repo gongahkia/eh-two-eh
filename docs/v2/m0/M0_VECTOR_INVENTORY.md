@@ -11,12 +11,12 @@ successful current decoder test. Every digest below says what it hashes.
 
 ## Identity and retained formats
 
-Authoritative sources: [encoding](../../../lib/yeokcham_encoding/yeokcham_encoding.ml),
-[envelope registry](../../../lib/yeokcham_envelope/yeokcham_envelope.ml),
-[store](../../../lib/yeokcham_store/yeokcham_store.ml),
-[snapshot](../../../lib/yeokcham_snapshot/yeokcham_snapshot.ml),
-[chunker](../../../lib/yeokcham_chunking/yeokcham_chunking.ml),
-[old signed codec](../../../lib/yeokcham_v1_record/core_record.ml), and
+Authoritative sources: [encoding](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_encoding/yeokcham_encoding.ml),
+[envelope registry](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_envelope/yeokcham_envelope.ml),
+[store](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_store/yeokcham_store.ml),
+[snapshot](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_snapshot.ml),
+[chunker](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_chunking/yeokcham_chunking.ml),
+[old signed codec](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_record/core_record.ml), and
 [actual interfaces](../../implementation/INTERFACES.md#registry-and-canonical-bytes).
 Do not use symbolic S/A labels as byte IDs or interchange these types:
 
@@ -143,16 +143,16 @@ read-only behavior. Future comparison commands must audit their actual paths.
 | Property | Existing exact input / expected behavior / source | Coverage status and future test |
 | --- | --- | --- |
 | Object ID and envelope | Two independent scope/page envelopes and IDs above; existing checksums/hash formulas | Fresh positive vectors; M1a must independently decode/re-encode unchanged kinds, distinguish RecordId/StoredObjectId |
-| FullContentId and inline | [content tests](../../../test/test_content_verification.ml), `bytes(n)[i]=((i*17)+(i//256)) mod256`, n=0,1,65536,65537,1048589; store/verify/load must reproduce exact bytes and add no objects during verify | Source/test-backed, not fresh OCaml execution; no complete independent fixed full-content/inline digest corpus found in inventoried goldens |
+| FullContentId and inline | [content tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_content_verification.ml), `bytes(n)[i]=((i*17)+(i//256)) mod256`, n=0,1,65536,65537,1048589; store/verify/load must reproduce exact bytes and add no objects during verify | Source/test-backed, not fresh OCaml execution; no complete independent fixed full-content/inline digest corpus found in inventoried goldens |
 | Chunked manifests | Same bytes(200000), canonical chunker/manifest source; wrong first cut 1/rest, wrong full digest z*32, altered first chunk length, missing first chunk must fail | Useful adversarial source tests, **independent chunk boundary/manifest expected-ID corpus missing**; M1a prerequisite |
-| Empty directories / trees | [capture](../../../test/test_capture_consistency.ml), `fidelity_and_special_file`; [materialization](../../../test/test_snapshot_materialize.ml); Tree source `[1,[]]` | Fidelity requirement/test existence; no independently reviewed complete tree/snapshot golden corpus found here |
+| Empty directories / trees | [capture](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_capture_consistency.ml), `fidelity_and_special_file`; [materialization](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_snapshot_materialize.ml); Tree source `[1,[]]` | Fidelity requirement/test existence; no independently reviewed complete tree/snapshot golden corpus found here |
 | Symlinks / executable | Same capture tests: dangling target `missing/target`, executable distinction; composition mixed-tree includes link `../dir/note` | Source-backed; M1a logical codec fixtures, M2 native round-trip/invalid-target/case representation separately |
 | Byte-exact names | Scope/page positives `bad-ff`; tree source rejects empty/dot/dotdot/slash/NUL, sorts raw bytes | Existing scope byte-name vector does **not** prove full tree filename codec; add full closure raw 0xff tree fixture |
-| Canonical CBOR invalid inputs | [Core record tests](../../../test/test_core_record.ml), [V1 record tests](../../../test/test_v1_record.ml); nonminimal/truncated/wrong map/set/version/type/depth/item negatives | Source and historical codec evidence; new bounded Python decoder must reproduce exact rejection class without coercing bool to integer |
+| Canonical CBOR invalid inputs | [Core record tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_core_record.ml), [V1 record tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_v1_record.ml); nonminimal/truncated/wrong map/set/version/type/depth/item negatives | Source and historical codec evidence; new bounded Python decoder must reproduce exact rejection class without coercing bool to integer |
 | Old signed records | Four complete fixed-seed kinds above; body/message/signature/envelope/ID artifacts | Fresh independent byte agreement for old schema; cross-kind/domain/repository/signature negatives still need Python consumer tests if supported |
-| Leaf composition | [composition tests](../../../test/test_composition.ml): `a\nb\na\n` -> `a\na\nb\n` has deletion hunk [1,2), then insertion at [3,3) of `b\n`; CRLF/final-newline reconstruction; insertion/overlap negatives | Exact inline expected values; no new path-frontiers behavior implied by old hunk tests |
-| Integration / private choices | Old plans schema1/2 with exact request inputs above; [control tests](../../../test/test_integration_control.ml) and [CLI tests](../../../test/test_native_integration_cli.py) | Old-byte references reusable for old inspection, not new canonical private-plan bytes |
-| Local history | [history tests](../../../test/test_history_identity.ml), schema2 golden; max-int64 pair independent above; exhaustion/collision/restart/root publication cases | Capture identity semantics retained; history wrapper/counter publication replaced by future SQL transitions |
+| Leaf composition | [composition tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_composition.ml): `a\nb\na\n` -> `a\na\nb\n` has deletion hunk [1,2), then insertion at [3,3) of `b\n`; CRLF/final-newline reconstruction; insertion/overlap negatives | Exact inline expected values; no new path-frontiers behavior implied by old hunk tests |
+| Integration / private choices | Old plans schema1/2 with exact request inputs above; [control tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_integration_control.ml) and [CLI tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_native_integration_cli.py) | Old-byte references reusable for old inspection, not new canonical private-plan bytes |
+| Local history | [history tests](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/test/test_history_identity.ml), schema2 golden; max-int64 pair independent above; exhaustion/collision/restart/root publication cases | Capture identity semantics retained; history wrapper/counter publication replaced by future SQL transitions |
 | Invalid snapshot representations | Content tests' false full ID/length/noncanonical boundaries; snapshot decoders enforce names/modes/kinds/canonical payload | Source-backed negatives, not a fixed independent malformed-content corpus or a current pass |
 
 ## Retained-content corpus specification: OPEN outputs, exact future inputs

@@ -1,5 +1,7 @@
 # Persistent local undo tree
 
+This guide describes the archived OCaml implementation. See the [Python quickstart](v2/QUICKSTART.md) for the current CLI or read this guide in the [archived source tree](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/LOCAL_UNDO.md).
+
 Yeokcham records complete saved working states and their continuations. Return
 to an earlier state, edit again, and both continuations remain inspectable after
 restart. This covers disk bytes, empty directories, symlink targets and the

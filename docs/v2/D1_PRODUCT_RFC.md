@@ -132,7 +132,7 @@ unrelated content conflict in another workspace must not block valid capture or
 publication. This does not promise lock-free metadata or bypass authority forks.
 
 The current gate is real: `Native_share.prepare` in
-[native_share.ml](../../lib/yeokcham_v1_local_service/native_share.ml), lines
+[native_share.ml](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/native_share.ml), lines
 106–140, requires an accepted basis representing every concurrent change head.
 Related protections appear in `Integration.selection_root`, `Graph.reconciled_base`
 and `Publication_receipt.proof`. V2 changes the product rule while preserving the
@@ -298,14 +298,14 @@ of complete Core or future V2 behavior.
    trust, policy and native application journals each protect a different failure
    boundary. They are not interchangeable ceremony.
 2. **Simplify representation and ownership.**
-   [State persistence](../../lib/yeokcham_v1_store/yeokcham_v1_store.ml),
+   [State persistence](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_store/yeokcham_v1_store.ml),
    `store_with_history`, lines 701–746, nests V1 state, local history and Core
    metadata. Replace that overlap in the proposed Python model, not by translating
    every wrapper or deleting the old implementation. Risk: losing private
    correspondence or recovery roots while flattening state.
 3. **Simplify workflow orchestration.** The existing
-   [CLI](../../bin/yeokcham_v1.ml) and
-   [local service](../../lib/yeokcham_v1_local_service/yeokcham_v1_local_service.ml)
+   [CLI](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/bin/yeokcham_v1.ml) and
+   [local service](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/yeokcham_v1_local_service.ml)
    concentrate parsing, coordination and persistence. Share one typed application
    API, organize it around transitions, and keep the minimal vocabulary in section
    6. File size is evidence of concentration, not proof that checks can be removed.

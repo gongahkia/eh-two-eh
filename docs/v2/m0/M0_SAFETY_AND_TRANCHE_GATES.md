@@ -155,12 +155,12 @@ eviction or hardware-independent durability claim follows from green process tes
 
 ## Native filesystem inventory and qualification
 
-The [C adapter](../../../lib/yeokcham_snapshot/yeokcham_scan_stubs.c) and
-[Native wrapper](../../../lib/yeokcham_snapshot/native.ml) establish concrete
-existing primitives. [Snapshot observation](../../../lib/yeokcham_snapshot/yeokcham_snapshot.ml),
-[Safe_apply](../../../lib/yeokcham_v1_local_service/safe_apply.ml),
-[restore journals](../../../lib/yeokcham_v1_restore_journal/yeokcham_v1_restore_journal.ml)
-and [native integration](../../../lib/yeokcham_v1_local_service/native_integration.ml)
+The [C adapter](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_scan_stubs.c) and
+[Native wrapper](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/native.ml) establish concrete
+existing primitives. [Snapshot observation](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_snapshot/yeokcham_snapshot.ml),
+[Safe_apply](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/safe_apply.ml),
+[restore journals](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_restore_journal/yeokcham_v1_restore_journal.ml)
+and [native integration](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_local_service/native_integration.ml)
 show their use. These are source facts, not a qualified Python ABI.
 
 | Responsibility / exact existing operation | Linux | macOS | Windows / qualification |

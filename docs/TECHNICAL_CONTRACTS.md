@@ -856,10 +856,10 @@ tests or benchmarks were executed during documentation-only work.
 
 ## Current implementation and remaining execution work
 
-The current [model](../lib/yeokcham_v1_model/yeokcham_v1_model.mli) already separates
+The current [model](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_model/yeokcham_v1_model.mli) already separates
 snapshot IDs, drafts, shared changes, and immutable revisions with base/result
-snapshots. The [undo model](../lib/yeokcham_v1_undo/yeokcham_v1_undo.mli) separates
-node and snapshot identities. The [trust interface](../lib/yeokcham_v1_trust/yeokcham_v1_trust.mli)
+snapshots. The [undo model](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_undo/yeokcham_v1_undo.mli) separates
+node and snapshot identities. The [trust interface](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/lib/yeokcham_v1_trust/yeokcham_v1_trust.mli)
 authenticates revisions under explicit authority context.
 
 The repository does not yet implement the new account/archive, managed service,
