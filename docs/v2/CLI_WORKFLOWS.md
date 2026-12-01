@@ -59,6 +59,33 @@ without display markers.
 blocked check uses outcome `blocked`. Supervisor-wide events have no
 repository or Space.
 
+## Set up the first two peers
+
+On the first machine, `init` starts private history. The team operator
+supplies the authority root, its signed epoch file, the agreed genesis record
+ID, and the signed review policy for this repository. Select an initial Save
+whose **entire contents** the team may receive. An empty initial Save is a
+suitable public base when the team wants to share individual files later.
+
+```sh
+yeokcham-v2 workflow-pin-authority "$ROOT_HEX" "$SIGNED_EPOCH_FILE"
+yeokcham-v2 workflow-seed --save "$PUBLIC_SAVE" --record "$GENESIS_ID"
+yeokcham-v2 workflow-policy "$POLICY_FILE" --signature "$POLICY_SIGNATURE"
+yeokcham-v2 invite ../history-offer --author "$BRANCH_SIGNER" --signer-socket "$SSH_AUTH_SOCK"
+```
+
+Give the second person the offer directory or its HTTPS location. Deliver
+the printed `yc2-clone` trust reference separately over an authenticated
+channel. On the second machine, run the following from the directory that
+will hold the checkout.
+
+```sh
+yeokcham-v2 clone "$OFFER_LOCATION" project --trust "$TRUST_REFERENCE"
+```
+
+The clone checks the repository's authority, epoch, accepted record and
+policy before checking out files. [Peer setup and clone](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md)
+
 ## Share paths from a Save
 
 In a project with a pinned authority and an accepted base, select paths from

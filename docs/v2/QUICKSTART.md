@@ -24,6 +24,8 @@ cd "$HOME/yeokcham-projects/demo"
 printf 'first version\n' > note.txt
 yeokcham-v2 init                           # Save 0
 printf 'second version\n' > note.txt
+yeokcham-v2 status                         # reports unsaved changes
+yeokcham-v2 diff                           # compare working files with Save 0
 yeokcham-v2 save                           # Save 1
 yeokcham-v2 status
 yeokcham-v2 history
@@ -46,8 +48,8 @@ To hand off work, give the next person or agent the **Reference** printed by
 `yeokcham-v2 diff REFERENCE` to compare it with its exact starting point,
 then `yeokcham-v2 attach ../next --from REFERENCE` to work in a separate
 directory. The new Space starts from the Save you handed off. Any later
-work in your directory stays there. For another device, use verified
-[peer exchange and clone](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
+work in your directory stays there. For another device, use the
+[two-peer setup, sharing and review walkthrough](CLI_WORKFLOWS.md#set-up-the-first-two-peers).
 
 Use `--json` for versioned results and exact references in scripts. Keep
 the original `--key` on retries of `save`, restore preview and confirmation,
