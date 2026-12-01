@@ -64,7 +64,9 @@ repository or Space.
 In a project with a pinned authority and an accepted base, select paths from
 an exact Save. Paths are relative to the project root. Use `--delete PATH`
 for an intentional removal. The request key identifies this publication, so
-reuse it if delivery is interrupted.
+reuse it if delivery is interrupted. For any `--author` argument use either the
+raw public key in hex or the path to the signer's OpenSSH Ed25519 `.pub` file.
+The corresponding private key stays in the SSH agent.
 
 ```sh
 yeokcham-v2 share 1 notes.txt --author "$AUTHOR" --signer-socket "$SSH_AUTH_SOCK" --key notes-v1 --offer ../notes.offer

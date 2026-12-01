@@ -1,6 +1,7 @@
 """Expose local reference receipt and acceptance through the normal CLI."""
 
 import argparse
+import base64
 import os
 import stat
 from dataclasses import replace
@@ -44,6 +45,8 @@ from .review_workflow_store import (
 from .signing_provider import ExternalEd25519Signer
 from .ssh_agent_signer import ssh_agent_signer
 
+_AUTHOR_HELP = "signer's Ed25519 public key as hex or an OpenSSH .pub file"
+
 
 def _keys(command: argparse.ArgumentParser) -> None:
     keys = command.add_mutually_exclusive_group(required=True)
@@ -67,7 +70,7 @@ def configure[P: argparse.ArgumentParser](
         "--choose", action="append", type=os.fsencode, default=[], metavar="PATH=HEAD"
     )
     status.add_argument("--epoch", type=EpochId.from_hex)
-    status.add_argument("--author", type=bytes.fromhex)
+    status.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
     status.add_argument(
         "--write-intent",
         type=Path,
@@ -86,7 +89,9 @@ def configure[P: argparse.ArgumentParser](
             help="offer the current accepted history and print its clone trust reference",
         )
         invite.add_argument("destination", type=Path, metavar="DIRECTORY")
-        invite.add_argument("--author", required=True, type=bytes.fromhex)
+        invite.add_argument(
+            "--author", required=True, type=_public_key, help=_AUTHOR_HELP
+        )
         invite.add_argument("--signer-socket", required=True, type=Path)
         invite.set_defaults(
             record=None, history=True, incremental=True, bootstrap=False
@@ -100,7 +105,9 @@ def configure[P: argparse.ArgumentParser](
             "--delete", action="append", default=[], type=os.fsencode, metavar="PATH"
         )
         share.add_argument("--space", type=WorkspaceId.from_hex)
-        share.add_argument("--author", required=True, type=bytes.fromhex)
+        share.add_argument(
+            "--author", required=True, type=_public_key, help=_AUTHOR_HELP
+        )
         share.add_argument("--signer-socket", type=Path, required=True)
         share.add_argument(
             "--offer",
@@ -115,9 +122,7 @@ def configure[P: argparse.ArgumentParser](
         preview.add_argument(
             "select", nargs="+", metavar="RECORD", type=RecordId.from_hex
         )
-        preview.add_argument(
-            "--author", type=bytes.fromhex, help="acceptance signer public key"
-        )
+        preview.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
         preview.add_argument("--write-intent", type=Path, metavar="FILE")
         preview.add_argument("--limit", type=int, default=1000)
         preview.add_argument("--after-path-hex", type=diff_cursor, default=())
@@ -149,7 +154,7 @@ def configure[P: argparse.ArgumentParser](
     reserve.add_argument("--basis-state", required=True, type=SnapshotId.from_hex)
     reserve.add_argument("--revision-basis", action="store_true")
     reserve.add_argument("--epoch", required=True, type=EpochId.from_hex)
-    reserve.add_argument("--author", required=True, type=bytes.fromhex)
+    reserve.add_argument("--author", required=True, type=_public_key, help=_AUTHOR_HELP)
     reserve.add_argument("--choose", action="append", type=os.fsencode, default=[])
     reserve.add_argument("--delete", action="append", type=os.fsencode, default=[])
     _keys(reserve)
@@ -158,7 +163,7 @@ def configure[P: argparse.ArgumentParser](
         help="finish a previously reserved publication with an external signature",
     )
     sign.add_argument(space, type=WorkspaceId.from_hex)
-    sign.add_argument("--author", required=True, type=bytes.fromhex)
+    sign.add_argument("--author", required=True, type=_public_key, help=_AUTHOR_HELP)
     provider = sign.add_mutually_exclusive_group(required=True)
     provider.add_argument("--signature", type=Path)
     provider.add_argument(
@@ -182,7 +187,7 @@ def configure[P: argparse.ArgumentParser](
         action="store_true",
         help="write a history directory with addressable objects",
     )
-    offer.add_argument("--author", type=bytes.fromhex)
+    offer.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
     offer.add_argument("--signer-socket", type=Path)
     receive = commands.add_parser(
         "workflow-receive" if explicit else "receive",
@@ -248,7 +253,7 @@ def configure[P: argparse.ArgumentParser](
         metavar="PROPOSAL",
         help="review an exact governed join proposal",
     )
-    review.add_argument("--author", type=bytes.fromhex, required=True)
+    review.add_argument("--author", type=_public_key, required=True, help=_AUTHOR_HELP)
     review.add_argument("--serial", type=int, default=0)
     review.add_argument("--parent", action="append", type=RecordId.from_hex, default=[])
     review.add_argument("--clears", type=RecordId.from_hex)
@@ -270,6 +275,25 @@ def _small_file(path: Path, limit: int, *, parent: int | None = None) -> bytes:
         raw = stream.read(limit + 1)
         require(len(raw) == info.st_size, Code.INTEGRITY, "workflow input size changed")
         return raw
+
+
+def _public_key(value: str) -> bytes:
+    if not value.endswith(".pub"):
+        key = bytes.fromhex(value)
+        if len(key) != 32:
+            raise ValueError(
+                "expected a 32-byte Ed25519 public key or OpenSSH .pub file"
+            )
+        return key
+    lines = _small_file(Path(value), 8192).strip().splitlines()
+    fields = lines[0].split(maxsplit=2) if len(lines) == 1 else []
+    if len(fields) < 2 or fields[0] != b"ssh-ed25519":
+        raise ValueError("expected a single OpenSSH Ed25519 public key")
+    raw = base64.b64decode(fields[1], validate=True)
+    prefix = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    if len(raw) != len(prefix) + 32 or not raw.startswith(prefix):
+        raise ValueError("invalid OpenSSH Ed25519 public key")
+    return raw[len(prefix) :]
 
 
 def _export_preview(

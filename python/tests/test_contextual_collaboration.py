@@ -1,12 +1,15 @@
 """Exercise two independent installations through the user-facing commands."""
 
+import base64
 import json
 
+import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_cli_backup import signer
 from test_contextual_cli import invoke, project, result
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.identities import RecordId, RepositoryId
+from yeokcham.reference_workflow_cli import _public_key
 from yeokcham.review_policy import PrincipalId
 from yeokcham.review_reference import ReviewRoster
 from yeokcham.review_workflow_store import RequiredReview
@@ -68,8 +71,10 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             "--signature",
             str(sig_file),
         )
-        sign = ("--author", public, "--signer-socket", str(socket))
-        review_sign = ("--author", reviewer, "--signer-socket", str(review_socket))
+        author_file = str(tmp_path / "signer.pub")
+        reviewer_file = str(reviewer_dir / "signer.pub")
+        sign = ("--author", author_file, "--signer-socket", str(socket))
+        review_sign = ("--author", reviewer_file, "--signer-socket", str(review_socket))
         bundle = tmp_path / "bundle"
         offered = result(
             work,
@@ -120,7 +125,7 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             "preview",
             revision,
             "--author",
-            reviewer,
+            reviewer_file,
             "--write-intent",
             str(premature),
             "--json",
@@ -143,7 +148,7 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             "preview",
             revision,
             "--author",
-            reviewer,
+            reviewer_file,
             "--write-intent",
             str(intent),
         )
@@ -178,3 +183,17 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             code=1,
         )
         assert json.loads(refused.stderr)["code"] == "RequestMismatch"
+
+
+def test_reject_malformed_openssh_public_keys(tmp_path):
+    path = tmp_path / "id.pub"
+    for raw in (
+        b"ssh-rsa AAAA",
+        b"ssh-ed25519 AAAA",
+        b"ssh-ed25519 ?!?",
+        b"ssh-ed25519 " + base64.b64encode(bytes(51)),
+        b"\nkey one\nkey two",
+    ):
+        path.write_bytes(raw)
+        with pytest.raises(ValueError):
+            _public_key(str(path))
