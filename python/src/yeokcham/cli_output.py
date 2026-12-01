@@ -295,6 +295,10 @@ def human(
             yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
+        case "workflow-offer" if "clone_trust" in result:
+            yield from _identity("Offered record", result["record"], terminal)
+            yield "Send this trust reference over a separate trusted channel."
+            yield from _identity("Clone trust", result["clone_trust"], terminal)
         case "backup":
             yield _safe(result["status"])
             for key in (

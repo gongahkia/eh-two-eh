@@ -1,6 +1,10 @@
 """Clone only reviewed accepted facts and their original decision cuts."""
 
+import json
+from contextlib import redirect_stdout
 from dataclasses import replace
+from io import StringIO
+from unittest.mock import patch
 
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
@@ -11,6 +15,8 @@ from test_restore_executor_qualification import REPO, SPACE, attached
 from yeokcham import content
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
+from yeokcham.cli import main
+from yeokcham.clone_reference import CloneReference
 from yeokcham.errors import ContentError
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
 from yeokcham.identities import RecordId
@@ -255,9 +261,50 @@ def test_governed_exchange_binds_the_review_cut_and_policy_chain(tmp_path, count
         )
         denied = invoke(tmp_path, state_dir, *clone_args, policy.identity.hex(), code=1)
         assert b"pinned policy" in denied.stderr and not work.exists()
-        received = result(
-            tmp_path, state_dir, *clone_args, active_policy.identity.hex()
+        trust = str(
+            CloneReference(REPO, root.public_key, epoch, record, active_policy.identity)
         )
+        output = StringIO()
+        with (
+            redirect_stdout(output),
+            patch(
+                "yeokcham.reference_workflow_cli.ssh_agent_signer",
+                return_value=reviewer,
+            ),
+        ):
+            assert (
+                main(
+                    [
+                        "--store",
+                        str(path),
+                        "--repository",
+                        REPO.hex(),
+                        "--profile",
+                        profile,
+                        "workflow-offer",
+                        record.hex(),
+                        str(bundle),
+                        "--history",
+                        "--incremental",
+                        "--author",
+                        reviewer.public_key.hex(),
+                        "--signer-socket",
+                        "test-socket",
+                        "--json",
+                    ]
+                )
+                == 0
+            )
+        assert json.loads(output.getvalue())["result"]["clone_trust"] == trust
+        flags = ("clone", str(bundle), str(work), "--trust")
+        denied = invoke(
+            tmp_path, state_dir, *flags, trust[:-64] + policy.identity.hex(), code=1
+        )
+        assert b"pinned policy" in denied.stderr and not work.exists()
+        invoke(
+            tmp_path, state_dir, *flags, trust, "--root", root.public_key.hex(), code=2
+        )
+        received = result(tmp_path, state_dir, *flags, trust)
         assert received["record"] == record.hex()
         assert sorted(item.name for item in work.iterdir()) == [
             ".yeokcham-v2",

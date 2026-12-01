@@ -10,6 +10,7 @@ from . import codec
 from .acceptance_reference import AcceptanceIntent
 from .authority_bundle import EpochId
 from .candidate_reference import BasisKind, TopicId, VerifiedBasis
+from .clone_reference import CloneReference
 from .errors import Code, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
@@ -544,7 +545,22 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 signer = ssh_agent_signer(args.signer_socket, args.author)
                 if args.history:
                     if args.incremental:
-                        write_incremental(args.destination, store, args.record, signer)
+                        checkpoint = write_incremental(
+                            args.destination, store, args.record, signer
+                        )
+                        if checkpoint.policy is not None:
+                            pins = CloneReference(
+                                args.repository,
+                                store._trust().bundle.trusted_root,
+                                checkpoint.epoch,
+                                checkpoint.current,
+                                checkpoint.policy,
+                            )
+                            return {
+                                "status": "Offered",
+                                "record": args.record.hex(),
+                                "clone_trust": str(pins),
+                            }
                     else:
                         write_history(
                             args.destination, store.offer_history(args.record, signer)

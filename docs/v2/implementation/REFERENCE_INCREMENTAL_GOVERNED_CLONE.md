@@ -4,6 +4,16 @@ Yeokcham uses the same `workflow-offer`, `workflow-receive`, `workflow-status`,
 `workflow-accept`, and `attach` operations for interactive and scripted use.
 These workflows apply to the Linux/Btrfs reference profiles. [Established history workflow](REFERENCE_ACCEPTED_HISTORY.md)
 
+## Clone with a trust reference
+
+When the sender runs `workflow-offer HEAD DIRECTORY --history --incremental --author KEY --signer-socket SOCKET` on a governed repository, the CLI prints a `yc2-clone` reference. Send that reference directly to the recipient through a trusted channel independent of the offer directory or HTTPS server. The recipient runs:
+
+```sh
+yeokcham-v2 clone SOURCE PROJECT --trust "$TRUST_REFERENCE"
+```
+
+The reference carries the repository ID, authority root, epoch, accepted record and policy. The receiver verifies the same five pins as the individual command-line options. Anyone can format a reference. Its provenance matters.
+
 ## Incremental history
 
 Add `--history --incremental` to `workflow-offer HEAD DIRECTORY --author KEY --signer-socket SOCKET`.

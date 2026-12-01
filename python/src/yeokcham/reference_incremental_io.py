@@ -265,7 +265,7 @@ def write_incremental(
     store: ReferenceWorkflowStore,
     record: RecordId,
     signer: ExternalEd25519Signer,
-) -> None:
+) -> HistoryCheckpoint:
     """Publish one complete immutable directory, with exact replay of an existing offer."""
     if not path.name or path.name in (".", ".."):
         raise ValueError("incremental offer needs a directory name")
@@ -325,7 +325,7 @@ def write_incremental(
                     with _fd(os.open("controls", _DIR, dir_fd=root)) as controls:
                         _check_controls(controls, header)
                 os.fsync(parent)
-            return
+            return header.checkpoint
 
         # create and resolve temporary files through the originally opened parent
         with TemporaryDirectory(
@@ -363,6 +363,7 @@ def write_incremental(
                 )
                 os.fsync(root)
                 os.fsync(parent)
+        return header.checkpoint
 
 
 def _check_controls(controls: int, header: HistoryHeader) -> None:
