@@ -9,7 +9,10 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
 - `status [--space ID]` reports durable history, pending Save requests,
   automatic checks, accepted history and any recorded restore. It compares a fresh
   observation of included working files with the current Save. An incomplete
-  scan reports an unknown working state. Use `status --recorded` to skip the scan.
+  scan reports an unknown working state. A size refusal identifies the path
+  where the cumulative budget was crossed. If the data is generated or otherwise
+  expendable, exclude it with `.yeokchamignore` and retry. Excluded data is
+  outside Save and recovery coverage. Use `status --recorded` to skip the scan.
 - `diff` with no arguments shows unsaved changes relative to the current Save.
   Each invocation observes the working files anew, including when paging.
   Use two Save numbers for stable pagination across later edits.

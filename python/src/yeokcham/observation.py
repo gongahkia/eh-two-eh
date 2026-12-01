@@ -129,6 +129,12 @@ class ObservationRefused:
     attempts: int
     detail: str
 
+    def describe(self) -> str:
+        location = (
+            repr(os.fsdecode(b"/".join(self.path))) if self.path else "project root"
+        )
+        return f"{self.detail} at {location}"
+
 
 class _Refusal(Exception):
     def __init__(self, code: ObservationCode | Code, path: RawPath, detail: str):
@@ -479,12 +485,18 @@ class _Scan:
                     continue
                 self.entries += 1
                 self.path_bytes += prefix_bytes + len(name)
-                if (
-                    len(path) >= self.limits.depth
-                    or self.entries > self.limits.entries
-                    or self.path_bytes > self.limits.path_bytes
+                for used, limit, unit in (
+                    (len(path) + 1, self.limits.depth, "path depth"),
+                    (self.entries, self.limits.entries, "directory entries"),
+                    (self.path_bytes, self.limits.path_bytes, "path bytes"),
                 ):
-                    raise _Refusal(Code.RESOURCE_LIMIT, path, "source path budget")
+                    if used > limit:
+                        raise _Refusal(
+                            Code.RESOURCE_LIMIT,
+                            (*path, name),
+                            f"scan exceeds {limit:,} {unit} (observed {used:,}); "
+                            "exclude an unneeded subtree with .yeokchamignore or use a smaller project",
+                        )
         if not path and self.root_metadata is not None:
             if self.root_metadata not in names:
                 raise _Refusal(
@@ -661,7 +673,12 @@ class _Scan:
         if not recheck:
             self.source_bytes += start.size
             if self.source_bytes > self.limits.source_bytes:
-                raise _Refusal(Code.RESOURCE_LIMIT, path, "source byte budget")
+                raise _Refusal(
+                    Code.RESOURCE_LIMIT,
+                    path,
+                    f"scan exceeds {self.limits.source_bytes:,} source bytes "
+                    f"(observed {self.source_bytes:,}); exclude unneeded data with .yeokchamignore or use a smaller project",
+                )
 
         digest = hashlib.sha256()
         cid: ContentId | None = None

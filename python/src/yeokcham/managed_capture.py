@@ -196,9 +196,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                     )
             except ObservationBlocked as error:
                 refusal = error.refusal
-                raise StoreError(
-                    "RecoveryRequired", f"{refusal.code}: {refusal.detail}"
-                ) from error
+                raise StoreError("RecoveryRequired", refusal.describe()) from error
 
     def register_managed(self, space: WorkspaceId) -> ManagedStatus:
         metadata = self._metadata
@@ -399,7 +397,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                 )
             except ObservationBlocked as error:
                 return self._record_observation(
-                    space, failure=(str(error.refusal.code), error.refusal.detail)
+                    space, failure=(str(error.refusal.code), error.refusal.describe())
                 )
             except OSError as error:
                 if status is None:

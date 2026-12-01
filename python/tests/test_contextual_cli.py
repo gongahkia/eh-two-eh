@@ -95,6 +95,24 @@ def test_read_working_edits_without_saving(tmp_path):
     )
 
 
+def test_incomplete_scan_identifies_the_limit_and_keeps_previous_save(tmp_path):
+    work, nested, state = project(tmp_path)
+    result(work, state, "init")
+    with (work / "footage").open("wb") as stream:
+        stream.truncate(100 * 1024 * 1024 + 1)
+    for command in ("save", "diff"):
+        failure = invoke(nested, state, command, "--json", code=1)
+        detail = json.loads(failure.stderr)["error"]
+        assert "104,857,600 source bytes" in detail and "'footage'" in detail
+    status = result(nested, state, "status")
+    assert (
+        status["working_state"] == "unknown" and "footage" in status["working_reason"]
+    )
+    assert len(result(work, state, "history")["saves"]) == 1
+    (work / ".yeokchamignore").write_text("footage\n")
+    assert result(work, state, "save")["save"] == 1
+
+
 def test_discovery_refuses_copied_workspace_marker(tmp_path):
     work, nested, state = project(tmp_path)
     result(nested, state, "init", "..")

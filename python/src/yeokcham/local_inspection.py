@@ -349,7 +349,7 @@ def _working_comparison(
             use_ignore_rules=True,
         ) as observed:
             if isinstance(observed, ObservationRefused):
-                raise StoreError("RecoveryRequired", observed.detail)
+                raise StoreError("RecoveryRequired", observed.describe())
             same = saved.snapshot == observed.snapshot
             result: Fields = {"matches_save": same}
             if limit:
