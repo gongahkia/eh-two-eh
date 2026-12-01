@@ -112,6 +112,11 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert (peer / "story").read_text() == "first\n"
         preview = result(peer, peer_state, "preview", revision)
         assert [change["path"] for change in preview["changes"]] == ["story"]
+        assert "+for review\n" in preview["comparison"]["changes"][0]["patch"]
+        assert (
+            b"-first\n+for review"
+            in invoke(peer, peer_state, "preview", revision).stdout
+        )
         result(
             peer, peer_state, "review", "approve", "--select", revision, *review_sign
         )

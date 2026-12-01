@@ -16,7 +16,7 @@ from .managed_capture import ManagedCaptureReader, _managed
 from .managed_rebind import ManagedRebindReader
 from .managed_service import status_fields
 from .object_files import StoreError
-from .observation import ObservationRefused
+from .observation import ObservationRefused, Resolver
 from .private_store import MAX_SEQUENCE
 from .reference_workflow_store import ReferenceWorkflowReader
 from .restore_operation_store import _lookup_operation
@@ -251,6 +251,29 @@ def compare_saves(
     }
 
 
+def compare_observed_states(
+    reader: CopyOutRecoveryReader,
+    before: SnapshotId,
+    after: SnapshotId,
+    resolve: Resolver,
+    limit: int,
+    after_path: tuple[bytes, ...],
+) -> Fields:
+    if not 1 <= limit <= 1000:
+        raise ValueError("diff page requires a limit of 1..1000")
+    with reader._metadata._reader():
+        left, right = Verifier(reader._metadata._files.read_frame), Verifier(resolve)
+        return _changes(
+            left.snapshot_structure(before),
+            right.snapshot_structure(after),
+            left,
+            right,
+            limit,
+            after_path,
+            True,
+        )
+
+
 def _changes(
     old: dict[tuple[bytes, ...], Entry],
     new: dict[tuple[bytes, ...], Entry],
@@ -370,17 +393,14 @@ def _working_comparison(
                     }
                 )
                 if not same:
-                    left = Verifier(metadata._files.read_frame)
-                    right = Verifier(observed.resolve)
                     result.update(
-                        _changes(
-                            left.snapshot_structure(saved.snapshot),
-                            right.snapshot_structure(observed.snapshot),
-                            left,
-                            right,
+                        compare_observed_states(
+                            reader,
+                            saved.snapshot,
+                            observed.snapshot,
+                            observed.resolve,
                             limit,
                             after_path,
-                            True,
                         )
                     )
         with metadata._connection() as db:

@@ -141,6 +141,10 @@ def _diff(result: Fields, terminal: Terminal) -> Iterator[str]:
     left, right = (cast(Fields, result[side]) for side in ("from", "to"))
     target = "working files" if right.get("working") else f"#{right['save']}"
     yield from terminal.wrap(f"Save #{left['save']} → {target}")
+    yield from _render_changes(result, terminal)
+
+
+def _render_changes(result: Fields, terminal: Terminal) -> Iterator[str]:
     changes = _rows(result["changes"])
     if not changes:
         yield "No changes."
@@ -329,8 +333,11 @@ def human(
                     )
                 )
                 yield from terminal.wrap("Conflict  " + _safe(path))
-            for change in _rows(result.get("changes", [])):
-                yield from terminal.wrap("Changed   " + _safe(change["path"]))
+            if "comparison" in result:
+                yield from _render_changes(cast(Fields, result["comparison"]), terminal)
+            else:
+                for change in _rows(result.get("changes", [])):
+                    yield from terminal.wrap("Changed   " + _safe(change["path"]))
             if result.get("intent_file"):
                 yield from terminal.wrap(
                     "Acceptance intent saved to " + _safe(result["intent_file"])

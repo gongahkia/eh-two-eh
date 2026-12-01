@@ -16,6 +16,7 @@ from .errors import Code, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
+from .local_inspection import compare_observed_states, diff_cursor
 from .public_projection import Selection
 from .reference_acceptance import ComposedIntent
 from .reference_history import accepted_envelope
@@ -118,6 +119,8 @@ def configure[P: argparse.ArgumentParser](
             "--author", type=bytes.fromhex, help="acceptance signer public key"
         )
         preview.add_argument("--write-intent", type=Path, metavar="FILE")
+        preview.add_argument("--limit", type=int, default=1000)
+        preview.add_argument("--after-path-hex", type=diff_cursor, default=())
         preview.set_defaults(
             epoch=None, reconcile=False, choose=[], write_proposal=None
         )
@@ -536,7 +539,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             if args.select:
                 if (args.epoch is None) != (args.author is None):
                     raise ValueError("signing requires both --epoch and --author")
-                preview = reader.preview_selection(tuple(args.select))
+                preview, objects = reader.preview_selection_objects(tuple(args.select))
                 reply: dict[str, object] = {
                     "status": preview.normalized.status,
                     "parent": preview.parent.record.hex(),
@@ -557,6 +560,15 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                         for path in preview.changes
                         for raw in (b"/".join(path),)
                     ]
+                    if args.requested_command == "preview":
+                        reply["comparison"] = compare_observed_states(
+                            reader,
+                            preview.parent.state,
+                            preview.state,
+                            objects.get,
+                            args.limit,
+                            args.after_path_hex,
+                        )
                     context = None
                     if reviewed:
                         with store_type.open(args.store, args.repository) as store:

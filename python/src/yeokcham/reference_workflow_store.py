@@ -171,6 +171,13 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
             )
 
     def preview_selection(self, selected: tuple[RecordId, ...]) -> SelectionPreview:
+        preview, _ = self.preview_selection_objects(selected)
+        return preview
+
+    def preview_selection_objects(
+        self, selected: tuple[RecordId, ...]
+    ) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
+        """Return the verified selection and its transient frames for read-only inspection."""
         store = self._metadata
         with store._reader():
             with store._connection() as db:
@@ -186,11 +193,10 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                             "ChoiceRequired",
                             reason="accepted heads require reconciliation",
                         ),
-                    )
+                    ), {}
                 parent, candidates, trust = _selection(db, store.repository, selected)
                 history = _selection_history(db, store, parent, candidates)
-            preview, _ = _compose_exact(store, parent, candidates, trust, history)
-        return preview
+            return _compose_exact(store, parent, candidates, trust, history)
 
     def preview_reconciliation(
         self,
