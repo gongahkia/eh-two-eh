@@ -33,8 +33,8 @@ from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import WorkspaceId
 from .managed_rebind import (
-    _activate_adoption_rebind,
     _capture_binding,
+    _enroll_adoption,
     _project,
     _project_key,
 )
@@ -337,10 +337,10 @@ def resume_adoption(
     if native.inspect(claim, seal, protected) is not native.Placement.DESTINATION:
         raise StoreError("RecoveryRequired", "adoption placement could not be verified")
     rebind = None
-    if not active and volume is not None and claim != evidence.claim:
+    if not active and volume is not None:
         if _pending_binding(metadata, evidence) != binding:
             raise StoreError("RecoveryRequired", "pending adoption binding changed")
-        rebind = partial(_activate_adoption_rebind, evidence, seal.root.scope, volume)
+        rebind = partial(_enroll_adoption, evidence, seal.root.scope, volume)
     receipt = metadata.activate(evidence, on_activation=rebind)
     if rebind is not None:
         with metadata._connection() as db:

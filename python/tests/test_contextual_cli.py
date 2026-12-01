@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 
 def invoke(path, state, *arguments, code=0):
     result = subprocess.run(
@@ -205,3 +207,55 @@ signal.pause()
     different = source.rsplit(":", 1)[0] + ":" + "00" * 32
     refused = invoke(tmp_path, state, "diff", different, "--json", code=1)
     assert json.loads(refused.stderr)["code"] == "IntegrityFailure"
+
+
+def test_init_enrolls_the_workspace_without_creating_a_successor(tmp_path):
+    work, _, state = project(tmp_path)
+    original = result(work, state, "init")
+    binding = result(work, state, "rebind-status")
+    assert binding["enrolled"] and binding["generation"] == 0
+    assert binding["placement"] == "MatchingDestination"
+    assert result(work, state, "init") == original
+    assert result(work, state, "rebind-status") == binding
+
+
+def test_prior_init_can_enroll_its_original_adoption_volume_after_reboot(
+    tmp_path, monkeypatch
+):
+    from yeokcham import _attachment_linux, attachment_adoption, cli_context
+    from yeokcham.governed_workflow_store import GovernedWorkflowStore
+    from yeokcham.object_files import StoreError
+
+    work, _, state = project(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    # Recreate a pre-enrollment activation with its original native claim.
+    with monkeypatch.context() as old:
+        old.setattr(attachment_adoption, "_enroll_adoption", lambda *args: None)
+        context, _ = cli_context.initialize(work)
+    monkeypatch.setattr(_attachment_linux, "boot_id", lambda: b"b" * 16)
+    with GovernedWorkflowStore.open(context.store, context.repository) as store:
+        with pytest.raises(StoreError, match="run rebind-enroll"):
+            store.plan_rebind(context.space, b"boot")
+        marker = work / ".yeokcham-v2/attachment.cbor"
+        original = marker.with_name("original")
+        marker.rename(original)
+        try:
+            shutil.copy2(original, marker)
+            with pytest.raises(StoreError):
+                store.enroll_rebind(context.space)
+        finally:
+            marker.unlink()
+            original.rename(marker)
+        with monkeypatch.context() as wrong:
+            actual = store._placement
+            wrong.setattr(
+                store,
+                "_placement",
+                lambda evidence: (actual(evidence)[0], (b"f" * 16, b"s" * 16)),
+            )
+            with pytest.raises(StoreError, match="original adoption volume changed"):
+                store.enroll_rebind(context.space)
+        store.enroll_rebind(context.space)
+        plan = store.plan_rebind(context.space, b"boot")
+        assert store.confirm_rebind(context.space, b"boot", plan.identity) == plan
+    assert cli_context.discover(work) == context

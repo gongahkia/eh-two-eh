@@ -59,6 +59,27 @@ without display markers.
 blocked check uses outcome `blocked`. Supervisor-wide events have no
 repository or Space.
 
+## Resume a workspace after reboot
+
+On the qualified Btrfs profile, `init` records the filesystem and subvolume
+that own the workspace. If `status` reports that the workspace needs a
+rebind after a reboot or remount, inspect it, preview the new binding and
+confirm that exact preview before continuing.
+
+```sh
+yeokcham-v2 rebind-status
+yeokcham-v2 rebind-plan --key after-reboot
+yeokcham-v2 rebind-confirm --key after-reboot --confirm "$CONFIRM"
+```
+
+Use the confirmation from the preview and a fresh request key for each new
+boot or mount. For an older project, `rebind-plan` may direct you to run
+`yeokcham-v2 rebind-enroll` first. It verifies the original adoption's
+recorded volume, directory and marker before enrolling. If the older
+workspace has no recorded volume, enrollment requires its original native
+binding. You can also use an exact Save reference to attach a separate
+directory.
+
 ## Set up the first two peers
 
 Start with `yeokcham-v2 init` in the existing project. Save 0 can contain

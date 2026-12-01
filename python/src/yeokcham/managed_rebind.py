@@ -251,18 +251,20 @@ def _latest(
     return plan
 
 
-def _activate_adoption_rebind(
+def _enroll_adoption(
     evidence: AttachmentEvidence, scope: Scope, volume: Volume, db: sqlite3.Connection
 ) -> None:
     claim = evidence.claim
     seal = evidence.seal
     assert seal is not None and claim.adoption_volume == volume
-    key = b"yeokcham/adoption-rebind/v1\0" + claim.identity.raw
-    plan = _plan(evidence, key, 1, scope, volume)
     db.execute(
         "INSERT INTO rebind_enrollment VALUES(?,?,?,?)",
         (claim.workspace.raw, seal.identity.raw, *volume),
     )
+    if scope == seal.root.scope:
+        return
+    key = b"yeokcham/adoption-rebind/v1\0" + claim.identity.raw
+    plan = _plan(evidence, key, 1, scope, volume)
     db.execute(
         "INSERT INTO rebind_plan VALUES(?,?,?,?,?)",
         (plan.identity.raw, claim.workspace.raw, key, 1, codec.encode(list(scope))),
@@ -328,7 +330,11 @@ class ManagedRebindStore(ManagedCaptureStore):
                 self._seal_replay()
                 return evidence.seal.identity
             scope, volume = self._placement(evidence)
-            if scope != evidence.seal.root.scope:
+            # Earlier adoptions pinned this volume in the claim before creating Save 0.
+            pinned = evidence.claim.adoption_volume
+            if pinned is not None and pinned != volume:
+                raise StoreError("RecoveryRequired", "original adoption volume changed")
+            if scope != evidence.seal.root.scope and pinned is None:
                 raise StoreError(
                     "RecoveryRequired", "enrollment needs the original native binding"
                 )
@@ -352,9 +358,10 @@ class ManagedRebindStore(ManagedCaptureStore):
         evidence = _active(self._metadata, db, space)
         volume = _volume(db, evidence)
         if volume is None:
-            raise StoreError(
-                "RecoveryRequired", "Space has no original rebind enrollment"
-            )
+            message = "Space has no original rebind enrollment"
+            if evidence.claim.adoption_volume is not None:
+                message += "; run rebind-enroll to verify the pinned adoption volume"
+            raise StoreError("RecoveryRequired", message)
         return (
             evidence,
             volume,
