@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Iterator
 from typing import Never, cast
@@ -295,6 +296,49 @@ def human(
             yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
+        case "workflow-status" if "selected" in result or "heads" in result:
+            yield _safe(result["status"])
+            if result.get("reason"):
+                yield from terminal.wrap(_safe(result["reason"]))
+            for field in (
+                "parent",
+                "record",
+                "state",
+                "review_request",
+                "review_context",
+            ):
+                if field in result:
+                    yield from _identity(
+                        field.replace("_", " ").capitalize(), result[field], terminal
+                    )
+            for field in ("selected", "heads"):
+                for identity in cast(list[str], result.get(field, [])):
+                    yield from _identity(
+                        "Selected" if field == "selected" else "Head",
+                        identity,
+                        terminal,
+                    )
+            for conflict in cast(list[list[str] | Fields], result.get("conflicts", [])):
+                path = (
+                    conflict["path"]
+                    if isinstance(conflict, dict)
+                    else os.fsdecode(
+                        b"/".join(bytes.fromhex(part) for part in conflict)
+                    )
+                )
+                yield from terminal.wrap("Conflict  " + _safe(path))
+            for change in _rows(result.get("changes", [])):
+                yield from terminal.wrap("Changed   " + _safe(change["path"]))
+            if result.get("intent_file"):
+                yield from terminal.wrap(
+                    "Acceptance intent saved to " + _safe(result["intent_file"])
+                )
+            if result.get("proposal_file"):
+                yield from terminal.wrap(
+                    "Review proposal saved to " + _safe(result["proposal_file"])
+                )
+            if result.get("signing_bytes_hex") and not result.get("intent_file"):
+                yield "Use --write-intent FILE to keep this exact preview for acceptance."
         case "workflow-offer" if "clone_trust" in result:
             yield from _identity("Offered record", result["record"], terminal)
             yield "Send this trust reference over a separate trusted channel."

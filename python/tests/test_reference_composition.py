@@ -128,7 +128,7 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
                 cli(repo_path, "workflow-receive", offered)["record"] == identity.hex()
             )
 
-        def preview(*items, sign=False):
+        def preview(*items, sign=False, output=None, rc=0):
             return cli(
                 repo_path,
                 "workflow-status",
@@ -138,6 +138,8 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
                     if sign
                     else ()
                 ),
+                *(("--write-intent", output) if output else ()),
+                rc=rc,
             )
 
         started = time.monotonic()
@@ -166,7 +168,19 @@ def test_composed_acceptance_is_exact_atomic_and_keeps_private_work(tmp_path, wo
         intent = bytes.fromhex(valid["signing_bytes_hex"])
         intent_file = tmp_path / "intent"
         signature_file = tmp_path / "signature"
-        intent_file.write_bytes(intent)
+        conflict_file = tmp_path / "unresolved"
+        preview(ids[0], ids[2], sign=True, output=conflict_file)
+        assert not conflict_file.exists()
+        for _ in range(2):
+            assert preview(ids[0], ids[1], sign=True, output=intent_file)[
+                "intent_file"
+            ] == str(intent_file)
+        assert intent_file.read_bytes() == intent
+        assert (
+            preview(ids[0], sign=True, output=intent_file, rc=1)["code"]
+            == "IntegrityFailure"
+        )
+        assert intent_file.read_bytes() == intent
         accept_args = (
             "workflow-accept",
             intent_file,

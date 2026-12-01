@@ -5,6 +5,7 @@ import os
 import stat
 from dataclasses import replace
 from pathlib import Path
+from typing import BinaryIO
 
 from . import codec
 from .acceptance_reference import AcceptanceIntent
@@ -27,6 +28,7 @@ from .reference_offer_io import (
     read_offer,
     read_offer_stream,
     write_bootstrap,
+    write_checked_file,
     write_offer,
 )
 from .reference_reconcile import MAX_RECONCILE_BYTES, ReconcileIntent
@@ -65,6 +67,32 @@ def configure[P: argparse.ArgumentParser](
     )
     status.add_argument("--epoch", type=EpochId.from_hex)
     status.add_argument("--author", type=bytes.fromhex)
+    status.add_argument(
+        "--write-intent",
+        type=Path,
+        metavar="FILE",
+        help="write the exact acceptance intent for signing",
+    )
+    status.add_argument(
+        "--write-proposal",
+        type=Path,
+        metavar="FILE",
+        help="write the exact reconciliation proposal for review",
+    )
+    if not explicit:
+        preview = commands.add_parser(
+            "preview", help="inspect selected revisions before accepting them"
+        )
+        preview.add_argument(
+            "select", nargs="+", metavar="RECORD", type=RecordId.from_hex
+        )
+        preview.add_argument(
+            "--author", type=bytes.fromhex, help="acceptance signer public key"
+        )
+        preview.add_argument("--write-intent", type=Path, metavar="FILE")
+        preview.set_defaults(
+            epoch=None, reconcile=False, choose=[], write_proposal=None
+        )
     trust = commands.add_parser(
         "workflow-pin-authority", help="verify and pin a reference authority bundle"
     )
@@ -154,7 +182,9 @@ def configure[P: argparse.ArgumentParser](
         help="independently pinned policy for governed history",
     )
     accept = commands.add_parser(
-        "workflow-accept", help="accept the exact externally signed reference selection"
+        "workflow-accept" if explicit else "accept",
+        aliases=[] if explicit else ["workflow-accept"],
+        help="accept the exact externally signed reference selection",
     )
     accept.add_argument("source", type=Path)
     provider = accept.add_mutually_exclusive_group()
@@ -173,7 +203,9 @@ def configure[P: argparse.ArgumentParser](
     provider.add_argument("--signature", type=Path)
     provider.add_argument("--signer-socket", type=Path)
     review = commands.add_parser(
-        "workflow-review", help="sign or preview a decision on an exact selection"
+        "workflow-review" if explicit else "review",
+        aliases=[] if explicit else ["workflow-review"],
+        help="sign or preview a decision on an exact selection",
     )
     review.add_argument("decision", type=DecisionKind, choices=tuple(DecisionKind))
     target = review.add_mutually_exclusive_group(required=True)
@@ -193,9 +225,9 @@ def configure[P: argparse.ArgumentParser](
     provider.add_argument("--signer-socket", type=Path)
 
 
-def _small_file(path: Path, limit: int) -> bytes:
+def _small_file(path: Path, limit: int, *, parent: int | None = None) -> bytes:
     with os.fdopen(
-        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb"
     ) as stream:
         info = os.fstat(stream.fileno())
         require(
@@ -206,6 +238,30 @@ def _small_file(path: Path, limit: int) -> bytes:
         raw = stream.read(limit + 1)
         require(len(raw) == info.st_size, Code.INTEGRITY, "workflow input size changed")
         return raw
+
+
+def _export_preview(
+    args: argparse.Namespace, result: dict[str, object]
+) -> dict[str, object]:
+    if args.write_proposal is not None:
+        path, field, receipt = args.write_proposal, "review_intent_hex", "proposal_file"
+    else:
+        path, field, receipt = args.write_intent, "signing_bytes_hex", "intent_file"
+    if path is None or field not in result:
+        return result
+    wire = result[field]
+    assert isinstance(wire, str)
+    raw = bytes.fromhex(wire)
+
+    def write(stream: BinaryIO) -> None:
+        stream.write(raw)
+
+    def same(parent: int) -> bool:
+        return _small_file(Path(path.name), MAX_RECONCILE_BYTES, parent=parent) == raw
+
+    write_checked_file(path, write, same)
+    result[receipt] = str(path)
+    return result
 
 
 def _reserve(
@@ -415,9 +471,37 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     else:
         reader_type, store_type = ReferenceWorkflowReader, ReferenceWorkflowStore
     if args.command == "workflow-status":
+        if args.requested_command == "preview" and args.author is not None:
+            with store_type.open(args.store, args.repository) as store:
+                heads = store._trust().bundle.heads
+                require(
+                    len(heads) == 1,
+                    Code.INTEGRITY,
+                    "preview needs one pinned authority epoch",
+                )
+                args.epoch = heads[0]
+        if args.write_intent is not None and (
+            args.epoch is None or args.author is None
+        ):
+            raise ValueError(
+                "--write-intent requires a signing author and authority epoch"
+            )
+        if args.write_proposal is not None and not (
+            args.reconcile
+            and governed
+            and args.epoch is not None
+            and args.author is not None
+        ):
+            raise ValueError(
+                "--write-proposal requires a governed reconciliation with an author and epoch"
+            )
+        if args.write_proposal is not None and args.write_intent is not None:
+            raise ValueError(
+                "export a proposal or an acceptance intent in a single preview"
+            )
         with reader_type.open(args.store, args.repository) as reader:
             if args.reconcile:
-                return _reconcile_preview(reader, args)
+                return _export_preview(args, _reconcile_preview(reader, args))
             if args.choose:
                 raise ValueError("status --choose requires --reconcile")
             if args.select:
@@ -474,7 +558,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                                 context,
                             )
                         reply["signing_bytes_hex"] = intent.signing_bytes().hex()
-                return reply
+                return _export_preview(args, reply)
             if args.epoch is not None or args.author is not None:
                 raise ValueError("signing requires --select")
             peers = reader.peer_status()

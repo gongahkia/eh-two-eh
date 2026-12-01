@@ -331,7 +331,7 @@ def _parser(
         metavar=("STORE", "REPOSITORY"),
     )
     reference_workflow_cli.configure(commands, explicit=explicit)
-    for sub in commands.choices.values():
+    for sub in dict.fromkeys(commands.choices.values()):
         sub.add_argument(
             "--json",
             action="store_true",
@@ -351,6 +351,9 @@ def _parser(
             "clone",
             "backup",
             "service-run",
+            "preview",
+            "review",
+            "accept",
         }
         commands._choices_actions[:] = (
             action for action in commands._choices_actions if action.dest in visible
@@ -1157,6 +1160,11 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
     )
     args = parser.parse_args(argv)
     args.requested_command = args.command
+    args.command = {
+        "review": "workflow-review",
+        "accept": "workflow-accept",
+        "preview": "workflow-status",
+    }.get(args.command, args.command)
     args.detailed = args.json or not explicit
     if not explicit and args.command == "clone":
         pins = (args.repository_id, args.root, args.epoch, args.record, args.policy)
@@ -1279,7 +1287,11 @@ def main(argv: list[str] | None = None) -> int:
         "Paused",
         "paused",
     ) and not args.command.startswith("managed-")
-    choice = args.detailed and result.get("status") in ("ChoiceRequired", "Conflicted")
+    choice = args.detailed and result.get("status") in (
+        "ChoiceRequired",
+        "Conflicted",
+        "ReviewRequired",
+    )
     if args.json:
         space = getattr(args, "space", None)
         print(

@@ -59,6 +59,28 @@ without display markers.
 blocked check uses outcome `blocked`. Supervisor-wide events have no
 repository or Space.
 
+## Review and accept shared work
+
+From a governed project, preview candidate record IDs returned by a verified
+receipt. Reviewers and acceptors use the public keys and SSH agent sockets
+authorized by the project's policy. Keep preview files outside the project.
+
+```sh
+yeokcham-v2 preview "$REVISION"
+yeokcham-v2 review approve --select "$REVISION" --author "$REVIEWER" --signer-socket "$SSH_AUTH_SOCK"
+yeokcham-v2 preview "$REVISION" --author "$ACCEPTOR" --write-intent ../accept.intent
+yeokcham-v2 accept ../accept.intent --signer-socket "$SSH_AUTH_SOCK" --key accept-note
+```
+
+Supply multiple record IDs to preview a combined selection. Read the changed or
+conflicting paths. An unresolved selection produces no acceptance file. The file
+contains exactly the previewed signing bytes and can be exported again to the
+same path if identical. Acceptance revalidates the parent, authorization and review
+context. If any of these changed, inspect a fresh preview and use a new filename.
+For diverged accepted heads, `workflow-status --reconcile` also supports
+`--write-proposal FILE` for a governed reconciliation review and `--write-intent FILE`
+for the subsequent acceptance.
+
 ## Encrypted backup and recovery
 
 Use an operator-controlled Ed25519 signer loaded into a local OpenSSH agent.

@@ -182,13 +182,22 @@ def _write_artifact(
     packet: SnapshotPacket,
     same: Callable[[int], bool],
 ) -> None:
+    write_checked_file(
+        path, lambda stream: _write_packet(stream, magic, fields, packet), same
+    )
+
+
+def write_checked_file(
+    path: Path, write: Callable[[BinaryIO], None], same: Callable[[int], bool]
+) -> None:
+    """Publish complete bytes without replacing a previous or concurrent result."""
     parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     temp = ".yeokcham-offer-" + os.urandom(16).hex()
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         try:
             with os.fdopen(fd, "wb") as stream:
-                _write_packet(stream, magic, fields, packet)
+                write(stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             try:
@@ -200,7 +209,7 @@ def _write_artifact(
                     follow_symlinks=False,
                 )
             except FileExistsError:
-                require(same(parent), Code.INTEGRITY, "existing offer differs")
+                require(same(parent), Code.INTEGRITY, "existing output differs")
         finally:
             os.unlink(temp, dir_fd=parent)
         os.fsync(parent)

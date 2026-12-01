@@ -121,3 +121,14 @@ def test_diff_adapts_its_gutter_and_colours_to_the_terminal():
     assert any(line.startswith("> ") for line in narrow)
     assert narrow[-1] == "\\ No newline at end of file"
     assert all(cells(line) <= 38 for line in narrow)
+
+
+def test_selection_conflicts_display_safe_filenames_and_preserve_exact_ids():
+    result = {
+        "status": "Conflicted",
+        "selected": ["a" * 64],
+        "conflicts": [[b"assets".hex(), b"two words".hex()], [b"unsafe\x1bname".hex()]],
+    }
+    lines = list(human("workflow-status", result, "", Terminal(80)))
+    assert "Conflict  assets/two words" in lines
+    assert "Conflict  unsafe\\x1bname" in lines
