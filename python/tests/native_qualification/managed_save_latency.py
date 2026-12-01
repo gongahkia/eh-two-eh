@@ -49,7 +49,7 @@ def wait_for(child, predicate):
     raise RuntimeError("the expected service event is missing")
 
 
-def measure(base):
+def measure(base, setup_timeout):
     projects, runtime = (base / name for name in ("projects", "runtime"))
     for directory in (projects, runtime):
         directory.mkdir(mode=0o700)
@@ -76,7 +76,7 @@ def measure(base):
         env=environment,
         capture_output=True,
         check=True,
-        timeout=180,
+        timeout=setup_timeout,
     )
     assert json.loads(initialized.stdout)["result"]["state"] == expected(rows)
     with subprocess.Popen(
@@ -120,7 +120,16 @@ def main():
     parser.add_argument(
         "scratch", type=Path, help="existing Btrfs directory below /home"
     )
+    parser.add_argument(
+        "--setup-timeout",
+        type=int,
+        default=180,
+        metavar="SECONDS",
+        help="deadline for cold initialization before timing any edits (default: 180)",
+    )
     arguments = parser.parse_args()
+    if arguments.setup_timeout <= 0:
+        parser.error("--setup-timeout must be a positive number of seconds")
     mount = subprocess.check_output(
         ["findmnt", "-n", "-o", "FSTYPE,OPTIONS", "-T", arguments.scratch], text=True
     ).strip()
@@ -136,12 +145,13 @@ def main():
                 "files": FILES,
                 "bytes": BYTES,
                 "trials": TRIALS,
+                "setup_timeout_seconds": arguments.setup_timeout,
             }
         ),
         flush=True,
     )
     with TemporaryDirectory(prefix="managed-save-", dir=arguments.scratch) as scratch:
-        samples = measure(Path(scratch))
+        samples = measure(Path(scratch), arguments.setup_timeout)
     p95 = sorted(samples)[math.ceil(0.95 * TRIALS) - 1]
     print(
         json.dumps(
