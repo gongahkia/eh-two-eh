@@ -235,6 +235,35 @@ On `a7e07bf`, `make test` with eight pytest workers passed 1,444 tests
 and six subtests. Lint, strict type checks, documentation links, workflow
 checks, and the wheel build also passed.
 
+## Signing handoff retest
+
+Commit `27cecc3` lets a contributor reserve publication with
+`share --prepare` using the publisher's public key. The operator can
+inspect the immutable proposal using its publication reference, then
+sign that exact proposal with `publish`. Both roles use the same local
+Store. The outbox and signing code retain the existing authority and
+replay checks. [Signing handoff guide](../CLI_WORKFLOWS.md#hand-off-a-publication-for-signing)
+
+Four independent low-reasoning sessions used the public guides and their
+assigned tasks. Two drafters prepared separate stock and label proposals
+while the publisher socket was absent. A new maintainer inspected both
+from outside the checkouts and selected only the temperature-logger item
+in the stock proposal. The signing operator published that exact reference
+after the stock drafter had saved a later private change to the same file.
+The label proposal stayed unsigned.
+
+An independent recipient verified the same one-line stock diff through
+both the review and published previews. The operator approved and accepted
+it, then checked a fresh clone. The stock instruction was present, the
+label remained blue, and the later edits and private notes stayed in
+their original checkouts. The drafters, maintainer and recipient needed
+no CLI retries. The maintainer corrected one relative file lookup.
+
+The regression exercises a changed Save under the same key, a tampered
+reference, the wrong signing socket, authorization revoked before signing,
+and an exact retry of an already signed proposal.
+[Handoff regression](../../../python/tests/test_contextual_collaboration.py)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
