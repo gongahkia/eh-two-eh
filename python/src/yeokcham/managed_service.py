@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+import signal
 import socket
 import stat
 import time
@@ -182,9 +183,16 @@ def notify_ready() -> None:
             )
 
 
+def _worker_signals() -> None:
+    # Let the supervisor finish any in-flight Save before closing the pool.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def _pool() -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
-        max_workers=2, mp_context=multiprocessing.get_context("spawn")
+        max_workers=2,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_worker_signals,
     )
 
 

@@ -38,7 +38,7 @@ def test_status_distinguishes_check_age_from_login_service_state(monkeypatch):
     assert output[0].startswith("Automatic Saves blocked.")
     assert "Automatic Saves login service: active" in output
     assert "Last automatic check was blocked (just now)." in output
-    assert not any("matched private Save" in line for line in output)
+    assert "Last successful automatic check matched private Save #3." in output
 
 
 def test_history_draws_both_children_and_flags_the_current_save():

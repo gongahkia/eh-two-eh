@@ -164,6 +164,10 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
             age = _age(checked)
             if managed["failure"]:
                 yield f"Last automatic check was blocked ({age})."
+                if save is not None:
+                    yield from terminal.wrap(
+                        f"Last successful automatic check matched private Save #{save}."
+                    )
             elif save is not None:
                 yield from terminal.wrap(
                     f"Last automatic check matched private Save #{save} ({age})."

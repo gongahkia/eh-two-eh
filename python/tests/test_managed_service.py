@@ -94,6 +94,7 @@ def test_service_readiness_nested_edits_worker_restart_and_process_restart(regis
         notify.settimeout(20)
         with subprocess.Popen(
             run,
+            start_new_session=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=os.environ | {"NOTIFY_SOCKET": addr},
@@ -127,10 +128,11 @@ def test_service_readiness_nested_edits_worker_restart_and_process_restart(regis
                 member.write_bytes(b"after worker death")
                 wait_for(lambda: contents(path) == b"after worker death")
             finally:
-                service.terminate()
+                os.killpg(service.pid, signal.SIGINT)
                 out, error = service.communicate(timeout=15)
             assert service.returncode == 0, (out, error)
             assert b"capture worker exited" in out
+            assert not error
     member.write_bytes(b"edit while service stopped")
     reopened = subprocess.run(
         [*run, "--once"], capture_output=True, check=False, timeout=20

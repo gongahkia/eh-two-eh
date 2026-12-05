@@ -43,12 +43,16 @@ repository. See `space-list` for IDs. On a systemd user session, run `yeokcham-v
 Starting `service-run` in a second
 terminal enables automatic private Saves for registered Spaces in this
 repository. It uses `XDG_RUNTIME_DIR` unless you specify `--runtime-dir`.
-Check that it reports Ready before relying on automatic Saves.
+Check that it reports Ready before relying on automatic Saves. Press Ctrl-C
+to stop a foreground run. It waits for an in-progress check to finish. Restart
+it to check for work changed while it was stopped.
 
 `status` shows when the last automatic check ran and which private Save
 it matched. It also shows the login service state when systemd can verify
-it. The check time comes from the recorded observation and can outlast
-a stopped supervisor.
+it. The last check comes from the Store and may be older than your working
+edits. Look for the separate working-files line. If it reports changes or
+an unchecked workspace, inspect the reason before relying on a Save to
+carry those edits. Run `save` when you need a durable receipt now.
 
 To hand off work, give the next person or agent the **Reference** printed by
 `save` or `history`. With the same local repository, they can run
