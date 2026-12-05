@@ -3,15 +3,20 @@
 import signal
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
+import pytest
 from ed25519_fixture import authority_epoch, external_signer
 from test_public_projection import state
 from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE
-from yeokcham import content
+from yeokcham import content, restore_stage
+from yeokcham.attachment_control import AttachmentToken
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, VerifiedBasis
 from yeokcham.identities import RecordId, WorkspaceId
+from yeokcham.object_files import StoreError
 from yeokcham.reference_history_io import write_history
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
@@ -135,3 +140,73 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
     assert cli(store, *occupied, rc=1)["code"] == "RecoveryRequired"
     assert list(foreign.iterdir()) == [foreign / "foreign"]
     assert (foreign / "foreign").read_bytes() == b"preserve"
+
+
+def test_private_checkout_stage_fences_adoption_before_copying_files(
+    tmp_path, monkeypatch
+):
+    stage, other_stage, projects = (
+        tmp_path / name for name in ("stage", "other-stage", "projects")
+    )
+    for directory in (stage, other_stage, projects):
+        directory.mkdir(mode=0o700)
+    independent = projects / "independent"
+    independent.mkdir(mode=0o700)
+    (independent / "ordinary").write_bytes(b"independent work")
+    snapshot, objects = state({b"file": (content.Mode.REGULAR, b"checkout contents")})
+    basis = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"g" * 32), snapshot)
+    source, competing = tmp_path / "source", tmp_path / "competing"
+    with ReferenceWorkflowStore.initialize(source, REPO) as store:
+        store.seed(basis, freeze_snapshot(snapshot, objects.get))
+    with ReferenceWorkflowStore.initialize(competing, REPO):
+        pass
+    waiting, release = Event(), Event()
+    copy = restore_stage._write_entry
+    token = AttachmentToken(b"t" * 16)
+
+    def blocked_copy(*args):
+        if not waiting.is_set():
+            waiting.set()
+            assert release.wait(30)
+        return copy(*args)
+
+    monkeypatch.setattr(restore_stage, "_write_entry", blocked_copy)
+
+    def checkout():
+        with ReferenceWorkflowStore.open(source, REPO) as store:
+            return store.attach_checkout(
+                SPACE,
+                basis.record,
+                parent=projects,
+                staging=stage,
+                leaf=b"checkout",
+                key=b"checkout",
+                token=token,
+            )
+
+    def adopt(root):
+        with ReferenceWorkflowStore.open(competing, REPO) as store:
+            store.register_workspace(SPACE)
+            return store.adopt(
+                SPACE,
+                parent=root.parent,
+                staging=other_stage,
+                leaf=root.name.encode(),
+                key=b"adopt",
+                token=AttachmentToken(b"a" * 16),
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as runner:
+        first = runner.submit(checkout)
+        try:
+            assert waiting.wait(15)
+            staged = stage / token.hex()
+            assert [entry.name for entry in staged.iterdir()] == [".yeokcham-v2"]
+            with pytest.raises(StoreError, match="RecoveryRequired"):
+                runner.submit(adopt, staged).result(timeout=15)
+            runner.submit(adopt, independent).result(timeout=15)
+            assert (independent / ".yeokcham-v2").is_dir()
+        finally:
+            release.set()
+        first.result(timeout=15)
+    assert (projects / "checkout" / "file").read_bytes() == b"checkout contents"

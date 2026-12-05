@@ -479,14 +479,12 @@ def _stage_image(
         )
     )
     stage_name = claim.token.hex().encode("ascii")
-    with _parents(claim, protected) as (parent, staging, boot):
+    # Fence this private staging tree before it contains any project bytes.
+    with _placement_lock(), _parents(claim, protected) as (parent, staging, boot):
         _require_absent(parent, claim.leaf)
         # A surviving unsealed stage is retained for recovery.
         os.mkdir(stage_name, 0o700, dir_fd=staging)
         with obs._fd(linux.open_at(staging, stage_name, linux.DIRECTORY)) as root:
-            if target is not None:
-                for path in target.children.get((), ()):
-                    _write_entry(root, path[-1], target, path)
             root_key = native._key(root, boot)
             os.mkdir(native._META, 0o700, dir_fd=root)
             with obs._fd(
@@ -495,9 +493,19 @@ def _stage_image(
                 seal = _write_marker(claim, boot, root_key, marker_parent)
             os.fsync(root)
             os.fsync(staging)
-        with _exact_image(staging, stage_name, boot, seal, empty=empty):
-            pass
-        if not empty:
+        if empty:
+            with _exact_image(staging, stage_name, boot, seal, empty=True):
+                pass
+    if target is not None:
+        with _parents(claim, protected) as (_, staging, boot):
+            with _exact_image(staging, stage_name, boot, seal, empty=False) as (
+                _,
+                _,
+                root,
+            ):
+                for path in target.children.get((), ()):
+                    _write_entry(root, path[-1], target, path)
+                os.fsync(root)
             _verify_seed(metadata, claim, staging, stage_name, boot, seal, sync=False)
     return seal
 
@@ -655,7 +663,7 @@ class AttachmentWriter:
         metadata = self._metadata
         if initial is not None and not metadata._seeded_attachment:
             raise ContentError(Code.UNSUPPORTED, "seeded attachment profile required")
-        with metadata._writer(space), _native_errors(), _placement_lock():
+        with metadata._writer(space), _native_errors():
             parent_parts = obs._components(os.fsencode(parent))
             stage_parts = obs._components(os.fsencode(staging))
             obs._components(os.fsencode(parent) + b"/" + leaf)
@@ -713,7 +721,7 @@ class AttachmentWriter:
     ) -> AttachmentReceipt:
         self._validate_request(key, token)
         metadata = self._metadata
-        with metadata._writer(space), _native_errors(), _placement_lock():
+        with metadata._writer(space), _native_errors():
             with metadata._connection(read_only=False) as db:
                 evidence = metadata._claim_evidence(db, space)
             if evidence is None:
@@ -743,7 +751,10 @@ class AttachmentWriter:
             evidence = metadata.record_seal(
                 evidence, _stage_image(metadata, claim, protected)
             )
-        _publish_staged(metadata, evidence, protected)
+        # A sealed private stage does not claim its destination. Serialize
+        # only the placement step and recheck the destination inside it.
+        with _placement_lock():
+            _publish_staged(metadata, evidence, protected)
         _verify_installed(metadata, evidence, protected, sync=True)
         _verify_installed(metadata, evidence, protected, sync=False)
         result = metadata.activate(evidence)

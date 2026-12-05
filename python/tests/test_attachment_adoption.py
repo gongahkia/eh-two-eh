@@ -5,14 +5,16 @@ import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 
 import pytest
 from test_public_projection import state
 from test_reference_workflow import cli
 from test_restore_executor_qualification import REPO, SPACE
-from yeokcham import content
+from yeokcham import attachment_adoption, content
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 
 
@@ -220,3 +222,51 @@ def test_two_stores_cannot_adopt_overlapping_roots(tmp_path, placement):
         with ReferenceWorkflowStore.open(request.store, REPO) as store:
             cursor = store._metadata.workspace(SPACE).cursor
             assert (cursor is not None) == (result.returncode == 0)
+
+
+def test_preparing_one_adoption_does_not_block_an_unrelated_project(
+    tmp_path, monkeypatch
+):
+    parent = tmp_path / "projects"
+    parent.mkdir(mode=0o700)
+    slow, fast = parent / "slow", parent / "fast"
+    for root in (slow, fast):
+        root.mkdir(mode=0o700)
+        (root / "file").write_text(root.name)
+    waiting, release = Event(), Event()
+    original = attachment_adoption._survey
+
+    @contextmanager
+    def survey(metadata, parent, leaf, root_key, seal=None):
+        with original(metadata, parent, leaf, root_key, seal) as observed:
+            if leaf == b"slow" and not waiting.is_set():
+                waiting.set()
+                assert release.wait(30)
+            yield observed
+
+    monkeypatch.setattr(attachment_adoption, "_survey", survey)
+    slow_adoption = new_adoption(tmp_path, slow, "prep-slow")
+    fast_adoption = new_adoption(tmp_path, fast, "prep-fast")
+
+    def run(item):
+        with ReferenceWorkflowStore.open(item.store, REPO) as store:
+            store.register_workspace(SPACE)
+            return store.adopt(
+                SPACE,
+                parent=item.root.parent,
+                staging=item.staging,
+                leaf=item.root.name.encode(),
+                key=b"adopt",
+                token=attachment_adoption.AttachmentToken(b"s" * 16),
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as runner:
+        first = runner.submit(run, slow_adoption)
+        try:
+            assert waiting.wait(15)
+            runner.submit(run, fast_adoption).result(timeout=15)
+            assert (fast / ".yeokcham-v2").is_dir()
+            assert not (slow / ".yeokcham-v2").exists()
+        finally:
+            release.set()
+        first.result(timeout=15)

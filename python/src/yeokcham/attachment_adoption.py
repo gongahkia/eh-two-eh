@@ -168,7 +168,7 @@ def adopt(
             Code.UNSUPPORTED,
             "existing-directory adoption needs a peer workflow profile",
         )
-    with metadata._writer(space), _native_errors(), _placement_lock():
+    with metadata._writer(space), _native_errors():
         parent_parts = obs._components(os.fsencode(parent))
         staging_parts = obs._components(os.fsencode(staging))
         obs._components(os.fsencode(parent) + b"/" + leaf)
@@ -260,6 +260,7 @@ def resume_adoption(
     stage_name = claim.token.hex().encode("ascii")
     seal = binding.seal
     with (
+        _placement_lock(),
         _parents(claim, protected) as (parent, stage, boot),
         obs._fd(linux.open_at(parent, claim.leaf, linux.DIRECTORY)) as root,
     ):
@@ -320,6 +321,8 @@ def resume_adoption(
             for fd in (marker, locator, root, parent, stage):
                 os.fsync(fd)
 
+    # The installed marker also fences pending adoptions. Complete the Save
+    # and recheck its working files while other projects can place markers.
     if not active:
         metadata._append_capture_locked(
             claim.workspace,
