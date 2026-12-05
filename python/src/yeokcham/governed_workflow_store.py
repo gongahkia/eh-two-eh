@@ -12,7 +12,9 @@ from .authority_bundle import (
     Grant,
     Permission,
     sign_initial_epoch,
+    sign_successor_epoch,
     verify_authority_bundle,
+    verify_authority_extension,
 )
 from .candidate_reference import BasisKind, SignedCandidate, VerifiedBasis
 from .errors import Code, ContentError, require
@@ -148,19 +150,26 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
         return cls(_Metadata.open(path, repository, timeout=timeout))
 
     def initialize_team(
-        self, publisher: bytes, reviewer: bytes, signer: ExternalEd25519Signer
+        self,
+        publisher: bytes | tuple[bytes, ...],
+        reviewer: bytes,
+        signer: ExternalEd25519Signer,
     ) -> tuple[VerifiedBasis, RequiredReview]:
+        publishers = (publisher,) if isinstance(publisher, bytes) else publisher
+        keys = (*publishers, reviewer)
+        require(2 <= len(keys) <= 256, Code.RESOURCE_LIMIT, "team key count")
         require(
-            len(publisher) == len(reviewer) == 32 and publisher != reviewer,
+            all(type(key) is bytes and len(key) == 32 for key in keys)
+            and len(set(keys)) == len(keys),
             Code.INVALID_CONTENT,
-            "team init requires distinct publisher and reviewer Ed25519 keys",
+            "team init requires distinct Ed25519 keys for all publishers and the reviewer",
         )
         store = self._metadata
         repository, root = store.repository, signer.public_key
         epoch = sign_initial_epoch(
             repository,
             (
-                Grant(publisher, Permission.PUBLISH),
+                *(Grant(key, Permission.PUBLISH) for key in publishers),
                 Grant(reviewer, Permission.ACCEPT | Permission.BRANCH),
             ),
             signer,
@@ -168,9 +177,7 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
         bundle = verify_authority_bundle(
             repository=repository, trusted_root=root, records=(epoch,)
         )
-        devices = tuple(
-            (key, PrincipalId(key)) for key in sorted((publisher, reviewer))
-        )
+        devices = tuple((key, PrincipalId(key)) for key in sorted(keys))
         policy = RequiredReview(
             None, ReviewRoster(repository, bundle.heads[0], devices), 1
         )
@@ -219,6 +226,94 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
                 else:
                     store._seal()
         return basis, policy
+
+    def change_publisher(
+        self, key: bytes, signer: ExternalEd25519Signer, *, add: bool
+    ) -> tuple[RequiredReview, bool]:
+        """Advance authority and review membership in the same transaction."""
+        require(
+            type(key) is bytes and len(key) == 32, Code.INVALID_CONTENT, "publisher key"
+        )
+        store = self._metadata
+        with store._reader():
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                trust = self._authority(db)
+                require(
+                    trust is not None, Code.UNAVAILABLE, "initialize the team first"
+                )
+                assert trust is not None
+                policy = self._policy(db, trust)
+                row = _policy_row(db)
+                assert row is not None
+            root = trust.bundle.trusted_root
+            require(
+                signer.public_key == root,
+                Code.INTEGRITY,
+                "expected the pinned authority signer",
+            )
+            previous = next(
+                epoch
+                for epoch in trust.bundle.epochs
+                if epoch.identity == policy.roster.epoch
+            )
+            grants = {grant.public_key: grant.permissions for grant in previous.grants}
+            devices = dict(policy.roster.devices)
+            current = grants.get(key)
+            require(
+                (current is None and key not in devices)
+                or (current == Permission.PUBLISH and key in devices),
+                Code.INVALID_CONTENT,
+                "team membership commands only change publisher-only keys",
+            )
+            if add == (current is not None):
+                store._seal()
+                return policy, False
+
+            require(
+                row[0] + 1 < MAX_POLICIES,
+                Code.RESOURCE_LIMIT,
+                "portable policy history bound",
+            )
+            if add:
+                require(
+                    PrincipalId(key) not in devices.values(),
+                    Code.INVALID_CONTENT,
+                    "publisher key overlaps an existing review principal",
+                )
+                grants[key] = Permission.PUBLISH
+                devices[key] = PrincipalId(key)
+            else:
+                del grants[key]
+                del devices[key]
+                require(
+                    len(set(devices.values())) >= policy.approvals,
+                    Code.INVALID_CONTENT,
+                    "removing this publisher leaves too few review principals",
+                )
+            wire = sign_successor_epoch(
+                store.repository,
+                previous,
+                tuple(Grant(device, flags) for device, flags in grants.items()),
+                signer,
+            )
+            records = tuple(sorted((*trust.records, wire)))
+            bundle = verify_authority_extension(trust.bundle.checkpoint, records)
+            successor = RequiredReview(
+                policy.identity,
+                ReviewRoster(
+                    store.repository, bundle.heads[0], tuple(sorted(devices.items()))
+                ),
+                policy.approvals,
+            )
+            signature = signer.sign_exact(successor.signing_bytes())
+            with store._transaction("team-membership") as db:
+                _check_generation(db, trust.generation)
+                if _policy_row(db) != row:
+                    raise StoreError("Stale", "review policy advanced")
+                _insert_authority(db, trust.generation + 1, root, records)
+                _insert_policy(db, row[0] + 1, successor, signature)
+            return successor, True
 
     def _supports_composition(self) -> bool:
         return True

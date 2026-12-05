@@ -161,11 +161,40 @@ def _decode_epoch(
 def sign_initial_epoch(
     repository: RepositoryId, grants: tuple[Grant, ...], signer: ExternalEd25519Signer
 ) -> bytes:
+    return _sign_epoch(repository, grants, signer, None, 0)
+
+
+def sign_successor_epoch(
+    repository: RepositoryId,
+    previous: AuthorityEpoch,
+    grants: tuple[Grant, ...],
+    signer: ExternalEd25519Signer,
+) -> bytes:
+    return _sign_epoch(
+        repository, grants, signer, previous.identity, previous.serial + 1
+    )
+
+
+def _sign_epoch(
+    repository: RepositoryId,
+    grants: tuple[Grant, ...],
+    signer: ExternalEd25519Signer,
+    parent: EpochId | None,
+    serial: int,
+) -> bytes:
     rows: list[codec.Value] = [
         [grant.public_key, int(grant.permissions)]
         for grant in sorted(grants, key=lambda grant: grant.public_key)
     ]
-    body = codec.encode({0: 2, 1: repository.raw, 2: None, 3: 0, 4: rows})
+    body = codec.encode(
+        {
+            0: 2,
+            1: repository.raw,
+            2: None if parent is None else parent.raw,
+            3: serial,
+            4: rows,
+        }
+    )
     return codec.encode([body, signer.sign_exact(_SIGNING_DOMAIN + body)])
 
 

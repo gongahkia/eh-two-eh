@@ -85,10 +85,11 @@ directory.
 ## Set up the first two peers
 
 Start with `yeokcham-v2 init` in the existing project. Save 0 can contain
-private files. To start a two-person team, obtain one OpenSSH Ed25519
-public key from each person and verify whose key it is. The publisher can
-share selected paths. The reviewer can approve, accept and sign invitations.
-The policy requires one approval from a different person than the author.
+private files. Obtain an OpenSSH Ed25519 public key from each person and
+verify whose key it is. Each publisher can share selected paths. The
+designated reviewer can also accept and sign invitations. The policy
+requires approval from one enrolled person who did not author any selected
+revision.
 
 From the initialized project, use an SSH agent holding the reviewer's key.
 Pass its absolute socket path to `--signer-socket` for each signing command.
@@ -99,6 +100,7 @@ yeokcham-v2 team init --publisher ./author.pub --reviewer ./reviewer.pub --signe
 yeokcham-v2 invite ../history-offer --author ./reviewer.pub --signer-socket "$SSH_AUTH_SOCK"
 ```
 
+Repeat `--publisher KEY.pub` for each publisher, using a distinct key each time.
 The initial shared tree is empty, even if the project already has private
 Saves. Repeating setup with the same keys returns the original genesis and
 preserves later accepted work. By default the reviewer also signs the
@@ -108,10 +110,11 @@ For custom grants, multi-device identities or a deliberately populated
 public genesis, the advanced `workflow-pin-authority`, `workflow-seed`
 and `workflow-policy` commands remain available.
 
-Give the second person the offer directory or its HTTPS location. Deliver
+Give each peer the offer directory or its HTTPS location. Deliver
 the printed `yc2-clone` trust reference separately over an authenticated
-channel. On the second machine, run the following from the directory that
-will hold the checkout.
+channel. Run the following from the directory that will hold the checkout.
+For a one-machine pilot, give each peer its own checkout, `XDG_STATE_HOME`
+and signing key.
 
 ```sh
 yeokcham-v2 clone "$OFFER_LOCATION" project --trust "$TRUST_REFERENCE"
@@ -119,6 +122,32 @@ yeokcham-v2 clone "$OFFER_LOCATION" project --trust "$TRUST_REFERENCE"
 
 The clone checks the repository's authority, epoch, accepted record and
 policy before checking out files. [Peer setup and clone](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md)
+
+## Add or revoke a publisher
+
+Use the SSH agent holding the authority key defined at setup. If you used
+the default, that is the reviewer's key. Run one membership change per command.
+
+```sh
+yeokcham-v2 team add --publisher "$NEW_PUBLISHER" --signer-socket "$ROOT_SOCKET"
+yeokcham-v2 team revoke --publisher "$DEPARTING_PUBLISHER" --signer-socket "$ROOT_SOCKET"
+yeokcham-v2 invite ../membership-update --author "$REVIEWER" --signer-socket "$REVIEWER_SOCKET"
+```
+
+The change installs a signed authority epoch and review policy together.
+Issue a new invitation, send its trust reference independently, and have
+existing peers receive it from their own checkouts.
+
+```sh
+yeokcham-v2 receive "$UPDATE_LOCATION" --trust "$UPDATE_TRUST"
+```
+
+Receiving this update leaves private Saves and working files in place.
+Disconnected peers still operate with the authorization they last received.
+Updated peers refuse first receipt of offers signed under an old epoch.
+Already received offers remain in the Store. Retained publishers can
+share the same private Save under the current epoch using a new request key.
+Obtain fresh approval for that exact revision before accepting it.
 
 ## Share paths from a Save
 

@@ -415,9 +415,23 @@ def human(
             if result.get("signing_bytes_hex") and not result.get("intent_file"):
                 yield "Use --write-intent FILE to keep this exact preview for acceptance."
         case "team":
-            yield "Team initialized with an empty shared history. One independent approval is required."
-            yield from _identity("Genesis record", result["record"], terminal)
-            yield "Run invite with the reviewer's signing key to offer the current accepted history."
+            if result["status"] == "TeamReady":
+                yield "Team initialized with an empty shared history. One independent approval is required."
+                yield from _identity("Genesis record", result["record"], terminal)
+                yield "Run invite with the reviewer's signing key to offer the current accepted history."
+            else:
+                if result["status"] == "PublisherUnchanged":
+                    state = "authorized" if result["authorized"] else "absent"
+                    yield f"Publisher was already {state}."
+                elif result["authorized"]:
+                    yield "Publisher authorized in this checkout."
+                else:
+                    yield "Publisher authorization removed from this checkout."
+                yield from _identity("Signing key", result["publisher"], terminal)
+                yield from _identity("Authority epoch", result["epoch"], terminal)
+                yield from terminal.wrap(
+                    "Run invite with the reviewer's signing key, then have existing peers run receive DIRECTORY --trust REFERENCE to update."
+                )
         case "workflow-offer" if "clone_trust" in result:
             yield from _identity("Offered record", result["record"], terminal)
             yield "Send this trust reference over a separate trusted channel."

@@ -89,24 +89,38 @@ def configure[P: argparse.ArgumentParser](
     )
     if not explicit:
         team = commands.add_parser(
-            "team", help="start shared history for a publisher and reviewer"
+            "team", help="initialize a team or change publishers"
         )
-        team.add_argument("action", choices=("init",))
-        team.add_argument(
-            "--publisher", required=True, type=_public_key, help=_AUTHOR_HELP
+        actions = team.add_subparsers(dest="action", required=True)
+        init = actions.add_parser("init", help="start shared history")
+        init.add_argument(
+            "--publisher",
+            required=True,
+            action="append",
+            type=_public_key,
+            help="publisher's Ed25519 public key or OpenSSH .pub file (repeat for each publisher)",
         )
-        team.add_argument(
+        init.add_argument(
             "--reviewer", required=True, type=_public_key, help=_AUTHOR_HELP
         )
-        team.add_argument(
+        init.add_argument(
             "--root", type=_public_key, help="authority signing key (default: reviewer)"
         )
-        team.add_argument(
-            "--signer-socket",
-            required=True,
-            type=Path,
-            help="SSH agent holding the authority key",
-        )
+        for action, help_text in (
+            ("add", "authorize one publisher"),
+            ("revoke", "remove one publisher's authorization"),
+        ):
+            update = actions.add_parser(action, help=help_text)
+            update.add_argument(
+                "--publisher", required=True, type=_public_key, help=_AUTHOR_HELP
+            )
+        for action_parser in actions.choices.values():
+            action_parser.add_argument(
+                "--signer-socket",
+                required=True,
+                type=Path,
+                help="absolute SSH agent socket holding the authority key",
+            )
         invite = commands.add_parser(
             "invite",
             help="offer the current accepted history and print its clone trust reference",
@@ -240,6 +254,11 @@ def configure[P: argparse.ArgumentParser](
         "--policy",
         type=RecordId.from_hex,
         help="independently pinned policy for governed history",
+    )
+    receive.add_argument(
+        "--trust",
+        type=CloneReference.parse,
+        help="receive an invitation into this checkout using its independently delivered trust reference",
     )
     accept = commands.add_parser(
         "workflow-accept" if explicit else "accept",
@@ -383,6 +402,31 @@ def _provider(args: argparse.Namespace) -> ExternalEd25519Signer:
 def _receive(
     store: ReferenceWorkflowStore, args: argparse.Namespace
 ) -> dict[str, object]:
+    if args.trust is not None:
+        if (
+            args.history
+            or args.incremental
+            or any(
+                pin is not None
+                for pin in (args.root, args.record, args.epoch, args.policy)
+            )
+        ):
+            raise ValueError(
+                "use --trust by itself for invitation pins and history mode"
+            )
+        pins = args.trust
+        require(
+            pins.repository == args.repository,
+            Code.INTEGRITY,
+            "trust reference is for another repository",
+        )
+        args.history = args.incremental = True
+        args.root, args.record, args.epoch, args.policy = (
+            pins.root,
+            pins.record,
+            pins.epoch,
+            pins.policy,
+        )
     online = args.source.startswith("https://")
     if not online and ("://" in args.source or args.ca_file is not None):
         raise ValueError("use an HTTPS URL for network receipt")
@@ -690,10 +734,25 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     with store_type.open(args.store, args.repository) as store:
         if args.command == "team":
             if not isinstance(store, GovernedWorkflowStore):
-                raise ValueError("team init requires a governed workspace")
+                raise ValueError("team requires a governed workspace")
+            if args.action != "init":
+                root = store._trust().bundle.trusted_root
+                add = args.action == "add"
+                policy, changed = store.change_publisher(
+                    args.publisher, ssh_agent_signer(args.signer_socket, root), add=add
+                )
+                return {
+                    "status": ("PublisherAdded" if add else "PublisherRevoked")
+                    if changed
+                    else "PublisherUnchanged",
+                    "authorized": add,
+                    "publisher": openssh_fingerprint(args.publisher),
+                    "epoch": policy.roster.epoch.hex(),
+                    "policy": policy.identity.hex(),
+                }
             root = args.root or args.reviewer
             basis, policy = store.initialize_team(
-                args.publisher,
+                tuple(args.publisher),
                 args.reviewer,
                 ssh_agent_signer(args.signer_socket, root),
             )

@@ -6,6 +6,8 @@ import signal
 
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
+from yeokcham.authority_bundle import Permission
+from yeokcham.errors import ContentError
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
 from yeokcham.identities import RepositoryId
 from yeokcham.object_files import StoreError
@@ -97,3 +99,78 @@ def test_two_initializers_cannot_replace_each_others_team(tmp_path):
         assert writer.accepted() == basis
         with writer._metadata._connection() as db:
             assert writer._policy(db, writer._authority(db)) == policy
+
+
+@pytest.mark.parametrize("phase", ["before-commit", "committed"])
+def test_publisher_revocation_is_atomic_and_replayable(tmp_path, phase):
+    path = tmp_path / "db"
+    root = external_signer(tmp_path / "root")
+    revoked, retained, reviewer = b"a" * 32, b"b" * 32, b"r" * 32
+    with GovernedWorkflowStore.initialize(path, REPO) as writer:
+        with pytest.raises(ContentError, match="distinct Ed25519 keys"):
+            writer.initialize_team((revoked, revoked), reviewer, root)
+        with pytest.raises(ContentError, match="distinct Ed25519 keys"):
+            writer.initialize_team((revoked, reviewer), reviewer, root)
+        basis, initial = writer.initialize_team((revoked, retained), reviewer, root)
+        assert writer.initialize_team((retained, revoked), reviewer, root) == (
+            basis,
+            initial,
+        )
+        with pytest.raises(ContentError, match="publisher-only"):
+            writer.change_publisher(reviewer, root, add=False)
+        with pytest.raises(ContentError, match="pinned authority signer"):
+            writer.change_publisher(
+                revoked, external_signer(tmp_path / "other"), add=False
+            )
+
+    def interrupted():
+        def stop(event):
+            if event == "team-membership-" + phase:
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        with GovernedWorkflowStore.open(path, REPO) as writer:
+            writer._metadata.fault = stop
+            writer.change_publisher(revoked, root, add=False)
+
+    child = multiprocessing.get_context("fork").Process(target=interrupted)
+    child.start()
+    child.join(30)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("interrupted membership change timed out")
+    assert child.exitcode == -signal.SIGKILL
+
+    with GovernedWorkflowStore.open(path, REPO) as writer:
+        committed = phase == "committed"
+        with writer._metadata._connection() as db:
+            trust = writer._authority(db)
+            assert trust.generation == int(committed)
+            visible = writer._policy(db, trust)
+            assert (revoked in dict(visible.roster.devices)) != committed
+        updated, changed = writer.change_publisher(revoked, root, add=False)
+        trust = writer._trust().bundle
+        assert changed != committed
+        assert updated.parent == initial.identity
+        assert updated.roster.epoch == trust.heads[0]
+        assert revoked not in dict(updated.roster.devices)
+        assert writer.change_publisher(revoked, root, add=False) == (updated, False)
+        assert writer.initialize_team((retained, revoked), reviewer, root) == (
+            basis,
+            initial,
+        )
+        with pytest.raises(ContentError, match="no exact authority grant"):
+            trust.admission_key(updated.roster.epoch, revoked, Permission.PUBLISH)
+        assert (
+            trust.historical_key(initial.roster.epoch, revoked, Permission.PUBLISH)
+            == revoked
+        )
+        assert (
+            trust.admission_key(updated.roster.epoch, retained, Permission.PUBLISH)
+            == retained
+        )
+        restored, changed = writer.change_publisher(revoked, root, add=True)
+        assert changed and restored.parent == updated.identity
+        assert writer.change_publisher(revoked, root, add=True) == (restored, False)
+        assert restored.roster.devices == initial.roster.devices
+        assert writer.accepted() == basis

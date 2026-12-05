@@ -104,6 +104,7 @@ Write = Literal[
     "workflow-checkout",
     "workflow-seed",
     "team-init",
+    "team-membership",
     "workflow-reserve",
     "workflow-publish",
     "workflow-receive",
