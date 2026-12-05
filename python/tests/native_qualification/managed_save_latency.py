@@ -49,7 +49,7 @@ def wait_for(child, predicate):
     raise RuntimeError("the expected service event is missing")
 
 
-def measure(base, setup_timeout):
+def measure(base, setup_timeout, spaces):
     projects, runtime = (base / name for name in ("projects", "runtime"))
     for directory in (projects, runtime):
         directory.mkdir(mode=0o700)
@@ -78,7 +78,30 @@ def measure(base, setup_timeout):
         check=True,
         timeout=setup_timeout,
     )
-    assert json.loads(initialized.stdout)["result"]["state"] == expected(rows)
+    initial_state = expected(rows)
+    initial = json.loads(initialized.stdout)
+    assert initial["result"]["state"] == initial_state
+    projects_by_space = {initial["space"]: work}
+    if spaces == 2:
+        other = projects / "other"
+        attached = subprocess.run(
+            [
+                *command,
+                "attach",
+                str(other),
+                "--from",
+                initial["result"]["reference"],
+                "--json",
+            ],
+            cwd=projects,
+            env=environment,
+            capture_output=True,
+            check=True,
+            timeout=setup_timeout,
+        )
+        second = json.loads(attached.stdout)
+        projects_by_space[second["result"]["space"]] = other
+        assert len(projects_by_space) == spaces
     with subprocess.Popen(
         [*command, "service-run", "--runtime-dir", str(runtime)],
         cwd=work,
@@ -87,24 +110,36 @@ def measure(base, setup_timeout):
         bufsize=0,
     ) as child:
         try:
-            checked = wait_for(child, lambda event: event["status"] == "Checked")
-            assert checked["last_state"] == expected(rows)
-            wait_for(child, lambda event: event["status"] == "Ready")
+
+            def initialized_all(event):
+                if event["status"] == "Checked":
+                    assert event["space"] in projects_by_space
+                    assert event["last_state"] == initial_state
+                return event["status"] == "Ready"
+
+            assert wait_for(child, initialized_all)["spaces"] == spaces
             samples = []
             for sequence, (body, state) in enumerate(edits, 1):
-                (work / "f00000").write_bytes(body)
-                start = time.monotonic()
-                checked = wait_for(
-                    child,
-                    lambda event, sequence=sequence: event.get("last_save") == sequence,
-                )
-                elapsed = time.monotonic() - start
-                assert checked["last_state"] == state
-                samples.append(elapsed)
-                print(
-                    json.dumps({"save": sequence, "seconds": elapsed, "state": state}),
-                    flush=True,
-                )
+                starts = {}
+                for space, project in projects_by_space.items():
+                    (project / "f00000").write_bytes(body)
+                    starts[space] = time.monotonic()
+                while starts:
+                    checked = wait_for(
+                        child,
+                        lambda event, sequence=sequence, starts=starts: (
+                            event.get("last_save") == sequence
+                            and event["space"] in starts
+                        ),
+                    )
+                    space = checked["space"]
+                    elapsed = time.monotonic() - starts.pop(space)
+                    assert checked["last_state"] == state
+                    samples.append(elapsed)
+                    sample = {"save": sequence, "seconds": elapsed, "state": state}
+                    if spaces > 1:
+                        sample["space"] = space
+                    print(json.dumps(sample), flush=True)
             return samples
         finally:
             child.terminate()
@@ -127,6 +162,7 @@ def main():
         metavar="SECONDS",
         help="deadline for cold initialization before timing any edits (default: 180)",
     )
+    parser.add_argument("--spaces", type=int, choices=(1, 2), default=1)
     arguments = parser.parse_args()
     if arguments.setup_timeout <= 0:
         parser.error("--setup-timeout must be a positive number of seconds")
@@ -145,14 +181,15 @@ def main():
                 "files": FILES,
                 "bytes": BYTES,
                 "trials": TRIALS,
+                "spaces": arguments.spaces,
                 "setup_timeout_seconds": arguments.setup_timeout,
             }
         ),
         flush=True,
     )
     with TemporaryDirectory(prefix="managed-save-", dir=arguments.scratch) as scratch:
-        samples = measure(Path(scratch), arguments.setup_timeout)
-    p95 = sorted(samples)[math.ceil(0.95 * TRIALS) - 1]
+        samples = measure(Path(scratch), arguments.setup_timeout, arguments.spaces)
+    p95 = sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
     print(
         json.dumps(
             {
