@@ -135,6 +135,8 @@ yeokcham-v2 receive ../notes.offer --record "$REVISION"
 ```
 
 Run the first command on the sender and the second on the receiving peer.
+The `share --offer` path is one revision file. The `invite` command
+produces a directory containing accepted history for `clone`.
 Each new share starts an independent Topic from the sender's local accepted
 version. Private unselected files stay local. Receipt leaves the recipient's
 working files and accepted history in place. Use `workflow-reserve` when
@@ -153,10 +155,20 @@ yeokcham-v2 preview "$REVISION" --author "$ACCEPTOR" --write-intent ../accept.in
 yeokcham-v2 accept ../accept.intent --signer-socket "$SSH_AUTH_SOCK" --key accept-note
 ```
 
-Supply multiple record IDs to preview a combined selection. Read the text
-patches, binary identities or conflicting paths. A preview can show the patch
-while review is still required before acceptance. For large selections, continue
-with `--after-path-hex` as in `diff`. An unresolved selection or outstanding
+To review multiple revisions together, preview their record IDs and repeat
+`--select` for each ID in that same selection. Export the intent for the
+same IDs after approval, then accept the intent as shown above.
+
+```sh
+yeokcham-v2 preview "$FIRST" "$SECOND"
+yeokcham-v2 review approve --select "$FIRST" --select "$SECOND" \
+  --author "$REVIEWER" --signer-socket "$SSH_AUTH_SOCK"
+yeokcham-v2 preview "$FIRST" "$SECOND" --author "$ACCEPTOR" --write-intent ../accept.intent
+```
+
+Read the text patches, binary identities or conflicting paths. A preview can
+show the patch while review is still required before acceptance. For large
+selections, continue with `--after-path-hex` as in `diff`. An unresolved selection or outstanding
 required review produces no acceptance file. Authors cannot count toward
 their own required approvals. The file contains exactly the previewed signing bytes and can be exported again to the
 same path if identical. Acceptance revalidates the parent, authorization and review

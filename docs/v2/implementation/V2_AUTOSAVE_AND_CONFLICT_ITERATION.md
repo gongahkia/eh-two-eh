@@ -112,3 +112,29 @@ build passed.
 The implementation commits cover status freshness (`57caff3`), closure
 verification (`a4a5d95`), conflict guidance (`0e7d399`) and acceptance
 replay wording (`0a51a5e`).
+
+## Follow-up blind team workflow
+
+Four independent low-reasoning agents used the quickstart, workflow guide
+and human CLI on the same Linux/Btrfs host. The first installed the offline
+wheel of `2659795`, initialized a populated private project and issued a
+separate trust reference for its empty shared history. Two agents cloned
+that repository into separate Stores, then worked concurrently on release
+notes and a setup checklist. They used the same authorized publisher key.
+Each published one finished file from a private Save and retained a draft.
+
+The reviewer received both offers, previewed and approved the combined
+selection, and accepted it once. An independent verification clone
+contained exactly the two finished files, byte-for-byte equal to the
+original submissions. The three private drafts and the operator's initial
+planning file stayed in their respective workspaces. All five Spaces
+shared one repository identity. The handoffs used local files on the same
+host.
+
+The reviewer successfully inferred the repeated `--select` syntax. One
+contributor expected its revision offer to be a directory. The guide now
+shows how to approve multiple revisions and distinguishes the invitation
+directory from the single revision file. The reviewer's first verification
+clone refused an invitation containing a carriage return introduced by
+the trial's terminal wrapper. The unwrapped CLI emitted the identical
+reference with LF line endings. [Sharing and review guide](../CLI_WORKFLOWS.md#share-paths-from-a-save)

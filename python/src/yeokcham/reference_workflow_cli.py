@@ -265,7 +265,13 @@ def configure[P: argparse.ArgumentParser](
     )
     review.add_argument("decision", type=DecisionKind, choices=tuple(DecisionKind))
     target = review.add_mutually_exclusive_group(required=True)
-    target.add_argument("--select", action="append", type=RecordId.from_hex)
+    target.add_argument(
+        "--select",
+        action="append",
+        type=RecordId.from_hex,
+        metavar="RECORD",
+        help="repeat once for each record in the selection you previewed",
+    )
     target.add_argument(
         "--reconcile",
         type=Path,
