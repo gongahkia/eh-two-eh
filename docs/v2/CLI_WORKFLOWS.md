@@ -324,7 +324,11 @@ stay in their original checkout. Use `clone` to open those accepted files
 in a new checkout. If several accepted heads have diverged, run `reconcile`.
 
 Once the local accepted record is current, receive or preview the candidate
-as usual.
+as usual. If the preview reports that the proposal uses a different base,
+give the publisher an invitation for the current record. They can
+[carry the selected edits](#carry-selected-private-edits-onto-a-newer-version)
+into a fresh checkout and share them with a new request key. Use the new
+revision ID for review.
 
 ```sh
 yeokcham-v2 preview "$REVISION"

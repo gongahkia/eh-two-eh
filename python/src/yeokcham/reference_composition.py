@@ -127,10 +127,7 @@ def compose_selection(
             and basis.kind is BasisKind.ACCEPTED
             and basis != parent
         ):
-            reason = (
-                "This revision starts from a different accepted record. Ask its publisher "
-                "to clone the current invitation and share the change with a new request key."
-            )
+            reason = "This proposal uses a different base. Ask the publisher to carry it forward."
         return SelectionPreview(
             parent,
             selected,

@@ -293,7 +293,7 @@ def _direct_target(current: VerifiedBasis, candidate: SignedCandidate) -> _Revie
     require(
         candidate.intent.basis == current,
         Code.INTEGRITY,
-        "review needs exact current accepted parent",
+        "Proposal base differs from current history. Run preview for next steps.",
     )
     return _ReviewTarget(
         current.repository,
