@@ -81,6 +81,11 @@ action, and 2 for invalid CLI syntax. A read such as `status` can succeed
 and report a blocked operation. Explicit invocations with `--store`,
 `--repository` and no `--json` retain their original output.
 
+For `status --json`, `pending_saves` counts incomplete Save requests.
+Use `working_state` to tell whether the working files match the current
+Save. `unknown` means the comparison could not finish. A successful status
+query can report `managed.status` as `Blocked`.
+
 Human output uses color on an interactive terminal unless `NO_COLOR` is set
 or `TERM=dumb`. Layout uses the terminal width. Exact IDs and references
 stay copyable as single tokens. `--json` carries the exact unified patch

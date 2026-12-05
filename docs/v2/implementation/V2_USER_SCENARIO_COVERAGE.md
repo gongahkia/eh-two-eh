@@ -397,6 +397,53 @@ Save 1. A separate agent recovered Save 1 into fresh local state using
 its pins and offline recovery key. The original checkout retained both
 later edits. [Recovery guide](../CLI_WORKFLOWS.md#check-a-backup-or-an-interrupted-restore)
 
+### Shift handoff with a full backup destination
+
+The harbor dispatch fixture started with 37 reviewed acceptances, 45
+shared files and separate Stores and signing identities for the
+contributors and reviewers. Fresh participants received their role, the
+public guides and ordinary invitations or handoffs. A first-time dock
+coordinator used the foreground watcher and recovered their place after
+stopping and restarting it. A later participant worked through a blocked
+scan caused by a named pipe. The prior durable Save remained readable
+while the second edit was on disk, and the watcher captured the edit after
+the pipe was removed. Both runs used automatic Saves for their edits.
+
+The first dock proposal was signed against an older accepted record and
+review refused it. A successor used the current invitation to carry only
+`dock.md` forward, prepared a new handoff, and left the old checkout and
+private note byte-identical. The signing desk published the new proposal
+and the lead accepted it. The CLI now points stale proposal reviews to
+that carry workflow.
+
+The stock coordinator's archive covered Save 1 at the start of the
+outage. An unavailable destination left a request Prepared at Save 2
+while work continued through Save 12. The same retry then hit real
+`ENOSPC` on a 96 KiB temporary filesystem inside a disposable mount
+namespace. No partial archive was published and status still showed
+coverage through Save 1. Restoring the destination and replaying the exact
+request verified coverage through Save 2. A new request covered Save 12.
+The operator used independently pinned recovery material to recover
+each Save with fresh state. A fresh participant matched the resulting
+checkouts to the receipts and verified when the temperature-logger
+instruction appeared. The archive excluded the later unsaved note.
+
+The original lead's signing agent was stopped after the turnover
+invitation. The relief reviewer used its trust file, found the departed
+publisher's retained amber-label proposal in the inbox, and identified the
+exact signed catch-up needed before reviewing the stock proposal. The
+operator signed using the relief key. Acceptance kept white labels,
+retained the dock change and included only the requested inventory patch.
+The earlier proposal stayed inspectable and the reviewer's note remained
+byte-identical. The last invitation used the relief reviewer's key.
+
+A fresh recipient used the built wheel, its own Store and the public
+guide at 80 columns with color disabled. The pinned clone verified Dock 4,
+white labels and the exact inventory line. Only the accepted files
+arrived. The recipient made a private Save containing a new note, then
+previewed a return to the original Save and left the restore unapplied.
+The recipient needed no command retries.
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
@@ -422,7 +469,7 @@ later edits. [Recovery guide](../CLI_WORKFLOWS.md#check-a-backup-or-an-interrupt
 | Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Two isolated Stores independently accepted conflicting changes and verified an independently approved join. [Carry and reconnect pilot](#carry-and-reconnect-pilot) · [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
 | Back up, recover an exact Save on a clean device, or use incorrect pins | Fresh recipients recovered exact private bytes. In the outage trial, local recovery kept edits without a new archive receipt, while a fresh Store recovered the earlier covered Save. Lost recovery material and long-term retention still warrant a pilot. [Outage trial](#restore-interruption-during-a-backup-outage) · [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
 | Recover a snapshot displaced by restore, quarantine it or purge native data | Guest tests verified archive-backed retirement, explicit quiescence and interruption replay. Tests cover missing archive contents and a changed stage. [Purge tests](../../../python/tests/test_restore_stage_retirement.py) |
-| Continue everyday work for a week with several separately authorized agents | Open. A pilot should record retries, manual trust handoffs, misread status, publisher offboarding and recovery attempts during ordinary work. |
+| Continue everyday work across shifts with separately authorized participants | A one-machine pilot exercised watcher interruption, a stale dock proposal, a full archive destination, offboarding and a reviewer handoff. A live week of ordinary work remains open. [Shift handoff](#shift-handoff-with-a-full-backup-destination) |
 
 The one-machine pilot demonstrates exchange, review and offboarding under
 the supported Linux profile. During ordinary team use, measure whether

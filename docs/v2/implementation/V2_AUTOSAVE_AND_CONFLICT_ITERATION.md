@@ -170,6 +170,45 @@ passed in a separate non-parallel rerun. The cause of the worker exit
 was unverified. Lint, formatting, strict type and documentation link
 checks passed.
 
+### Reference and simultaneous Save checks
+
+The follow-up used the same x86-64 Btrfs `noatime` profile with CPython
+3.14.8, SQLite 3.54.0 and an Intel Core i7-1355U. The watcher uses typed
+Linux calls for native opens and bounded positional reads for Store
+frames. Both native passes, the binding recheck and complete durable
+closure verification still run. In six microbenchmark samples per
+revision, each measuring 80,000 warm reads of a 10,489-byte frame, median
+process CPU time for that loop was 0.427 s before the change and 0.167 s
+after it. The run order was before, after, after, before.
+
+The reference uses 12 successive edits in one Space. The added load trial
+uses two Spaces in the same Store, each with 10,000 files totaling 100 MiB.
+It writes one edit in each Space before waiting for the pair of durable
+receipts. Both Space IDs and all 24 States must match the fixture before
+reporting latency. The two compiler jobs run outside the workspaces.
+
+| Run | Receipts | Median | p95 |
+| --- | ---: | ---: | ---: |
+| Previous code, simultaneous edits with compilers, first run | 24 | 6.679 s | 8.078 s |
+| Updated code, simultaneous edits with compilers | 24 | 3.632 s | 4.241 s |
+| Previous code, simultaneous edits with compilers, repeat | 24 | 3.348 s | 4.285 s |
+| Updated code, single-Space reference | 12 | 1.990 s | 2.007 s |
+
+The first baseline overlapped automated pilot seeding and some focused
+tests. The compiler setup stayed the same for the repeat. The repeat
+confirms that the earlier baseline overstates the gain attributable to
+the code. Sustained build load across machines remains unqualified.
+
+Run the [native latency fixture](../../../python/tests/native_qualification/managed_save_latency.py)
+with an existing private scratch directory under `/home`. Add `--spaces 2`
+for simultaneous edits. The process emits JSON lines with per-Save timing,
+the verified State and, in the two-Space run, the Space ID.
+
+The full native suite with Git and Jujutsu 0.46.0 on the path passed all
+1,451 tests. Its seven warnings were CPython deprecation warnings from
+fork-based interruption fixtures. Ruff, strict mypy, documentation links,
+workflow checks, and the wheel build also passed.
+
 
 ## Conflict and acceptance trials
 
