@@ -143,6 +143,11 @@ def test_carry_conflicts_and_clean_edits_between_exact_saves(tmp_path):
     preview = result(root, state, *command, *choices)
     human = invoke(root, state, *command, *choices).stdout
     assert b"private last" in human and preview["state"].encode() in human
+    page = result(root, state, *command, *choices, "--limit", "1")
+    cursor = page["comparison"]["next_after_path_hex"]
+    tail = result(root, state, *command, *choices, "--after-path-hex", cursor)
+    assert [change["path"] for change in tail["comparison"]["changes"]] == ["story"]
+    assert tail["state"] == page["state"] == preview["state"]
     assert [change["path"] for change in preview["comparison"]["changes"]] == [
         "delete",
         "story",

@@ -346,7 +346,11 @@ def _parser(
         )
         carry.add_argument("source", type=SaveReference.parse, metavar="SOURCE_SAVE")
         carry.add_argument(
-            "--onto", required=True, type=SaveReference.parse, metavar="TARGET_SAVE"
+            "--onto",
+            required=True,
+            type=SaveReference.parse,
+            metavar="TARGET_REFERENCE",
+            help="exact yc2 Save reference printed by clone or history",
         )
         carry.add_argument(
             "--base",
@@ -385,6 +389,15 @@ def _parser(
             type=SnapshotId.from_hex,
             metavar="STATE",
             help="exact result printed by the preview; required with --to",
+        )
+        carry.add_argument(
+            "--limit", default=1000, type=int, help="changes per preview page"
+        )
+        carry.add_argument(
+            "--after-path-hex",
+            default=(),
+            type=diff_cursor,
+            help="resume a preview at its exact next-page cursor",
         )
     for sub in dict.fromkeys(commands.choices.values()):
         sub.add_argument(
@@ -1343,7 +1356,12 @@ def _carry(args: argparse.Namespace) -> JsonLine:
                 "status": "CarryPreview",
                 "state": plan.state.hex(),
                 "comparison": compare_observed_states(
-                    reader, args.onto.state, plan.state, resolve, 1000, ()
+                    reader,
+                    args.onto.state,
+                    plan.state,
+                    resolve,
+                    args.limit,
+                    args.after_path_hex,
                 ),
             }
     if args.confirm != plan.state:

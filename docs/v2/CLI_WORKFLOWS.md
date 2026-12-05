@@ -65,6 +65,8 @@ work from a separate checkout and resolve the filesystem layout yourself.
 
 Repeat the preview with the same references, paths and choices, adding
 `--to DIRECTORY --confirm STATE` with the **Carry result** from the preview.
+If the preview prints a next-page cursor, use `--after-path-hex` to read
+the remaining changes before confirming.
 Use a new directory below a private parent. Save #0 records the target
 version. If the result changes it, Save #1 records the carried edits.
 Both original checkouts stay in place. You can inspect the new Save or
