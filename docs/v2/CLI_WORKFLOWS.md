@@ -116,7 +116,7 @@ directory.
 Start with `yeokcham-v2 init` in the existing project. Save 0 can contain
 private files. Obtain an OpenSSH Ed25519 public key from each person and
 verify whose key it is. Each publisher can share selected paths. The
-designated reviewer can also accept and sign invitations. The policy
+designated reviewers can also accept and sign invitations. The policy
 requires approval from one enrolled person who did not author any selected
 revision.
 
@@ -132,8 +132,8 @@ yeokcham-v2 invite ../history-offer --author ./reviewer.pub --signer-socket "$SS
 Repeat `--publisher KEY.pub` for each publisher, using a distinct key each time.
 The initial shared tree is empty, even if the project already has private
 Saves. Repeating setup with the same keys returns the original genesis and
-preserves later accepted work. By default the reviewer also signs the
-authority and review policy. To use a separate authority key, add
+preserves later accepted work. By default the first reviewer also signs
+the authority and review policy. To use a separate authority key, add
 `--root ./authority.pub` to `team init` and use its agent for that command.
 For custom grants, multi-device identities or a deliberately populated
 public genesis, the advanced `workflow-pin-authority`, `workflow-seed`

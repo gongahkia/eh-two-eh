@@ -339,6 +339,64 @@ lock long enough for separate `init` test subprocesses to hit their
 passed. The large setup time, checkout materialization time and warm Save
 latency are separate measurements. [Automatic Save benchmark fixture](../../../python/tests/native_qualification/managed_save_latency.py)
 
+## Concurrent checkout and reviewer turnover pilot
+
+The attachment lock now covers stage ownership and final placement.
+Initial adoption scans, durable object publication, seeded file copying,
+and final verification can overlap work in unrelated projects. A private
+checkout's reserved marker is in place before any project files are
+copied. A regression held seeded copying open, verified that another
+Store could initialize an unrelated project, and checked that the stage
+itself refused adoption. The existing overlapping-root tests still
+require one successful placement. [Adoption tests](../../../python/tests/test_attachment_adoption.py) · [Seeded checkout tests](../../../python/tests/test_managed_checkout.py)
+
+On qualified Linux/Btrfs, a controlled three-second pause in adoption
+preparation delayed an unrelated `init` for 3.81 seconds before this
+change. The same command completed in 1.33 seconds after it. In a second
+paired run with 4,000 distinct files and 62.5 MiB, an unrelated `init`
+started when the larger project's first scan reached object publication.
+It completed in 36.44 seconds before the change and 1.35 seconds after
+it. Both project sizes produced identical snapshots across the two
+versions. The native suite was running for part of this pair, so the
+reported times are individual contention samples. They measure the small
+command's elapsed time and leave Automatic Save latency as a separate
+measurement.
+
+Three isolated Stores on one host accepted Friday, Thursday and Wednesday
+from one common base. Each used a distinct accepting key. The authority
+operator replaced the third reviewer while that Store was disconnected.
+The original invitation was refused by the updated peer. The returning
+peer verified the membership invitation while keeping its own accepted
+record and unsaved work. Its retired reviewer could no longer sign a new
+invitation after refresh. The incoming reviewer reissued the historical
+record with current authority. All three Stores then knew all three
+heads. A fresh agent prepared the Friday selection. Independent approval,
+acceptance, receipt replay and a fresh recipient verified Friday and all
+three disjoint station checks. Original working files were byte-identical.
+[Reviewer replacement guide](../CLI_WORKFLOWS.md#replace-an-accepting-reviewer)
+
+The blind inbox operator distinguished the unsigned handoff that needed
+preparing again from the published revision blocked on reconciliation.
+Both previews remained available for inspection. Six independent
+low-reasoning agent sessions across the team and recovery exercises
+used the CLI, the guides and ordinary handoff materials. Relative,
+traversing, and out-of-scope state paths still caused retries. The guide
+now states the supported canonical state path more directly.
+[Inbox guide](../CLI_WORKFLOWS.md#resume-signing-and-review-with-the-inbox)
+
+### Restore interruption during a backup outage
+
+A restore process was killed after its first file move. The fixture then
+wrote two later private edits and left the newer archive destination
+disconnected. A fresh agent used the original confirmation to recheck
+the interrupted restore. The application paused. An exact keep-current
+preview and confirmation completed recovery as private Save 3. Every
+working file matched its pre-recovery checksum. `backup status` reported
+the pending backup for Save 2 and the last verified archive covering
+Save 1. A separate agent recovered Save 1 into fresh local state using
+its pins and offline recovery key. The original checkout retained both
+later edits. [Recovery guide](../CLI_WORKFLOWS.md#check-a-backup-or-an-interrupted-restore)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
@@ -359,10 +417,10 @@ latency are separate measurements. [Automatic Save benchmark fixture](../../../p
 | Share only chosen paths or intentionally remove a path | Prior collaboration and projection tests cover selected paths and explicit deletion. The distinct-key trial kept private notes out of the accepted checkout. [Projection tests](../../../python/tests/test_public_projection.py) |
 | Receive the wrong artifact, corrupt material, a stale proof or a duplicate | Unit and integration tests cover pinned receipt, tampering and immutable replay. The distinct-key trial verified wrong revision IDs and attempted authority rollback. [Incremental history tests](../../../python/tests/test_reference_incremental.py) · [Authority tests](../../../python/tests/test_authority_bundle.py) |
 | Receive or publish through a remote connection | The one-machine pilot interrupted a pinned HTTPS transfer between isolated Stores and verified byte-level reuse on retry. Wide-area latency and independent trust delivery remain unqualified. [Carry and reconnect pilot](#carry-and-reconnect-pilot) |
-| Use different publisher keys and remove one while a revision is in flight | The trials cover ordinary onboarding and publisher offboarding, attribution, a retained publisher, an ungranted key, and a separate reviewer. |
+| Rotate signing roles during offline work | A three-Store pilot exercised independent accepting keys, reviewer replacement with the authority key present, refusal of an old trust proof and reissue of the original accepted record under current authority. [Turnover pilot](#concurrent-checkout-and-reviewer-turnover-pilot) |
 | Approve, self-approve, withdraw or block | Independent approval and the self-approval refusal to satisfy policy were exercised in the trial. Withdrawal, blockers and renewed eligibility have targeted tests. A human review-policy recovery drill remains open. [Review workflow tests](../../../python/tests/test_review_workflow.py) |
 | Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Two isolated Stores independently accepted conflicting changes and verified an independently approved join. [Carry and reconnect pilot](#carry-and-reconnect-pilot) · [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
-| Back up, recover an exact Save on a clean device, or use incorrect pins | A fresh guest and a separate blind reviewer recovered private bytes. A wrong manifest pin left the clean Store absent. Lost recovery material and long-term retention with real operator practice still warrant a pilot. [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
+| Back up, recover an exact Save on a clean device, or use incorrect pins | Fresh recipients recovered exact private bytes. In the outage trial, local recovery kept edits without a new archive receipt, while a fresh Store recovered the earlier covered Save. Lost recovery material and long-term retention still warrant a pilot. [Outage trial](#restore-interruption-during-a-backup-outage) · [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
 | Recover a snapshot displaced by restore, quarantine it or purge native data | Guest tests verified archive-backed retirement, explicit quiescence and interruption replay. Tests cover missing archive contents and a changed stage. [Purge tests](../../../python/tests/test_restore_stage_retirement.py) |
 | Continue everyday work for a week with several separately authorized agents | Open. A pilot should record retries, manual trust handoffs, misread status, publisher offboarding and recovery attempts during ordinary work. |
 
