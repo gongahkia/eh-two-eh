@@ -20,6 +20,7 @@ from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowSto
 from .identities import RecordId, RepositoryId, WorkspaceId
 from .object_files import StoreError, checked_path, private_stat
 from .observation import _components, _fd, _stamp
+from .publication_reference import PublicationReference
 from .reference_incremental_io import open_incremental
 from .save_reference import SaveReference, verify_reference
 
@@ -165,6 +166,12 @@ def for_save(reference: SaveReference) -> Context:
     _require_store(context)
     with GovernedWorkflowReader.open(context.store, context.repository) as reader:
         verify_reference(reader, reference)
+    return context
+
+
+def for_publication(reference: PublicationReference) -> Context:
+    context = Context(Path.cwd(), reference.repository, reference.space)
+    _require_store(context)
     return context
 
 

@@ -535,7 +535,25 @@ def human(
                     "Accepted shared record", result["record"], terminal
                 )
                 yield from _identity("Accepted snapshot", result["state"], terminal)
-        case "share":
+        case "share" if result["status"] == "PublicationPrepared":
+            yield "Prepared a publication for signing."
+            yield from _identity(
+                "Publication reference", result["publication_reference"], terminal
+            )
+            yield from terminal.wrap(
+                "Give this reference to the signer. Run yeokcham-v2 publish REFERENCE to inspect it."
+            )
+        case "publish" if result["status"] == "PublicationPreview":
+            yield "Prepared publication against its exact base."
+            yield from _identity("Based on accepted record", result["basis"], terminal)
+            yield from _identity("Projected snapshot", result["state"], terminal)
+            yield from _identity("Signing key", result["author_fingerprint"], terminal)
+            yield from _identity("Authority epoch", result["epoch"], terminal)
+            yield from _render_changes(cast(Fields, result["comparison"]), terminal)
+            yield from terminal.wrap(
+                "To sign this publication, run yeokcham-v2 publish with the same reference and --signer-socket."
+            )
+        case "share" | "publish":
             yield "Published for review."
             yield from _identity("Record", result["record"], terminal)
             yield from _identity("Based on accepted record", result["basis"], terminal)

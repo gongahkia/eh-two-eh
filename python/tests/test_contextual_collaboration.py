@@ -217,3 +217,147 @@ def test_reject_malformed_openssh_public_keys(tmp_path):
         path.write_bytes(raw)
         with pytest.raises(ValueError):
             _public_key(str(path))
+
+
+def test_publication_handoff_inspects_and_signs_the_exact_prepared_save(tmp_path):
+    work, _, state = project(tmp_path)
+    checklist = work / "checklist.txt"
+    checklist.write_text("Confirm packaging.\n")
+    (work / "private.txt").write_text("Private customer notes.\n")
+    result(work, state, "init")
+    review_dir = tmp_path / "reviewer"
+    review_dir.mkdir()
+    with signer(tmp_path) as (socket, _), signer(review_dir) as (review_socket, _):
+        author = str(tmp_path / "signer.pub")
+        reviewer = str(review_dir / "signer.pub")
+        result(
+            work,
+            state,
+            "team",
+            "init",
+            "--publisher",
+            author,
+            "--reviewer",
+            reviewer,
+            "--signer-socket",
+            str(review_socket),
+        )
+        args = (
+            "share",
+            "0",
+            "checklist.txt",
+            "--author",
+            author,
+            "--key",
+            "initial-checklist",
+            "--prepare",
+        )
+        prepared = result(work, state, *args)
+        reference = prepared["publication_reference"]
+        assert prepared["status"] == "PublicationPrepared"
+        assert result(work, state, *args) == prepared
+
+        # The signer can inspect from outside the author's checkout.
+        preview = result(tmp_path, state, "publish", reference)
+        assert preview["status"] == "PublicationPreview"
+        assert [change["path"] for change in preview["comparison"]["changes"]] == [
+            "checklist.txt"
+        ]
+        assert "+Confirm packaging.\n" in preview["comparison"]["changes"][0]["patch"]
+        fingerprint = subprocess.check_output(
+            ["ssh-keygen", "-lf", author], timeout=5
+        ).split()[1]
+        assert preview["author_fingerprint"] == fingerprint.decode()
+
+        offer = tmp_path / "checklist.offer"
+        refused = invoke(
+            tmp_path, state, "publish", reference, "--offer", str(offer), code=1
+        )
+        assert b"--offer requires --signer-socket" in refused.stderr
+        forged = reference[:-1] + ("0" if reference[-1] != "0" else "1")
+        failure = invoke(
+            tmp_path,
+            state,
+            "publish",
+            forged,
+            "--signer-socket",
+            str(socket),
+            "--offer",
+            str(offer),
+            "--json",
+            code=1,
+        )
+        assert json.loads(failure.stderr)["code"] == "IntegrityFailure"
+        wrong_agent = invoke(
+            tmp_path,
+            state,
+            "publish",
+            reference,
+            "--signer-socket",
+            str(review_socket),
+            "--offer",
+            str(offer),
+            code=1,
+        )
+        assert b"SSH signer refused" in wrong_agent.stderr
+        assert not offer.exists()
+
+        checklist.write_text("Later private checklist draft.\n")
+        result(work, state, "save")
+        mismatched = invoke(work, state, args[0], "1", *args[2:], "--json", code=1)
+        assert json.loads(mismatched.stderr)["code"] == "RequestMismatch"
+        publish = (
+            "publish",
+            reference,
+            "--signer-socket",
+            str(socket),
+            "--offer",
+            str(offer),
+        )
+        signed = result(tmp_path, state, *publish)
+        assert signed["state"] == preview["state"]
+        assert result(tmp_path, state, *publish) == signed
+        artifact = offer.read_bytes()
+        assert b"Confirm packaging." in artifact
+        assert b"Later private checklist draft." not in artifact
+        assert b"Private customer notes." not in artifact
+        assert checklist.read_text() == "Later private checklist draft.\n"
+
+        pending = result(
+            work,
+            state,
+            "share",
+            "1",
+            "checklist.txt",
+            "--author",
+            author,
+            "--key",
+            "later-checklist",
+            "--prepare",
+        )["publication_reference"]
+        result(
+            work,
+            state,
+            "team",
+            "revoke",
+            "--publisher",
+            author,
+            "--signer-socket",
+            str(review_socket),
+        )
+        refused_offer = tmp_path / "revoked.offer"
+        failed = invoke(
+            tmp_path,
+            state,
+            "publish",
+            pending,
+            "--signer-socket",
+            str(socket),
+            "--offer",
+            str(refused_offer),
+            code=1,
+        )
+        assert b"current authority head changed" in failed.stderr
+        assert not refused_offer.exists()
+        assert result(tmp_path, state, *publish) == signed
+        assert offer.read_bytes() == artifact

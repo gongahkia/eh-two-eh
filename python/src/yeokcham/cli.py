@@ -361,6 +361,7 @@ def _parser(
             "catch-up",
             "invite",
             "share",
+            "publish",
             "receive",
             "preview",
             "review",
@@ -1215,7 +1216,9 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
 
 
 def _bind_context(args: argparse.Namespace) -> cli_context.Context:
-    if (
+    if args.command == "publish":
+        context = cli_context.for_publication(args.publication)
+    elif (
         args.command == "diff"
         and isinstance(args.from_save, SaveReference)
         and (args.to_save is None or isinstance(args.to_save, SaveReference))
@@ -1360,9 +1363,12 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
         return cli_autosaves.manage(args.store, args.repository, args.action)
     if args.command == "backup":
         return cli_backup.run(args)
-    if args.command in ("share", "team", "catch-up") or args.command.startswith(
-        "workflow-"
-    ):
+    if args.command in (
+        "share",
+        "publish",
+        "team",
+        "catch-up",
+    ) or args.command.startswith("workflow-"):
         return reference_workflow_cli.run(args)
     if args.command.startswith("rebind-"):
         return _rebind_command(args)

@@ -55,6 +55,7 @@ from .object_files import StoreError
 from .private_store import CaptureResult, _key
 from .public_projection import Selection, project_public
 from .publication_preview import SavedPublicationPreview
+from .publication_reference import PublicationReference, verify_publication
 from .reference_acceptance import ComposedIntent, SignedComposition
 from .reference_bootstrap import ReferenceBootstrap, bootstrap_intent
 from .reference_composition import (
@@ -181,6 +182,32 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
             db.execute("BEGIN")
             _, (candidate,), _ = _selection(db, store.repository, (record,))
             return candidate
+
+    def prepared_publication(self, reference: PublicationReference) -> CandidateIntent:
+        store = self._metadata
+        require(
+            reference.repository == store.repository,
+            Code.INTEGRITY,
+            "publication reference names another repository",
+        )
+        with store._reader(), store._connection() as db:
+            row = db.execute(
+                "SELECT intent,snapshot FROM workflow_outbox WHERE space=? AND key=?",
+                (reference.space.raw, reference.key),
+            ).fetchone()
+        if row is None:
+            raise ContentError(
+                Code.UNAVAILABLE, "no prepared publication for this reference"
+            )
+        raw, snapshot = row
+        verify_publication(raw, reference.intent_digest)
+        intent = CandidateIntent.parse(raw)
+        require(
+            intent.repository == store.repository and intent.state.raw == snapshot,
+            Code.INTEGRITY,
+            "prepared publication repository or State differs",
+        )
+        return intent
 
     def preview_selection_objects(
         self, selected: tuple[RecordId, ...]
@@ -1348,7 +1375,12 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             return intent
 
     def publish(
-        self, space: WorkspaceId, key: bytes, signer: ExternalEd25519Signer
+        self,
+        space: WorkspaceId,
+        key: bytes,
+        signer: ExternalEd25519Signer,
+        *,
+        expected: RecordId | None = None,
     ) -> SignedCandidate:
         _key(key)
         store = self._metadata
@@ -1364,6 +1396,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 ).fetchone()
                 require(row is not None, Code.UNAVAILABLE, "no pending publication")
                 assert row is not None
+                if expected is not None:
+                    verify_publication(row[0], expected)
                 intent = CandidateIntent.parse(row[0])
                 require(
                     intent.state.raw == row[2] and signer.public_key == intent.author,

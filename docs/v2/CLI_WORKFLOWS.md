@@ -207,6 +207,31 @@ their accepted record and prepare acceptance.
 Use `workflow-reserve` when
 continuing an existing Topic or choosing a specific publication basis.
 
+## Hand off a publication for signing
+
+If someone else holds the signing key, prepare the selected paths from an
+exact Save using their public key. Give them the printed **Publication
+reference**.
+
+```sh
+yeokcham-v2 share 1 notes.txt --author "$PUBLISHER" --key notes-v1 --prepare
+```
+
+The signer uses the same local Store, even from outside the author's
+checkout. Inspect the exact changes and signing fingerprint before signing.
+
+```sh
+yeokcham-v2 publish "$PUBLICATION_REFERENCE"
+yeokcham-v2 publish "$PUBLICATION_REFERENCE" --signer-socket "$SSH_AUTH_SOCK" --offer notes.offer
+```
+
+Preparation freezes the original Save, selected paths, publication base,
+and signing identity. Later edits stay in the original checkout. If
+authorization changes before signing, prepare again with a new request
+key under the current authority. Keep the original publication reference
+to retry a completed publication or recover its offer file. After signing,
+the recipient receives and reviews the offer as usual.
+
 ## Review and accept shared work
 
 From a governed project, preview candidate record IDs returned by a verified

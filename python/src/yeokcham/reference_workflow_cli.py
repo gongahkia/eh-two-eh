@@ -11,7 +11,7 @@ from typing import BinaryIO
 from . import codec
 from .acceptance_reference import AcceptanceIntent
 from .authority_bundle import EpochId
-from .candidate_reference import BasisKind, TopicId, VerifiedBasis
+from .candidate_reference import BasisKind, SignedCandidate, TopicId, VerifiedBasis
 from .clone_reference import CloneReference
 from .errors import Code, ContentError, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
@@ -19,6 +19,7 @@ from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
 from .local_inspection import compare_observed_states, diff_cursor
 from .public_projection import Selection
+from .publication_reference import PublicationReference, publication_digest
 from .reference_acceptance import ComposedIntent
 from .reference_history import accepted_envelope
 from .reference_history_io import read_history, read_history_stream, write_history
@@ -163,8 +164,12 @@ def configure[P: argparse.ArgumentParser](
         share.add_argument(
             "--author", required=True, type=_public_key, help=_AUTHOR_HELP
         )
-        share.add_argument(
-            "--signer-socket", type=Path, required=True, help=_SOCKET_HELP
+        share_mode = share.add_mutually_exclusive_group(required=True)
+        share_mode.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
+        share_mode.add_argument(
+            "--prepare",
+            action="store_true",
+            help="prepare an exact publication for a signer using the same Store",
         )
         share.add_argument(
             "--offer",
@@ -173,6 +178,22 @@ def configure[P: argparse.ArgumentParser](
             help="write the signed revision to one offer file for peer exchange",
         )
         _keys(share)
+        publish = commands.add_parser(
+            "publish", help="inspect or sign a prepared publication from this Store"
+        )
+        publish.add_argument(
+            "publication", metavar="REFERENCE", type=PublicationReference.parse
+        )
+        publish.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
+        publish.add_argument(
+            "--offer",
+            type=Path,
+            metavar="FILE",
+            help="write the signed revision to one offer file",
+        )
+        publish.add_argument("--limit", type=int, default=1000)
+        publish.add_argument("--after-path-hex", type=diff_cursor, default=())
+        publish.set_defaults(space=None)
         preview = commands.add_parser(
             "preview", help="inspect selected revisions before accepting them"
         )
@@ -425,6 +446,61 @@ def _provider(args: argparse.Namespace) -> ExternalEd25519Signer:
     return ExternalEd25519Signer(args.author, lambda _: _small_file(args.signature, 64))
 
 
+def _published_receipt(
+    store: ReferenceWorkflowStore, candidate: SignedCandidate, offer: Path | None
+) -> dict[str, object]:
+    if offer is not None:
+        write_offer(offer, store.offer(candidate.identity))
+    return {
+        "status": "Published",
+        "record": candidate.identity.hex(),
+        "state": candidate.intent.state.hex(),
+        "basis": candidate.intent.basis.record.hex(),
+        "offer": None if offer is None else str(offer),
+    }
+
+
+def _publish_handoff(
+    reader_type: type[ReferenceWorkflowReader],
+    store_type: type[ReferenceWorkflowStore],
+    args: argparse.Namespace,
+) -> dict[str, object]:
+    reference: PublicationReference = args.publication
+    signing = args.signer_socket is not None
+    if args.offer is not None and not signing:
+        raise ValueError(
+            "--offer requires --signer-socket to publish the prepared revision"
+        )
+    if signing and (args.limit != 1000 or args.after_path_hex):
+        raise ValueError("diff pagination applies only when inspecting the publication")
+    with reader_type.open(args.store, args.repository) as reader:
+        intent = reader.prepared_publication(reference)
+        if not signing:
+            return {
+                "status": "PublicationPreview",
+                "basis": intent.basis.record.hex(),
+                "state": intent.state.hex(),
+                "epoch": intent.epoch.hex(),
+                "author_fingerprint": openssh_fingerprint(intent.author),
+                "comparison": compare_observed_states(
+                    reader,
+                    intent.basis.state,
+                    intent.state,
+                    None,
+                    args.limit,
+                    args.after_path_hex,
+                ),
+            }
+    with store_type.open(args.store, args.repository) as store:
+        signed = store.publish(
+            reference.space,
+            reference.key,
+            ssh_agent_signer(args.signer_socket, intent.author),
+            expected=reference.intent_digest,
+        )
+        return _published_receipt(store, signed, args.offer)
+
+
 def _receive(
     store: ReferenceWorkflowStore, args: argparse.Namespace
 ) -> dict[str, object]:
@@ -630,6 +706,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         reader_type, store_type = ReviewWorkflowReader, ReviewWorkflowStore
     else:
         reader_type, store_type = ReferenceWorkflowReader, ReferenceWorkflowStore
+    if args.command == "publish":
+        return _publish_handoff(reader_type, store_type, args)
     if args.command == "catch-up" and args.record is None:
         with reader_type.open(args.store, args.repository) as reader:
             peer = reader.peer_status()
@@ -939,24 +1017,29 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 raise ValueError(
                     "share needs at least one selected path or explicit deletion"
                 )
+            if args.prepare and args.offer is not None:
+                raise ValueError("write the offer when signing with publish")
             choices = tuple(
                 Selection(ignore_path(path)) for path in args.paths
             ) + tuple(Selection(ignore_path(path), delete=True) for path in args.delete)
-            store.reserve_share(
+            prepared = store.reserve_share(
                 CaptureId(args.space, args.save), args.key, choices, args.author
             )
+            if args.prepare:
+                reference = PublicationReference(
+                    args.repository,
+                    args.space,
+                    args.key,
+                    publication_digest(prepared.signing_bytes()),
+                )
+                return {
+                    "status": "PublicationPrepared",
+                    "publication_reference": str(reference),
+                }
             candidate = store.publish(
                 args.space, args.key, ssh_agent_signer(args.signer_socket, args.author)
             )
-            if args.offer is not None:
-                write_offer(args.offer, store.offer(candidate.identity))
-            return {
-                "status": "Published",
-                "record": candidate.identity.hex(),
-                "state": candidate.intent.state.hex(),
-                "basis": candidate.intent.basis.record.hex(),
-                "offer": None if args.offer is None else str(args.offer),
-            }
+            return _published_receipt(store, candidate, args.offer)
         if args.command == "workflow-reserve":
             return _reserve(store, args)
         if args.command == "workflow-publish":
