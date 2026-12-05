@@ -1,0 +1,114 @@
+# Automatic Save and conflict workflow iteration
+
+This iteration tests two promises from the V2 product goal. An edit can
+remain private in an exact Save. A reviewer can choose what becomes shared
+while their own working files stay available. [V2 acceptance criteria](../V2_DEFINITION_OF_DONE.md)
+
+## Automatic Save feedback
+
+The human `status` report separates the last automatic check from the
+current login-service state. The observation records its wall time and the
+private Save it matched, including when that Save came from a manual
+command. The timestamp describes the check. The current service state is
+shown when systemd identifies the repository's installed unit.
+
+A disposable runtime-linked systemd user unit verified an editor-style
+atomic replacement, an active supervisor blocked by an unsupported FIFO,
+a stopped supervisor with an unsaved rename, and restart catching up to
+exactly Save #2. All unit changes were scoped to the temporary user runtime.
+[Renderer and status tests](../../../python/tests/test_terminal_output.py) ·
+[Unit lookup tests](../../../python/tests/test_cli_autosaves.py)
+
+## Save verification performance
+
+The existing 10,000-file, 104,857,600-byte fixture ran from two archived
+Git trees. The baseline was `9712c6131de78c3333c876e3a356912bdddab7a7`.
+The candidate was `a4a5d95ff0c434b4319e31bab48d929af8ed0de1` with tree
+`b8839abcc5b14f82d64be2530d43a2bd5116b434`. Both passed the five-second
+nearest-rank p95 gate on this host and independently matched all twelve
+expected State IDs. The earlier misses record separate runs under
+different host conditions. A smaller end-to-end result in one pair is
+evidence for this pair. The paired CPU test below isolates the traversal
+change. [Previous qualification](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#automatic-save-latency)
+
+| Run | Median elapsed | p95 elapsed |
+| --- | ---: | ---: |
+| Baseline | 3.01 s | 3.27 s |
+| Verification-only traversal | 2.85 s | 3.01 s |
+
+A separate CPU test constructed one canonical fixture in memory, then
+alternated call order for sixteen pairs of full snapshot traversal and
+verification-only traversal. Median CPU time was 0.385 s with
+entries and 0.362 s with no per-path entries, about 5.9%
+less CPU for one traversal. The new path still checks the entire closure
+and source, path, entry and object budgets. Missing objects and resource
+limits are covered by the verifier test.
+[Verifier test](../../../python/tests/test_core.py)
+
+Both end-to-end runs used CPython 3.14.8 and admitted SQLite 3.54.0 on
+Linux x86-64 `7.2.15-4-omarchy`, Intel Core i7-1355U, and local Btrfs
+`rw,noatime,compress=zstd:3,ssd,discard=async,space_cache=v2` under
+`/home`. Run from each extracted tree with an existing scratch
+directory on that mount.
+
+```sh
+PYTHONPATH="$PWD/python/src" python3.14 -B \
+  python/tests/native_qualification/managed_save_latency.py "$BTRFS_SCRATCH" --setup-timeout 600
+```
+
+```csv
+save,baseline_seconds,verify_only_seconds,verified_state
+1,3.2351572740003576,2.800560138000037,05e11ad20f69a66563c91b03736debfc097bdbb97e02c8025979d676859ea401
+2,2.935102939999979,2.8220125120001285,b2ccca654619415694b8516d454566d443a6734f72c38308749bf46df5486e63
+3,2.8272821430000477,2.9458139919997848,ee1aaca343f342794d9731d0834c7642bc5510e99d7f5fb005985b31c6e4452b
+4,2.9821025920000466,2.9826496519999637,c43eaca8e40a05fdb4508244e8c9c264311d3ea40c03adb1a52962d8921fd8c6
+5,3.071315085000151,2.7982883669997136,ddf3edc56d4a72971b1b0d63a7a7ed76fb9371fd053a83d2ca47085a6792907e
+6,3.016276929000014,2.894839172999582,8e932b4ae785f099a27047adbf8655be3e39e5b82db8fa35ef559070d856d5d9
+7,2.8744605840001896,2.8225741989999733,dff6f5e8f7a4cc483c311d0e9840c88aab1fa9b0e8110e4493a9ff82de77f4f9
+8,2.910583896999924,2.7603963950000434,7f3ccd3b0c25287d39660af0c9aa36f8bb4333185980f093766c9e8e139b3edd
+9,3.191024423000272,2.9037387230000604,b4d6f68ab49bfbcab7cb15c2ec5d06f231c5e07a515979cc568ff0a0a44fbfd8
+10,2.999786494000091,2.764248881000185,9dcbf1e41751cfee2d09feeca5425efd668ae923e301c271b23245c6417d5c10
+11,3.269953522999913,2.8803815960000065,4e840b84a5f4293777896a4b5c8994870a5a10f9b432743a39a36a7a1f269237
+12,3.085766130000138,3.0074926289998984,3c78c86e540a10931c1bfdee9374c8316cc2ddf8efc93b29765c5b75e8e917e7
+```
+
+## Conflict and acceptance trials
+
+Fresh low-reasoning agents used the quickstart, CLI workflow guide and
+human terminal output at 80 columns. Each exercised independent Stores
+on the same machine. Reviewers worked from a verified checkout with two
+signed proposals editing the same line.
+
+- In the first task, the combined preview named the conflict in
+  `schedule.txt`. The reviewer found the single-revision preview commands
+  in the guide, chose the Friday delivery, and verified the accepted
+  checkout. The reviewer’s original schedule and unsaved note survived.
+- The second task used the revised conflict prompt. A combined attempt to
+  write an acceptance intent returned exit 1 and produced no intent file.
+  The reviewer followed the prompt, chose Monday, and checked the new
+  checkout. Both calls with the same acceptance key returned the same
+  record. The private note and original working schedule again survived.
+- The repeated response initially looked like a new acceptance. The third
+  agent used the same existing intent and key twice after the receipt
+  wording change. Each response identified a replay, reported the same
+  accepted record, and left both working files byte-for-byte equal.
+  Replay is determined at the existing store transaction boundary.
+
+The simulated reviewers used a preinstalled CLI and disposable identities.
+The acceptance criteria still call for an independent human newcomer.
+[Conflict guidance](../CLI_WORKFLOWS.md#review-and-accept-shared-work)
+
+## Regression checks
+
+The full suite on the conflict-guidance commit `0e7d399` passed 1,438
+tests and six subtests, with zero failures and skips and five fork-related
+test warnings. The acceptance receipt change then passed 12 focused tests
+covering CLI collaboration, signed replay and evolved selections. Six
+collaboration and history tests, including composition and reconciliation,
+also passed during the preliminary replay check. Ruff, strict mypy,
+documentation links, both workflow shell checks, and the source and wheel
+build passed.
+
+The implementation commits cover status freshness (`57caff3`), closure
+verification (`a4a5d95`), conflict guidance (`0e7d399`) and acceptance
+replay wording (`0a51a5e`).

@@ -37,7 +37,7 @@ yeokcham-v2 restore 0     # preview the restore and retain the displaced work
 
 For the product rationale, scope and measured results, see the [V2 product RFC](docs/v2/D1_PRODUCT_RFC.md), [definition of done](docs/v2/V2_DEFINITION_OF_DONE.md) and [CLI qualification report](docs/v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md).
 
-The latest Linux qualification verified private team setup and recovery across reboots. Automatic Saves missed the five-second p95 target at the 10,000-file, 100 MiB limit. [Candidate measurements](docs/v2/implementation/V2_TEAM_BOOTSTRAP_QUALIFICATION.md)
+The Linux qualification verified private team setup and recovery across reboots. Automatic Saves missed the five-second p95 target at the 10,000-file, 100 MiB limit in those runs. A later comparison on the same fixture passed for both trees and retained a faster verification-only traversal. The follow-up also exercised conflict selection and acceptance retries with independent simulated reviewers. [Recovery qualification](docs/v2/implementation/V2_TEAM_BOOTSTRAP_QUALIFICATION.md) · [Save and conflict results](docs/v2/implementation/V2_AUTOSAVE_AND_CONFLICT_ITERATION.md)
 
 ## Archived OCaml version
 
