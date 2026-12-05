@@ -731,8 +731,13 @@ class DetachedStore:
         if observed_objects is None:
             content.Verifier(get).verify_snapshot(snapshot)
         else:
-            # Native observation has already verified its complete private spool.
+            # Native observation supplies the addresses from the detached scan.
             for identity in observed_objects:
+                # Existing objects are read and checked against their address in
+                # the retained closure below. Only missing frames need the spool.
+                if reuse_existing and self._files.sync_present_frame(identity):
+                    retained = True
+                    continue
                 if get(identity) is None:
                     raise ContentError(
                         Code.UNAVAILABLE,

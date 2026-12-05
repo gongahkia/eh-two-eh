@@ -3,6 +3,7 @@
 import errno
 import os
 import signal
+import stat
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -10,8 +11,8 @@ from contextlib import contextmanager
 import pytest
 import test_restore_executor_qualification as executor
 import test_restore_symlink_qualification as symlinks
-from yeokcham import managed_capture
-from yeokcham.errors import ContentError
+from yeokcham import content, managed_capture
+from yeokcham.errors import Code, ContentError
 from yeokcham.identities import WorkspaceId
 from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
 from yeokcham.object_files import StoreError
@@ -261,3 +262,49 @@ def test_reused_object_must_sync_before_managed_save_can_commit(space, failed_at
         tree = reader.read_snapshot(final.last_capture.identity, max_file_bytes=100)
         assert tree[(b"changed",)].data == b"after"
         assert tree[(b"retained",)].data == b"reuse exact bytes"
+
+
+def test_managed_save_verifies_reused_bytes_after_the_object_directory_sync(space):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    retained = b"reused immutable content"
+    (work / "retained").write_bytes(retained)
+    first = store.reconcile_managed(SPACE)
+    (work / "changed").write_bytes(b"new working file")
+    identity = content.write_content(
+        (retained,), lambda *_: None, expected_size=len(retained)
+    )
+    stored = path / "objects" / identity.hex()
+    frame = stored.read_bytes()
+    original_mode = stat.S_IMODE(stored.stat().st_mode)
+
+    def write_fixture_bytes(raw):
+        stored.chmod(original_mode | stat.S_IWUSR)
+        try:
+            stored.write_bytes(raw)
+        finally:
+            stored.chmod(original_mode)
+
+    def corrupt(event):
+        if event == "existing-object-dir-synced":
+            write_fixture_bytes(frame[:-1] + bytes([frame[-1] ^ 1]))
+
+    store._metadata.fault = corrupt
+    try:
+        blocked = store.reconcile_managed(SPACE)
+    finally:
+        store._metadata.fault = None
+        write_fixture_bytes(frame)
+    assert blocked.failure is not None and blocked.failure[0] == str(Code.INTEGRITY)
+    assert (
+        blocked.last_capture == first.last_capture and blocked.pending_key is not None
+    )
+    assert executor.rows(path, "SELECT count(*) FROM save") == [(1,)]
+
+    repaired = store.reconcile_managed(SPACE)
+    assert repaired.failure is None and repaired.last_capture is not None
+    assert repaired.last_capture.identity.sequence == 1
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        tree = reader.read_snapshot(repaired.last_capture.identity, max_file_bytes=100)
+        assert tree[(b"retained",)].data == retained
+        assert tree[(b"changed",)].data == b"new working file"

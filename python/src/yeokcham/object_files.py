@@ -424,7 +424,8 @@ class ObjectFiles:
     def object_name(identity: StoredObjectId, *, quarantined: bool = False) -> str:
         return (".quarantine-" if quarantined else "") + identity.hex()
 
-    def _read_frame(self, fd: int, *, max_bytes: int = codec.MAX_OBJECT) -> bytes:
+    @staticmethod
+    def _frame_size(fd: int, max_bytes: int) -> int:
         info = os.fstat(fd)
         require(
             stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid(),
@@ -432,9 +433,13 @@ class ObjectFiles:
             "object type/owner",
         )
         require(info.st_size <= max_bytes, Code.RESOURCE_LIMIT, "object file size")
+        return info.st_size
+
+    def _read_frame(self, fd: int, *, max_bytes: int = codec.MAX_OBJECT) -> bytes:
+        size = self._frame_size(fd, max_bytes)
         with os.fdopen(fd, "rb", closefd=False) as source:
-            raw = source.read(info.st_size + 1)
-        require(len(raw) == info.st_size, Code.INTEGRITY, "object size changed")
+            raw = source.read(size + 1)
+        require(len(raw) == size, Code.INTEGRITY, "object size changed")
         return raw
 
     def _read_verified(
@@ -497,6 +502,17 @@ class ObjectFiles:
             self.event("existing-object-synced")
         if sync_directory:
             self.sync_existing_directory()
+        return True
+
+    def sync_present_frame(self, identity: StoredObjectId) -> bool:
+        """Sync a named frame for a caller that verifies the retained closure next."""
+        fd = self._open_canonical(identity)
+        if fd is None:
+            return False
+        with cleanup_preserving_error(lambda: os.close(fd)):
+            self._frame_size(fd, codec.MAX_OBJECT)
+            os.fsync(fd)
+            self.event("existing-object-synced")
         return True
 
     def sync_existing_directory(self) -> None:

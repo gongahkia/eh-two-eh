@@ -75,8 +75,13 @@ def observe_attached(
     fixed_rules: obs.FixedRules | None = None,
     alternate_rules: obs.FixedRules | None = None,
     discover_rules: bool = False,
+    _verify_detached: bool = True,
 ) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
-    """Observe an exact admitted binding while excluding its authenticated marker."""
+    """Observe an exact admitted binding while excluding its authenticated marker.
+
+    Save writers can verify the closure from the retained Store instead of the
+    detached spool. Both native passes and the binding recheck still run.
+    """
     root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
 
     def key(fd: int) -> NativeKey:
@@ -101,4 +106,5 @@ def observe_attached(
         fixed_rules=fixed_rules,
         alternate_rules=alternate_rules,
         discover_rules=discover_rules,
+        _verify_detached=_verify_detached,
     )

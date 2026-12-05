@@ -773,6 +773,7 @@ def _observe_bound(
     fixed_rules: FixedRules | None = None,
     alternate_rules: FixedRules | None = None,
     discover_rules: bool = False,
+    _verify_detached: bool = True,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     attempts = 0
     with ExitStack() as spool_lifetime:
@@ -799,7 +800,10 @@ def _observe_bound(
                         try:
                             with _operation(()):
                                 snapshot = scan.snapshot(chain[-1])
-                                content.Verifier(detached.get).verify_snapshot(snapshot)
+                                if _verify_detached:
+                                    content.Verifier(detached.get).verify_snapshot(
+                                        snapshot
+                                    )
                                 scan.recheck(chain[-1])
                                 _recheck_binding(chain, bind)
                                 _same(
