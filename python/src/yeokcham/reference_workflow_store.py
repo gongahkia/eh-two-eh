@@ -476,7 +476,7 @@ def _compose_exact(
     selected = exact_selection(tuple(item.identity for item in candidates))
     baseline = next(fact.tree for fact in facts if fact.identity == parent.record)
     result = normalize(facts, (parent.record,), selected, limits=LIMITS)
-    return finish_selection(parent, selected, baseline, result)
+    return finish_selection(parent, selected, baseline, result, facts)
 
 
 def _record(db: sqlite3.Connection, candidate: SignedCandidate) -> None:

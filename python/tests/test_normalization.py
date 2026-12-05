@@ -474,6 +474,8 @@ def test_seven_before_subsets_and_near_limit():
     assert (
         r.status == "ChoiceRequired"
         and r.reason == "normalization-budget:frontier"
+        and (r.budget.path, r.budget.observed, r.budget.limit) == (f, 7, 6)
+        and r.charge.subsets == 0
         and r.tree is None
     )
     good = n.normalize(pool(), (rid("SA1"),), (rid("A2"), rid("Z1")))

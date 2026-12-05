@@ -353,10 +353,21 @@ def human(
             selection_conflict = result["status"] == "Conflicted" and bool(
                 result.get("selected")
             )
+            merge_limit = cast(Fields, result.get("merge_limit", {}))
             if selection_conflict:
                 yield "Selected revisions conflict and cannot be accepted together."
+            elif merge_limit:
+                limit_path = os.fsdecode(
+                    b"/".join(
+                        bytes.fromhex(part)
+                        for part in cast(list[str], merge_limit["path_hex"])
+                    )
+                )
                 yield from terminal.wrap(
-                    "Run yeokcham-v2 preview RECORD for each revision to compare its changes."
+                    f"{_safe(limit_path)} has {merge_limit['observed']} competing changes."
+                )
+                yield from terminal.wrap(
+                    f"Automatic merging checks up to {merge_limit['limit']} per path."
                 )
             elif result.get("review_status") == "ReviewRequired":
                 yield "Review required before acceptance."
@@ -365,7 +376,11 @@ def human(
             else:
                 yield _safe(result["status"])
             reason = result.get("reason")
-            if reason and (not selection_conflict or reason != "content-or-structure"):
+            if (
+                reason
+                and not merge_limit
+                and (not selection_conflict or reason != "content-or-structure")
+            ):
                 yield from terminal.wrap(_safe(reason))
             for field in (
                 "parent",
@@ -379,6 +394,11 @@ def human(
                         field.replace("_", " ").capitalize(), result[field], terminal
                     )
             signing_fingerprints = cast(Fields, result.get("signing_fingerprints", {}))
+            conflict_lines: dict[str, list[Fields]] = {}
+            for alternative in _rows(result.get("conflict_lines", [])):
+                conflict_lines.setdefault(cast(str, alternative["record"]), []).append(
+                    alternative
+                )
             for field in ("selected", "heads"):
                 for identity in cast(list[str], result.get(field, [])):
                     yield from _identity(
@@ -390,7 +410,19 @@ def human(
                         yield from _identity(
                             "Signing key", signing_fingerprints[identity], terminal
                         )
-            for conflict in cast(list[list[str] | Fields], result.get("conflicts", [])):
+                    if field == "selected":
+                        for alternative in conflict_lines.get(identity, []):
+                            path_label = _safe(alternative["path"])
+                            proposed = _safe(
+                                json.dumps(alternative["line"], ensure_ascii=False)
+                            )
+                            yield from terminal.wrap(
+                                f"Proposed line in {path_label}  {proposed}"
+                            )
+            sources = cast(list[list[str]], result.get("conflict_sources", []))
+            for index, conflict in enumerate(
+                cast(list[list[str] | Fields], result.get("conflicts", []))
+            ):
                 path = (
                     conflict["path"]
                     if isinstance(conflict, dict)
@@ -399,6 +431,19 @@ def human(
                     )
                 )
                 yield from terminal.wrap("Conflict  " + _safe(path))
+                if index < len(sources):
+                    for record in sources[index]:
+                        yield from _identity("Related revision", record, terminal)
+            if selection_conflict or merge_limit:
+                guidance = (
+                    "Run yeokcham-v2 preview RECORD to read a revision's full diff."
+                    if conflict_lines
+                    else "Run yeokcham-v2 preview RECORD for each revision to compare its changes."
+                )
+                yield from terminal.wrap(guidance)
+                yield from terminal.wrap(
+                    "Select compatible revisions or share a revised proposal."
+                )
             if "comparison" in result:
                 yield from _render_changes(cast(Fields, result["comparison"]), terminal)
             else:

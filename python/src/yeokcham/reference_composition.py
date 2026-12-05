@@ -1,7 +1,7 @@
 """Compose exact independent candidates in the local reference workflow."""
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from . import content
@@ -24,6 +24,7 @@ class SelectionPreview:
     state: SnapshotId | None = None
     changes: tuple[Path, ...] = ()
     signing_keys: tuple[tuple[RecordId, bytes], ...] = ()
+    conflict_lines: tuple[tuple[RecordId, Path, str], ...] = ()
 
 
 def exact_selection(selected: tuple[RecordId, ...]) -> tuple[RecordId, ...]:
@@ -142,7 +143,7 @@ def compose_selection(
         for candidate in candidates
     )
     result = normalize(facts, (parent.record,), selected, limits=LIMITS)
-    return finish_selection(parent, selected, baseline, result)
+    return finish_selection(parent, selected, baseline, result, facts)
 
 
 def distinct_topics(candidates: tuple[SignedCandidate, ...]) -> bool:
@@ -163,9 +164,15 @@ def finish_selection(
     selected: tuple[RecordId, ...],
     baseline: Tree,
     result: Result,
+    facts: Sequence[Fact],
 ) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
     if result.tree is None:
-        return SelectionPreview(parent, selected, result), {}
+        return SelectionPreview(
+            parent,
+            selected,
+            result,
+            conflict_lines=_short_conflict_lines(baseline, result, facts, selected),
+        ), {}
 
     state, objects = write_tree(result.tree)
     base = dict(baseline)
@@ -176,6 +183,42 @@ def finish_selection(
         if base.get(path) != final.get(path)
     )
     return SelectionPreview(parent, selected, result, state, changed), objects
+
+
+def _short_conflict_lines(
+    baseline: Tree,
+    result: Result,
+    facts: Sequence[Fact],
+    selected: tuple[RecordId, ...],
+) -> tuple[tuple[RecordId, Path, str], ...]:
+    # Preview small text alternatives without reading additional objects or
+    # increasing the amount of work allowed for a merge.
+    paths = {conflict.path for conflict in result.conflicts[:8]}
+    if result.budget is not None and result.budget.path is not None:
+        paths.add(result.budget.path)
+    if not paths:
+        return ()
+    original = {path: node for path, node in baseline if path in paths}
+    chosen = set(selected)
+    lines = []
+    for fact in facts:
+        if fact.identity not in chosen:
+            continue
+        for path, node in fact.tree:
+            if (
+                path not in paths
+                or node.mode is not content.Mode.REGULAR
+                or len(node.data) > 160
+                or node == original.get(path)
+            ):
+                continue
+            try:
+                line = node.data.removesuffix(b"\n").decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if line.isprintable():
+                lines.append((fact.identity, path, line))
+    return tuple(sorted(lines, key=lambda item: (item[0].raw, item[1])))
 
 
 def write_tree(tree: Tree) -> tuple[SnapshotId, dict[StoredObjectId, bytes]]:

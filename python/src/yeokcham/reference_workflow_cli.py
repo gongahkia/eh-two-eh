@@ -38,6 +38,7 @@ from .reference_workflow_store import ReferenceWorkflowReader, ReferenceWorkflow
 from .review_policy import DecisionKind
 from .review_reference import ReviewStatement
 from .review_workflow_store import (
+    InactiveReviewAuthor,
     RequiredReview,
     ReviewWorkflowReader,
     ReviewWorkflowStore,
@@ -654,6 +655,17 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                         record.hex(): openssh_fingerprint(key)
                         for record, key in preview.signing_keys
                     }
+                if args.requested_command == "preview" and preview.conflict_lines:
+                    reply["conflict_lines"] = [
+                        {
+                            "record": record.hex(),
+                            "path": os.fsdecode(raw),
+                            "path_hex": raw.hex(),
+                            "line": line,
+                        }
+                        for record, path, line in preview.conflict_lines
+                        for raw in (b"/".join(path),)
+                    ]
                 if preview.normalized.reason:
                     reply["reason"] = preview.normalized.reason
                 if preview.normalized.conflicts:
@@ -661,6 +673,33 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                         [part.hex() for part in conflict.path]
                         for conflict in preview.normalized.conflicts
                     ]
+                    if args.requested_command == "preview":
+                        related = []
+                        for conflict in preview.normalized.conflicts:
+                            sources = dict(conflict.sources)
+                            parent_view = sources.get(preview.parent.record)
+                            related.append(
+                                [
+                                    record.hex()
+                                    for record in preview.selected
+                                    if parent_view is not None
+                                    and record in sources
+                                    and sources[record] != parent_view
+                                ]
+                            )
+                        reply["conflict_sources"] = related
+                budget = preview.normalized.budget
+                if (
+                    args.requested_command == "preview"
+                    and budget is not None
+                    and budget.path is not None
+                ):
+                    reply["merge_limit"] = {
+                        "dimension": budget.dimension,
+                        "limit": budget.limit,
+                        "observed": budget.observed,
+                        "path_hex": [p.hex() for p in budget.path],
+                    }
                 if preview.state is not None:
                     reply["state"] = preview.state.hex()
                     reply["changes"] = [
@@ -686,9 +725,19 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                                 if args.requested_command == "preview"
                                 else store.acceptance_review_context
                             )
-                            subject, context = check(
-                                preview.selected, expected_parent=preview.parent
-                            )
+                            try:
+                                subject, context = check(
+                                    preview.selected, expected_parent=preview.parent
+                                )
+                            except InactiveReviewAuthor:
+                                if args.requested_command != "preview":
+                                    raise
+                                reply["status"] = "ChoiceRequired"
+                                reply["reason"] = (
+                                    "A selected author is absent from the current review roster. "
+                                    "Choose other revisions or ask a current publisher to share a fresh revision."
+                                )
+                                return reply
                         reply["review_request"] = subject.request.hex()
                         if context is None:
                             reply["review_status"] = "ReviewRequired"

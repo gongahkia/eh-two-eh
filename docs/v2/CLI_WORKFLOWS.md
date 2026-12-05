@@ -113,8 +113,9 @@ and `workflow-policy` commands remain available.
 Give each peer the offer directory or its HTTPS location. Deliver
 the printed `yc2-clone` trust reference separately over an authenticated
 channel. Run the following from the directory that will hold the checkout.
-For a one-machine pilot, give each peer its own checkout, `XDG_STATE_HOME`
-and signing key.
+For a one-machine pilot, give each peer its own signing key and a separate
+checkout parent with mode `0700`. Set an absolute `XDG_STATE_HOME` outside
+that parent for each peer. Pass a new destination directory name to `clone`.
 
 ```sh
 yeokcham-v2 clone "$OFFER_LOCATION" project --trust "$TRUST_REFERENCE"
@@ -148,6 +149,8 @@ Updated peers refuse first receipt of offers signed under an old epoch.
 Already received offers remain in the Store. Retained publishers can
 share the same private Save under the current epoch using a new request key.
 Obtain fresh approval for that exact revision before accepting it.
+If an invitation also includes newer accepted history, use a fresh
+`clone` to open that exact shared version in a separate checkout.
 
 ## Share paths from a Save
 
@@ -167,8 +170,10 @@ Run the first command on the sender and the second on the receiving peer.
 The `share --offer` path is one revision file. The `invite` command
 produces a directory containing accepted history for `clone`.
 Each new share starts an independent Topic from the sender's local accepted
-version. Private unselected files stay local. Receipt leaves the recipient's
-working files and accepted history in place. Use `workflow-reserve` when
+version. An offer can include files from that already accepted version,
+so treat the entire offer as team data. Private unselected files stay local.
+Receipt leaves the recipient's working files and accepted history in place.
+Use `workflow-reserve` when
 continuing an existing Topic or choosing a specific publication basis.
 
 ## Review and accept shared work
@@ -205,8 +210,16 @@ acceptance file. Authors cannot count toward
 their own required approvals. The file contains exactly the previewed signing bytes and can be exported again to the
 same path if identical. Acceptance revalidates the parent, authorization and review
 context. If any of these changed, inspect a fresh preview and use a new filename.
-If selected revisions conflict, preview the records individually to compare
-their changes. Review and accept one revision or a compatible subset.
+If selected revisions conflict, the preview lists the affected paths and
+the related revisions. Short, single-line text alternatives appear beside
+the revisions that propose them. Preview the records individually to
+compare their changes. Review and accept one revision or a compatible
+subset. Automatic merging examines up to six competing changes per path.
+A wider selection names the path that needs a smaller selection. Independent
+changes on other paths can still be reviewed together. If you need edits
+from multiple competing versions of the same file, combine the intended edits
+in a checkout of the current accepted base, save privately, and share the
+result as a new revision for review.
 Acceptance advances the accepted shared history and leaves the reviewer's
 working files and private Saves in place. To open the accepted version in
 a separate checkout, run `invite` from the accepting workspace and use

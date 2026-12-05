@@ -131,6 +131,8 @@ Status = Literal[
 class BudgetRefusal:
     dimension: str
     limit: int
+    path: Path | None = None
+    observed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -542,7 +544,7 @@ class _Engine:
         self, path: Path, frontier: tuple[OriginKey, ...]
     ) -> tuple[set[State], bool]:
         if len(frontier) > self.limits.frontier:
-            raise BudgetExceeded("frontier")
+            raise BudgetExceeded("frontier", path=path, observed=len(frontier))
         values: dict[tuple[OriginKey, ...], set[State]] = {}
         ambiguity: dict[tuple[OriginKey, ...], bool] = {}
         for size in range(1, len(frontier) + 1):
@@ -975,7 +977,10 @@ def normalize(
         contexts = error.contexts if isinstance(error, _Stop) else ()
         budget = (
             BudgetRefusal(
-                error.dimension, getattr(limits, error.dimension, (1 << 63) - 1)
+                error.dimension,
+                getattr(limits, error.dimension, (1 << 63) - 1),
+                error.path,
+                error.observed,
             )
             if isinstance(error, BudgetExceeded)
             else None

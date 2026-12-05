@@ -251,6 +251,13 @@ def _verify(policy: RequiredReview, signature: bytes, trust: _Trust) -> None:
     verify_ed25519(trust.bundle.trusted_root, policy.signing_bytes(), signature)
 
 
+class InactiveReviewAuthor(ContentError):
+    def __init__(self) -> None:
+        super().__init__(
+            Code.UNAVAILABLE, "candidate author has no current review principal"
+        )
+
+
 @dataclass(frozen=True)
 class _ReviewTarget:
     repository: RepositoryId
@@ -260,11 +267,8 @@ class _ReviewTarget:
 
     def subject(self, policy: RequiredReview) -> ReviewSubject:
         members = dict(policy.roster.devices)
-        require(
-            policy.approvals == 0 or all(key in members for key in self.authors),
-            Code.UNAVAILABLE,
-            "candidate author has no current review principal",
-        )
+        if policy.approvals and any(key not in members for key in self.authors):
+            raise InactiveReviewAuthor
         return ReviewSubject(
             self.request,
             self.version,

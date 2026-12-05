@@ -12,8 +12,12 @@ MAX_COUNT = (1 << 63) - 1
 
 
 class BudgetExceeded(Exception):
-    def __init__(self, dimension: str):
+    def __init__(
+        self, dimension: str, *, path: Path | None = None, observed: int | None = None
+    ):
         self.dimension = dimension
+        self.path = path
+        self.observed = observed
         super().__init__("normalization-budget:" + dimension)
 
 

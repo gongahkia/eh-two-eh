@@ -1,0 +1,346 @@
+"""Exercise ten publishers using separate Stores and OpenSSH agents on one host."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+
+from test_cli_backup import signer
+from test_contextual_cli import invoke, result
+
+
+@dataclass(frozen=True)
+class Peer:
+    work: Path
+    state: Path
+    key: Path
+    socket: Path
+
+    @property
+    def sign(self):
+        return ("--author", self.key, "--signer-socket", self.socket)
+
+    def command(self, *args):
+        return result(self.work, self.state, *args)
+
+    def refuse(self, *args):
+        return invoke(self.work, self.state, *args, "--json", code=1)
+
+
+def identity(directory, stack):
+    directory.mkdir()
+    socket, _ = stack.enter_context(signer(directory))
+    return directory / "signer.pub", socket
+
+
+def clone(base, name, offer, trust, key, socket):
+    parent = base / name
+    parent.mkdir(mode=0o700)
+    peer = Peer(parent / "project", base / f"{name}-state", key, socket)
+    result(parent, peer.state, "clone", offer, peer.work, "--trust", trust)
+    return peer
+
+
+def share(peer, save, offer, *paths):
+    return peer.command(
+        "share", str(save), *paths, *peer.sign, "--key", offer.name, "--offer", offer
+    )["record"]
+
+
+def approve(peer, *records):
+    selection = [value for record in records for value in ("--select", record)]
+    return peer.command("review", "approve", *selection, *peer.sign)
+
+
+def accept(peer, intent, *records):
+    approved = approve(peer, *records)
+    assert approved["status"] == "Recorded"
+    preview = peer.command(
+        "preview", *records, "--author", peer.key, "--write-intent", intent
+    )
+    command = ("accept", intent, "--key", intent.name, "--signer-socket", peer.socket)
+    committed = peer.command(*command)
+    assert committed["state"] == preview["state"]
+    assert peer.command(*command) == committed
+    return committed
+
+
+def test_one_machine_team_conflict_and_offboarding_pilot(tmp_path):
+    with ExitStack() as signers:
+        root, root_socket = identity(tmp_path / "authority", signers)
+        reviewer_key, reviewer_socket = identity(tmp_path / "reviewer-key", signers)
+        publishers = [identity(tmp_path / f"k{i}", signers) for i in range(10)]
+        work = tmp_path / "reviewer" / "project"
+        work.parent.mkdir(mode=0o700)
+        work.mkdir()
+        reviewer = Peer(
+            work, tmp_path / "reviewer-state", reviewer_key, reviewer_socket
+        )
+        reviewer.command("init")
+        options = [arg for key, _ in publishers[:9] for arg in ("--publisher", key)]
+        setup = reviewer.command(
+            "team",
+            "init",
+            *options,
+            "--reviewer",
+            reviewer_key,
+            "--root",
+            root,
+            "--signer-socket",
+            root_socket,
+        )
+        tenth_key, tenth_socket = publishers[-1]
+        added = reviewer.command(
+            "team", "add", "--publisher", tenth_key, "--signer-socket", root_socket
+        )
+        assert added["status"] == "PublisherAdded" and added["epoch"] != setup["epoch"]
+        assert (
+            reviewer.command(
+                "team", "add", "--publisher", tenth_key, "--signer-socket", root_socket
+            )["status"]
+            == "PublisherUnchanged"
+        )
+
+        (work / "delivery.txt").write_text("Delivery is Tuesday.\n")
+        (work / "payload.bin").write_bytes(b"base\0")
+        (work / "tree").mkdir()
+        (work / "tree" / "item.txt").write_bytes(b"base\n")
+        (work / "reviewer-note.txt").write_bytes(b"reviewer's unsaved work\n")
+        seed = reviewer.command("save")["save"]
+        first_publisher = Peer(work, reviewer.state, *publishers[0])
+        baseline = share(
+            first_publisher,
+            seed,
+            tmp_path / "baseline.offer",
+            "delivery.txt",
+            "payload.bin",
+            "tree",
+        )
+        initial = accept(reviewer, tmp_path / "baseline.intent", baseline)
+        starting_offer = tmp_path / "common"
+        starting = reviewer.command("invite", starting_offer, *reviewer.sign)
+
+        def propose(index):
+            peer = clone(
+                tmp_path,
+                f"p{index}",
+                starting_offer,
+                starting["clone_trust"],
+                *publishers[index],
+            )
+            assert (peer.work / "delivery.txt").read_text() == "Delivery is Tuesday.\n"
+            assert not (peer.work / "reviewer-note.txt").exists()
+            (peer.work / "delivery.txt").write_text(f"Delivery is option {index}.\n")
+            (peer.work / "private.txt").write_text(f"Private draft {index}\n")
+            independent = f"contribution-{index}.txt"
+            (peer.work / independent).write_text(f"Contribution {index}\n")
+            extra = ()
+            if index == 0:
+                (peer.work / "tree" / "item.txt").unlink()
+                (peer.work / "tree").rmdir()
+                (peer.work / "payload.bin").write_bytes(b"first\0")
+                extra = ("payload.bin", "--delete", "tree")
+            if index == 1:
+                (peer.work / "tree" / "item.txt").write_bytes(b"amended\n")
+                (peer.work / "payload.bin").write_bytes(b"second\0")
+                extra = ("payload.bin", "tree/item.txt")
+            save = peer.command("save")["save"]
+            overlap = tmp_path / f"overlap-{index}.offer"
+            clean = tmp_path / f"clean-{index}.offer"
+            return (
+                (overlap, share(peer, save, overlap, "delivery.txt", *extra)),
+                (clean, share(peer, save, clean, independent)),
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            offers = tuple(workers.map(propose, range(10)))
+        (work / "reviewer-note.txt").write_bytes(b"later unsaved reviewer work\n")
+        for pair in reversed(offers):
+            for offer, record in pair:
+                assert (
+                    reviewer.command("receive", offer, "--record", record)["record"]
+                    == record
+                )
+        overlaps, clean = (
+            tuple(record for _, record in group) for group in zip(*offers, strict=True)
+        )
+        refused_path = tmp_path / "refused.intent"
+        for count in range(3, 11):
+            selection = overlaps[:count]
+            output = reviewer.refuse(
+                "preview",
+                *selection,
+                "--author",
+                reviewer_key,
+                "--write-intent",
+                refused_path,
+            )
+            reply = json.loads(output.stdout)["result"]
+            assert reply["selected"] == sorted(selection)
+            assert not refused_path.exists()
+            assert {
+                (line["record"], line["path"], line["line"])
+                for line in reply["conflict_lines"]
+            } == {
+                (record, "delivery.txt", f"Delivery is option {i}.")
+                for i, record in enumerate(selection)
+            }
+            if count <= 6:
+                assert reply["status"] == "Conflicted"
+                by_path = {
+                    b"/".join(bytes.fromhex(part) for part in path): set(sources)
+                    for path, sources in zip(
+                        reply["conflicts"], reply["conflict_sources"], strict=True
+                    )
+                }
+                assert by_path == {
+                    b"delivery.txt": set(selection),
+                    b"payload.bin": set(overlaps[:2]),
+                    b"tree": set(overlaps[:2]),
+                }
+            else:
+                assert reply["status"] == "ChoiceRequired"
+                assert reply["merge_limit"] == {
+                    "dimension": "frontier",
+                    "path_hex": [b"delivery.txt".hex()],
+                    "limit": 6,
+                    "observed": count,
+                }
+        human = invoke(
+            reviewer.work, reviewer.state, "preview", *overlaps, code=1
+        ).stdout
+        assert b"delivery.txt has 10 competing changes" in human
+        assert b"Select compatible revisions or share a revised proposal." in b" ".join(
+            human.split()
+        )
+        assert human.count(b"Signing key: SHA256:") == 10
+        assert b'Proposed line in delivery.txt  "Delivery is option 9."' in human
+        assert b"preview RECORD to read a revision's full diff." in human
+        assert reviewer.command("status")["accepted"]["record"] == initial["record"]
+        for record in overlaps:
+            preview = reviewer.command("preview", record)
+            assert preview["review_status"] == "ReviewRequired"
+
+        # Choose one delivery version and all ten independent contributions.
+        final_selection = (*clean, overlaps[2])
+        ready = reviewer.command("preview", *final_selection)
+        assert ready == reviewer.command("preview", *reversed(final_selection))
+        assert len(ready["changes"]) == 11
+        accepted = accept(reviewer, tmp_path / "combined.intent", *final_selection)
+
+        latest_dir = tmp_path / "current"
+        latest = reviewer.command("invite", latest_dir, *reviewer.sign)
+        disconnected = clone(
+            tmp_path,
+            "disconnected",
+            latest_dir,
+            latest["clone_trust"],
+            tenth_key,
+            tenth_socket,
+        )
+        stale_peer = clone(
+            tmp_path, "stale", latest_dir, latest["clone_trust"], *publishers[8]
+        )
+        for peer in (disconnected, stale_peer):
+            assert (peer.work / "delivery.txt").read_text() == "Delivery is option 2.\n"
+            assert (peer.work / "payload.bin").read_bytes() == b"base\0"
+            assert (peer.work / "tree" / "item.txt").read_bytes() == b"base\n"
+            assert sorted(item.name for item in peer.work.iterdir()) == sorted(
+                [f"contribution-{i}.txt" for i in range(10)]
+                + [".yeokcham-v2", "delivery.txt", "payload.bin", "tree"]
+            )
+        assert (
+            disconnected.command("status")["accepted"]["record"] == accepted["record"]
+        )
+
+        revoke = (
+            "team",
+            "revoke",
+            "--publisher",
+            tenth_key,
+            "--signer-socket",
+            root_socket,
+        )
+        revoked = reviewer.command(*revoke)
+        assert revoked["status"] == "PublisherRevoked"
+        assert reviewer.command(*revoke)["status"] == "PublisherUnchanged"
+        update_dir = tmp_path / "membership"
+        update = reviewer.command("invite", update_dir, *reviewer.sign)
+        assert update["record"] == latest["record"]
+        assert update["clone_trust"] != latest["clone_trust"]
+
+        (disconnected.work / "delivery.txt").write_text("Offline draft\n")
+        (disconnected.work / "private.txt").write_text("Unpublished offline note\n")
+        save = disconnected.command("save")["save"]
+        late_path = tmp_path / "late.offer"
+        late = share(disconnected, save, late_path, "delivery.txt")
+        failure = reviewer.refuse("receive", late_path, "--record", late)
+        assert b"current authority head changed" in failure.stderr
+        stale_peer.command("receive", late_path, "--record", late)
+        assert stale_peer.command("preview", late)["review_status"] == "ReviewRequired"
+        (stale_peer.work / "private.txt").write_text("Unpublished stale peer note\n")
+        update_args = ("receive", update_dir, "--trust", update["clone_trust"])
+        for peer in (stale_peer, disconnected):
+            assert peer.command(*update_args)["record"] == accepted["record"]
+            assert peer.command(*update_args)["record"] == accepted["record"]
+        rollback = stale_peer.refuse(
+            "receive", latest_dir, "--trust", latest["clone_trust"]
+        )
+        assert b"omits a locally recorded head" in rollback.stderr
+        assert (
+            stale_peer.command("receive", late_path, "--record", late)["record"] == late
+        )
+        historical = json.loads(stale_peer.refuse("preview", late).stdout)["result"]
+        assert historical["status"] == "ChoiceRequired"
+        assert "absent from the current review roster" in historical["reason"]
+        assert "+Offline draft\n" in historical["comparison"]["changes"][0]["patch"]
+        assert "signing_bytes_hex" not in historical
+        blocked_offer = tmp_path / "revoked.offer"
+        denied = disconnected.refuse(
+            "share",
+            str(save),
+            "delivery.txt",
+            *disconnected.sign,
+            "--key",
+            "current-epoch",
+            "--offer",
+            blocked_offer,
+        )
+        assert b"author has no exact authority grant" in denied.stderr
+        assert not blocked_offer.exists()
+
+        (stale_peer.work / "delivery.txt").write_text("Delivery is confirmed.\n")
+        save = stale_peer.command("save")["save"]
+        followup_offer = tmp_path / "followup.offer"
+        followup = share(stale_peer, save, followup_offer, "delivery.txt")
+        reviewer.command("receive", followup_offer, "--record", followup)
+        final = accept(reviewer, tmp_path / "followup.intent", followup)
+        verification = tmp_path / "final"
+        final_offer = reviewer.command("invite", verification, *reviewer.sign)
+        fresh = clone(
+            tmp_path,
+            "verified",
+            verification,
+            final_offer["clone_trust"],
+            reviewer_key,
+            reviewer_socket,
+        )
+        assert fresh.command("status")["accepted"]["state"] == final["state"]
+        assert (fresh.work / "delivery.txt").read_text() == "Delivery is confirmed.\n"
+        assert all(
+            (fresh.work / f"contribution-{i}.txt").read_text() == f"Contribution {i}\n"
+            for i in range(10)
+        )
+        assert not (fresh.work / "private.txt").exists()
+        assert not (fresh.work / "reviewer-note.txt").exists()
+        assert (
+            reviewer.work / "reviewer-note.txt"
+        ).read_bytes() == b"later unsaved reviewer work\n"
+        assert (reviewer.work / "delivery.txt").read_text() == "Delivery is Tuesday.\n"
+        assert (
+            disconnected.work / "private.txt"
+        ).read_text() == "Unpublished offline note\n"
+        assert (
+            stale_peer.work / "private.txt"
+        ).read_text() == "Unpublished stale peer note\n"
