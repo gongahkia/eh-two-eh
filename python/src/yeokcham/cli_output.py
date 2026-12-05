@@ -169,9 +169,14 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
             yield from terminal.wrap(
                 "Shared history has multiple accepted heads. See workflow-status."
             )
-        elif heads and heads[0] != (base or accepted["record"]):
-            yield from _identity("Received shared record", heads[0], terminal)
-            yield from terminal.wrap("To work on that version, clone its invitation.")
+        elif heads:
+            if heads[0] != accepted["record"]:
+                yield from _identity("Received shared record", heads[0], terminal)
+                yield "Reviewers can run yeokcham-v2 catch-up to select it."
+            if heads[0] != (base or accepted["record"]):
+                yield from terminal.wrap(
+                    "To work on that version, clone its invitation."
+                )
     else:
         yield "No shared history yet."
 
@@ -499,6 +504,35 @@ def human(
                 yield from terminal.wrap(
                     "To open the offered version in a new checkout, use clone with this invitation."
                 )
+            heads = cast(list[str], result["heads"])
+            if len(heads) > 1:
+                yield "Shared history has multiple accepted heads. See workflow-status --reconcile."
+            elif heads and heads[0] != result["record"]:
+                yield "Reviewers can run yeokcham-v2 catch-up to select the newest received record."
+        case "catch-up":
+            status = result["status"]
+            if status == "ChoiceRequired":
+                yield "Shared history has multiple accepted heads. See workflow-status --reconcile."
+                for head in cast(list[str], result["heads"]):
+                    yield from _identity("Received head", head, terminal)
+            elif status == "CatchUpAvailable":
+                yield from _identity(
+                    "Local accepted record", result["record"], terminal
+                )
+                yield from _identity("Record to select", result["target"], terminal)
+                yield from terminal.wrap(
+                    "Run yeokcham-v2 catch-up --record RECORD --author REVIEWER.pub "
+                    "--signer-socket SOCKET using the record above."
+                )
+            else:
+                if status == "CaughtUp":
+                    yield "Selected the received record for shared review."
+                else:
+                    yield "Shared review is at the newest received record."
+                yield from _identity(
+                    "Accepted shared record", result["record"], terminal
+                )
+                yield from _identity("Accepted snapshot", result["state"], terminal)
         case "share":
             yield "Published for review."
             yield from _identity("Record", result["record"], terminal)

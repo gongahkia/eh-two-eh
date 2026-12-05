@@ -106,6 +106,9 @@ def test_governed_join_carries_exact_review_and_rolls_back_before_commit(tmp_pat
         pins = {"root": root.public_key, "epoch": epoch, "policy": policy.identity}
         left.receive_incremental(incoming, bodies.get, record=other.record, **pins)
         (work / "private").write_bytes(b"keep private")
+        with pytest.raises(ContentError, match="competing accepted heads"):
+            left.catch_up(other.record, proposer)
+        assert left.accepted() == own
         args = (
             "workflow-status",
             "--reconcile",

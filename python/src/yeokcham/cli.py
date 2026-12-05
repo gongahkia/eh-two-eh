@@ -358,6 +358,7 @@ def _parser(
             "service-run",
             "auto-saves",
             "team",
+            "catch-up",
             "invite",
             "share",
             "receive",
@@ -1178,6 +1179,14 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
         "preview": "workflow-status",
     }.get(args.command, args.command)
     args.detailed = args.json or not explicit
+    if args.command == "catch-up":
+        action = (args.record, args.author, args.signer_socket)
+        if any(value is not None for value in action) and any(
+            value is None for value in action
+        ):
+            parser.error(
+                "catch-up needs --record, --author and --signer-socket together"
+            )
     if not explicit and args.command == "clone":
         pins = (args.repository_id, args.root, args.epoch, args.record, args.policy)
         if args.trust is not None:
@@ -1351,7 +1360,9 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
         return cli_autosaves.manage(args.store, args.repository, args.action)
     if args.command == "backup":
         return cli_backup.run(args)
-    if args.command in ("share", "team") or args.command.startswith("workflow-"):
+    if args.command in ("share", "team", "catch-up") or args.command.startswith(
+        "workflow-"
+    ):
         return reference_workflow_cli.run(args)
     if args.command.startswith("rebind-"):
         return _rebind_command(args)

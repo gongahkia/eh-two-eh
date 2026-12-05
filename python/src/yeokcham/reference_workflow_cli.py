@@ -90,6 +90,14 @@ def configure[P: argparse.ArgumentParser](
         help="write the exact reconciliation proposal for review",
     )
     if not explicit:
+        catch_up = commands.add_parser(
+            "catch-up", help="bring shared review up to the newest received record"
+        )
+        catch_up.add_argument(
+            "--record", type=RecordId.from_hex, help="exact received record to select"
+        )
+        catch_up.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
+        catch_up.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
         team = commands.add_parser(
             "team", help="initialize a team or change publishers"
         )
@@ -614,6 +622,22 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         reader_type, store_type = ReviewWorkflowReader, ReviewWorkflowStore
     else:
         reader_type, store_type = ReferenceWorkflowReader, ReferenceWorkflowStore
+    if args.command == "catch-up" and args.record is None:
+        with reader_type.open(args.store, args.repository) as reader:
+            peer = reader.peer_status()
+        status: dict[str, object] = {
+            "record": peer.current.record.hex(),
+            "state": peer.current.state.hex(),
+        }
+        if len(peer.heads) > 1:
+            status["status"] = "ChoiceRequired"
+            status["heads"] = [head.hex() for head in peer.heads]
+        elif peer.heads == (peer.current.record,):
+            status["status"] = "UpToDate"
+        else:
+            status["status"] = "CatchUpAvailable"
+            status["target"] = peer.heads[0].hex()
+        return status
     if args.command == "workflow-status":
         if args.requested_command == "preview" and args.author is not None:
             with store_type.open(args.store, args.repository) as store:
@@ -795,6 +819,15 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             "state": basis.state.hex(),
         }
     with store_type.open(args.store, args.repository) as store:
+        if args.command == "catch-up":
+            basis, advanced = store.catch_up(
+                args.record, ssh_agent_signer(args.signer_socket, args.author)
+            )
+            return {
+                "status": "CaughtUp" if advanced else "UpToDate",
+                "record": basis.record.hex(),
+                "state": basis.state.hex(),
+            }
         if args.command == "team":
             if not isinstance(store, GovernedWorkflowStore):
                 raise ValueError("team requires a governed workspace")

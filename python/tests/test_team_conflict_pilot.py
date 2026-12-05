@@ -457,12 +457,50 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
         preview = reviewer.command("preview", publication["record"])
         assert preview["parent"] == friday["record"]
         assert [change["path"] for change in preview["changes"]] == ["checklist.txt"]
+
+        behind = Peer(peer.work, peer.state, reviewer_key, reviewer_socket)
+        original = {
+            file.name: file.read_bytes()
+            for file in peer.work.iterdir()
+            if file.is_file()
+        }
+        peer.command("receive", outgoing, "--record", publication["record"])
+        blocked = peer.refuse("preview", publication["record"])
+        assert b"Run yeokcham-v2 catch-up" in blocked.stdout
+        update = behind.command("catch-up")
+        assert update["status"] == "CatchUpAvailable"
+        assert update["record"] == tuesday["record"]
+        assert update["target"] == friday["record"]
+        advance = ("catch-up", "--record", update["target"])
+        stale = behind.refuse("catch-up", "--record", tuesday["record"], *behind.sign)
+        assert json.loads(stale.stderr)["code"] == "Stale"
+        unauthorized = peer.refuse(*advance, *peer.sign)
+        assert b"author has no exact authority grant" in unauthorized.stderr
+        assert behind.command("status")["accepted"]["record"] == tuesday["record"]
+        selected = behind.command(*advance, *behind.sign)
+        assert selected == {
+            "status": "CaughtUp",
+            "record": friday["record"],
+            "state": friday["state"],
+        }
+        assert behind.command(*advance, *behind.sign)["status"] == "UpToDate"
+        opened = behind.command("preview", publication["record"])
+        assert opened["parent"] == friday["record"]
+        assert opened["review_status"] == "ReviewRequired"
         assert (
-            accept(reviewer, tmp_path / "checklist.intent", publication["record"])[
+            accept(behind, tmp_path / "checklist.intent", publication["record"])[
                 "record"
             ]
             != friday["record"]
         )
+        assert (
+            json.loads(behind.refuse(*advance, *behind.sign).stderr)["code"] == "Stale"
+        )
+        assert {
+            file.name: file.read_bytes()
+            for file in peer.work.iterdir()
+            if file.is_file()
+        } == original
 
         delegated = Peer(
             peer.work.with_name("delegated"),

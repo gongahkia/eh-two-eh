@@ -204,6 +204,25 @@ From a governed project, preview candidate record IDs returned by a verified
 receipt. Reviewers and acceptors use the public keys and SSH agent sockets
 authorized by the project's policy. Keep preview files outside the project.
 
+If a teammate accepted shared work while you were away, receive their newer
+invitation with `receive SOURCE --trust REFERENCE`. Run `catch-up` to see
+the record available for review, then sign the selection with your reviewer key.
+
+```sh
+yeokcham-v2 catch-up
+yeokcham-v2 catch-up --record "$RECEIVED_RECORD" --author "$REVIEWER" \
+  --signer-socket "$SSH_AUTH_SOCK"
+```
+
+Use the **Record to select** printed by the preview. Catch-up selects an
+already accepted record for local review. Private Saves and working files
+stay in their original checkout. Use `clone` to open those accepted files
+in a new checkout. If several accepted heads have diverged, follow the
+[reconciliation workflow](implementation/REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md).
+
+Once the local accepted record is current, receive or preview the candidate
+as usual.
+
 ```sh
 yeokcham-v2 preview "$REVISION"
 yeokcham-v2 review approve --select "$REVISION" --author "$REVIEWER" --signer-socket "$SSH_AUTH_SOCK"

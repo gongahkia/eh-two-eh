@@ -184,15 +184,18 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
             with store._connection() as db:
                 db.execute("BEGIN")
                 local = _accepted(db, store.repository)
-                if head_set(db, local.record, peer=store._peer_history) != (
-                    local.record,
-                ):
+                heads = head_set(db, local.record, peer=store._peer_history)
+                if heads != (local.record,):
                     return SelectionPreview(
                         local,
                         exact_selection(selected),
                         Result(
                             "ChoiceRequired",
-                            reason="accepted heads require reconciliation",
+                            reason=(
+                                "Shared review is behind. Run yeokcham-v2 catch-up."
+                                if len(heads) == 1
+                                else "accepted heads require reconciliation"
+                            ),
                         ),
                     ), {}
                 parent, candidates, trust = _selection(db, store.repository, selected)
@@ -1137,6 +1140,49 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             self._metadata._connection(read_only=False) as db,
         ):
             return _accepted(db, self._metadata.repository)
+
+    def catch_up(
+        self, record: RecordId, signer: ExternalEd25519Signer
+    ) -> tuple[VerifiedBasis, bool]:
+        """Select a sole received head using the signed reconciliation path."""
+        store = self._metadata
+        require(
+            store._peer_history, Code.UNSUPPORTED, "catch-up needs the peer profile"
+        )
+        with store._reader(), store._connection() as db:
+            db.execute("BEGIN")
+            current = _accepted(db, store.repository)
+            heads = head_set(db, current.record, peer=True)
+            require(
+                len(heads) == 1,
+                Code.UNAVAILABLE,
+                "shared history has competing accepted heads; run yeokcham-v2 workflow-status --reconcile",
+            )
+            if heads != (record,):
+                raise StoreError(
+                    "Stale", "run yeokcham-v2 catch-up for the latest received record"
+                )
+            if current.record == record:
+                return current, False
+            basis = self._basis(db, BasisKind.ACCEPTED, record)
+            trust = self._authority(db)
+        require(
+            trust is not None and len(trust.bundle.heads) == 1,
+            Code.UNAVAILABLE,
+            "catch-up requires one pinned authority epoch",
+        )
+        assert trust is not None
+        intent = ReconcileIntent(
+            store.repository,
+            (record,),
+            basis.state,
+            (),
+            trust.bundle.heads[0],
+            signer.public_key,
+        )
+        key = b"yeokcham/cli/catch-up/v1\0" + record.raw + signer.public_key
+        receipt = self.accept_intent_receipt(key, intent, signer)
+        return receipt.basis, not receipt.replayed
 
     def reserve_share(
         self,
