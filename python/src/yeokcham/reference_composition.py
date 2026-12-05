@@ -23,6 +23,7 @@ class SelectionPreview:
     normalized: Result
     state: SnapshotId | None = None
     changes: tuple[Path, ...] = ()
+    signing_keys: tuple[tuple[RecordId, bytes], ...] = ()
 
 
 def exact_selection(selected: tuple[RecordId, ...]) -> tuple[RecordId, ...]:

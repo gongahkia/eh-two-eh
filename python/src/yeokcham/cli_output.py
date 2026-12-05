@@ -378,6 +378,7 @@ def human(
                     yield from _identity(
                         field.replace("_", " ").capitalize(), result[field], terminal
                     )
+            signing_fingerprints = cast(Fields, result.get("signing_fingerprints", {}))
             for field in ("selected", "heads"):
                 for identity in cast(list[str], result.get(field, [])):
                     yield from _identity(
@@ -385,6 +386,10 @@ def human(
                         identity,
                         terminal,
                     )
+                    if field == "selected" and identity in signing_fingerprints:
+                        yield from _identity(
+                            "Signing key", signing_fingerprints[identity], terminal
+                        )
             for conflict in cast(list[list[str] | Fields], result.get("conflicts", [])):
                 path = (
                     conflict["path"]

@@ -3,7 +3,7 @@
 import hashlib
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
@@ -196,7 +196,14 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                     ), {}
                 parent, candidates, trust = _selection(db, store.repository, selected)
                 history = _selection_history(db, store, parent, candidates)
-            return _compose_exact(store, parent, candidates, trust, history)
+            preview, objects = _compose_exact(store, parent, candidates, trust, history)
+            return replace(
+                preview,
+                signing_keys=tuple(
+                    (candidate.identity, candidate.intent.author)
+                    for candidate in candidates
+                ),
+            ), objects
 
     def preview_reconciliation(
         self,

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import subprocess
 
 import pytest
 from test_cli_backup import signer
@@ -128,6 +129,11 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         human = invoke(peer, peer_state, "preview", revision).stdout
         assert human.startswith(b"Review required before acceptance.")
         assert b"+for review" in human
+        fingerprint = subprocess.check_output(
+            ["ssh-keygen", "-lf", author_file], timeout=5
+        ).split()[1]
+        assert b"Signing key: " + fingerprint in human
+        assert "signing_fingerprints" not in preview
         result(
             peer, peer_state, "review", "approve", "--select", revision, *review_sign
         )

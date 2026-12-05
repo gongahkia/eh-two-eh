@@ -43,7 +43,11 @@ from .review_workflow_store import (
     ReviewWorkflowStore,
 )
 from .signing_provider import ExternalEd25519Signer
-from .ssh_agent_signer import ssh_agent_signer
+from .ssh_agent_signer import (
+    OPENSSH_ED25519_PREFIX,
+    openssh_fingerprint,
+    ssh_agent_signer,
+)
 
 _AUTHOR_HELP = "signer's Ed25519 public key as hex or an OpenSSH .pub file"
 
@@ -315,7 +319,7 @@ def _public_key(value: str) -> bytes:
     if len(fields) < 2 or fields[0] != b"ssh-ed25519":
         raise ValueError("expected a single OpenSSH Ed25519 public key")
     raw = base64.b64decode(fields[1], validate=True)
-    prefix = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    prefix = OPENSSH_ED25519_PREFIX
     if len(raw) != len(prefix) + 32 or not raw.startswith(prefix):
         raise ValueError("invalid OpenSSH Ed25519 public key")
     return raw[len(prefix) :]
@@ -595,6 +599,11 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     "parent_state": preview.parent.state.hex(),
                     "selected": [identity.hex() for identity in preview.selected],
                 }
+                if args.requested_command == "preview" and not args.json:
+                    reply["signing_fingerprints"] = {
+                        record.hex(): openssh_fingerprint(key)
+                        for record, key in preview.signing_keys
+                    }
                 if preview.normalized.reason:
                     reply["reason"] = preview.normalized.reason
                 if preview.normalized.conflicts:

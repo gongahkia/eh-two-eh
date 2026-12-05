@@ -1,5 +1,7 @@
 """Use an explicitly selected local OpenSSH signing capability."""
 
+import base64
+import hashlib
 import os
 import socket
 import struct
@@ -15,6 +17,14 @@ _MAX_REQUEST = 256 * 1024
 
 def _string(raw: bytes) -> bytes:
     return len(raw).to_bytes(4, "big") + raw
+
+
+OPENSSH_ED25519_PREFIX = _string(_KEY_TYPE) + (32).to_bytes(4, "big")
+
+
+def openssh_fingerprint(public_key: bytes) -> str:
+    digest = hashlib.sha256(OPENSSH_ED25519_PREFIX + public_key).digest()
+    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
 
 
 def ssh_agent_signer(path: Path, public_key: bytes) -> ExternalEd25519Signer:

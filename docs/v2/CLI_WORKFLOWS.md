@@ -166,10 +166,13 @@ yeokcham-v2 review approve --select "$FIRST" --select "$SECOND" \
 yeokcham-v2 preview "$FIRST" "$SECOND" --author "$ACCEPTOR" --write-intent ../accept.intent
 ```
 
-Read the text patches, binary identities or conflicting paths. A preview can
-show the patch while review is still required before acceptance. For large
-selections, continue with `--after-path-hex` as in `diff`. An unresolved selection or outstanding
-required review produces no acceptance file. Authors cannot count toward
+Read the text patches, binary identities or conflicting paths. The human
+preview shows each revision's signing-key fingerprint. Compare it with
+`ssh-keygen -lf KEY.pub` for the contributor's independently verified key.
+A preview can show the patch while review is still required before acceptance.
+For large selections, continue with `--after-path-hex` as in `diff`.
+An unresolved selection or outstanding required review produces no
+acceptance file. Authors cannot count toward
 their own required approvals. The file contains exactly the previewed signing bytes and can be exported again to the
 same path if identical. Acceptance revalidates the parent, authorization and review
 context. If any of these changed, inspect a fresh preview and use a new filename.
