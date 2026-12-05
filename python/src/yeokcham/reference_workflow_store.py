@@ -103,7 +103,7 @@ from .reference_reconcile import (
     SignedReconciliation,
     context_id,
 )
-from .save_reference import SaveReference
+from .save_reference import SaveReference, fork_origin
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
 from .snapshot_packet import SnapshotPacket, freeze_snapshot, verify_snapshot_packet
 
@@ -298,6 +298,35 @@ def _accepted(db: sqlite3.Connection, repository: RepositoryId) -> VerifiedBasis
     return VerifiedBasis(
         repository, BasisKind.ACCEPTED, RecordId(row[0]), SnapshotId(row[1])
     )
+
+
+def _checkout_basis(
+    db: sqlite3.Connection, metadata: _AttachmentMetadata, space: WorkspaceId
+) -> VerifiedBasis | None:
+    if not metadata._peer_history:
+        return None
+    visited = set()
+    while space not in visited:
+        visited.add(space)
+        row = db.execute(
+            """
+            SELECT b.record,b.snapshot FROM workflow_checkout c
+             JOIN workflow_basis b ON b.record=c.record WHERE c.space=?
+            """,
+            (space.raw,),
+        ).fetchone()
+        if row is not None:
+            return VerifiedBasis(
+                metadata.repository,
+                BasisKind.ACCEPTED,
+                RecordId(row[0]),
+                SnapshotId(row[1]),
+            )
+        origin = fork_origin(metadata, db, space)
+        if origin is None:
+            return None
+        space = origin.capture.workspace
+    raise StoreError("InvalidStore", "private starting points form a cycle")
 
 
 def _install_basis(db: sqlite3.Connection, basis: VerifiedBasis) -> None:
@@ -1119,12 +1148,16 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         _key(key)
         metadata = self._metadata
         with metadata._reader(), metadata._connection() as db:
+            db.execute("BEGIN")
             row = db.execute(
                 "SELECT intent FROM workflow_outbox WHERE space=? AND key=?",
                 (source.workspace.raw, key),
             ).fetchone()
+            if row is None:
+                basis = _checkout_basis(db, metadata, source.workspace) or _accepted(
+                    db, metadata.repository
+                )
         if row is None:
-            basis = self.accepted()
             heads = self._trust().bundle.heads
             require(
                 len(heads) == 1,

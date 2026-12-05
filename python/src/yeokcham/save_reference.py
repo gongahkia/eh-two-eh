@@ -1,5 +1,6 @@
 """Copyable exact Save references and the durable starting point of a local fork."""
 
+import sqlite3
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Self
 
@@ -9,6 +10,7 @@ from .object_files import StoreError
 
 if TYPE_CHECKING:
     from .copy_out_recovery_store import CopyOutRecoveryReader
+    from .detached_store import DetachedStore
 
 _FORK_KEY = b"yeokcham/checkout-save/v1\0"
 
@@ -66,26 +68,34 @@ def _fork_base(repository: RepositoryId, key: bytes) -> SaveReference | None:
     )
 
 
+def fork_origin(
+    metadata: "DetachedStore", db: sqlite3.Connection, space: WorkspaceId
+) -> SaveReference | None:
+    row = db.execute(
+        "SELECT key FROM save_request WHERE space=? AND result_seq=0 AND changed=1",
+        (space.raw,),
+    ).fetchone()
+    base = None if row is None else _fork_base(metadata.repository, row[0])
+    if base is not None:
+        initial = metadata._capture(db, CaptureId(space, 0))
+        source = metadata._capture(db, base.capture)
+        if initial.snapshot != base.state or source.snapshot != base.state:
+            raise StoreError(
+                "InvalidStore", "fork starting point differs from its exact Save"
+            )
+    return base
+
+
 def references(
     reader: "CopyOutRecoveryReader", capture: CaptureId
 ) -> tuple[SaveReference, SaveReference | None]:
     metadata = reader._metadata
     repository = metadata.repository
     with metadata._reader(), metadata._connection() as db:
+        db.execute("BEGIN")
         saved = metadata._capture(db, capture)
-        origin = db.execute(
-            "SELECT key FROM save_request WHERE space=? AND result_seq=0 AND changed=1",
-            (capture.workspace.raw,),
-        ).fetchone()
-        base = None if origin is None else _fork_base(repository, origin[0])
-        if base is not None:
-            initial = metadata._capture(db, CaptureId(capture.workspace, 0))
-            source = metadata._capture(db, base.capture)
-            if initial.snapshot != base.state or source.snapshot != base.state:
-                raise StoreError(
-                    "InvalidStore", "fork starting point differs from its exact Save"
-                )
-        elif capture.sequence > 0:
+        base = fork_origin(metadata, db, capture.workspace)
+        if base is None and capture.sequence > 0:
             first = metadata._capture(db, CaptureId(capture.workspace, 0))
             base = SaveReference(repository, first.identity, first.snapshot)
     return SaveReference(repository, capture, saved.snapshot), base

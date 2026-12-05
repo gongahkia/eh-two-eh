@@ -872,6 +872,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "status": "Published",
                 "record": candidate.identity.hex(),
                 "state": candidate.intent.state.hex(),
+                "basis": candidate.intent.basis.record.hex(),
                 "offer": None if args.offer is None else str(args.offer),
             }
         if args.command == "workflow-reserve":

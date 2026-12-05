@@ -169,8 +169,11 @@ yeokcham-v2 receive ../notes.offer --record "$REVISION"
 Run the first command on the sender and the second on the receiving peer.
 The `share --offer` path is one revision file. The `invite` command
 produces a directory containing accepted history for `clone`.
-Each new share starts an independent Topic from the sender's local accepted
-version. An offer can include files from that already accepted version,
+Each new share starts an independent Topic. In a clone, the exact accepted
+record that opened the checkout is the publication base. Private Saves
+continued from that clone keep the same base. In a project started with
+`init`, `share` uses the Store's selected accepted record. The publication
+receipt identifies the base. An offer can include files from that already accepted version,
 so treat the entire offer as team data. Private unselected files stay local.
 Receipt leaves the recipient's working files and accepted history in place.
 Use `workflow-reserve` when

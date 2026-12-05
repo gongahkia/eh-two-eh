@@ -344,3 +344,113 @@ def test_one_machine_team_conflict_and_offboarding_pilot(tmp_path):
         assert (
             stale_peer.work / "private.txt"
         ).read_text() == "Unpublished stale peer note\n"
+
+
+def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
+    with ExitStack() as signers:
+        reviewer_key, reviewer_socket = identity(tmp_path / "r", signers)
+        publisher_key, publisher_socket = identity(tmp_path / "p", signers)
+        parent = tmp_path / "leader"
+        parent.mkdir(mode=0o700)
+        work = parent / "project"
+        work.mkdir()
+        reviewer = Peer(work, tmp_path / "leader-state", reviewer_key, reviewer_socket)
+        publisher = Peer(work, reviewer.state, publisher_key, publisher_socket)
+        (work / "schedule.txt").write_bytes(b"Delivery is Tuesday.\n")
+        (work / "checklist.txt").write_bytes(b"Confirm packaging.\n")
+        reviewer.command("init")
+        reviewer.command(
+            "team",
+            "init",
+            "--publisher",
+            publisher_key,
+            "--reviewer",
+            reviewer_key,
+            "--signer-socket",
+            reviewer_socket,
+        )
+        initial = share(
+            publisher, 0, tmp_path / "tuesday.offer", "schedule.txt", "checklist.txt"
+        )
+        tuesday = accept(reviewer, tmp_path / "tuesday.intent", initial)
+        first_offer = tmp_path / "tuesday"
+        first = reviewer.command("invite", first_offer, *reviewer.sign)
+        peer = clone(
+            tmp_path,
+            "peer",
+            first_offer,
+            first["clone_trust"],
+            publisher_key,
+            publisher_socket,
+        )
+        (peer.work / "private.txt").write_bytes(b"local notes\n")
+
+        (work / "schedule.txt").write_bytes(b"Delivery is Friday.\n")
+        save = reviewer.command("save")["save"]
+        changed = share(publisher, save, tmp_path / "friday.offer", "schedule.txt")
+        friday = accept(reviewer, tmp_path / "friday.intent", changed)
+        next_offer = tmp_path / "friday"
+        newer = reviewer.command("invite", next_offer, *reviewer.sign)
+        current = Peer(
+            peer.work.with_name("current"), peer.state, publisher_key, publisher_socket
+        )
+        result(
+            current.work.parent,
+            current.state,
+            "clone",
+            next_offer,
+            current.work,
+            "--trust",
+            newer["clone_trust"],
+        )
+        assert current.command("status")["accepted"]["record"] == tuesday["record"]
+        assert (current.work / "schedule.txt").read_bytes() == b"Delivery is Friday.\n"
+
+        (current.work / "checklist.txt").write_bytes(
+            b"Confirm packaging.\nConfirm loading bay.\n"
+        )
+        saved = current.command("save")
+        outgoing = tmp_path / "checklist.offer"
+        publication = current.command(
+            "share",
+            str(saved["save"]),
+            "checklist.txt",
+            *current.sign,
+            "--key",
+            "checklist",
+            "--offer",
+            outgoing,
+        )
+        assert publication["basis"] == friday["record"]
+        assert (
+            current.command(
+                "share",
+                str(saved["save"]),
+                "checklist.txt",
+                *current.sign,
+                "--key",
+                "checklist",
+                "--offer",
+                outgoing,
+            )
+            == publication
+        )
+        reviewer.command("receive", outgoing, "--record", publication["record"])
+        preview = reviewer.command("preview", publication["record"])
+        assert preview["parent"] == friday["record"]
+        assert [change["path"] for change in preview["changes"]] == ["checklist.txt"]
+
+        delegated = Peer(
+            peer.work.with_name("delegated"),
+            peer.state,
+            publisher_key,
+            publisher_socket,
+        )
+        current.command("attach", delegated.work, "--from", saved["reference"])
+        next_revision = delegated.command(
+            "share", "0", "checklist.txt", *delegated.sign, "--key", "delegated"
+        )
+        assert next_revision["basis"] == friday["record"]
+        assert (peer.work / "schedule.txt").read_bytes() == b"Delivery is Tuesday.\n"
+        assert (peer.work / "private.txt").read_bytes() == b"local notes\n"
+        assert not (delegated.work / "private.txt").exists()
