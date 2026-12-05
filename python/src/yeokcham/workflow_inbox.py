@@ -1,14 +1,21 @@
 """List work awaiting a signature or shared review in this Store."""
 
+import os
 import sqlite3
 
-from .candidate_reference import CandidateIntent
+from .authority_bundle import Permission
+from .candidate_reference import BasisKind, CandidateIntent
 from .errors import Code, require
 from .identities import RecordId, WorkspaceId
 from .publication_reference import PublicationReference, publication_digest
 from .reference_history import AcceptedRecord, HistoryControl, parse_control
 from .reference_history_db import head_set
-from .reference_workflow_store import ReferenceWorkflowReader, _read_candidate
+from .reference_workflow_store import (
+    ReferenceWorkflowReader,
+    _authority,
+    _read_candidate,
+)
+from .review_workflow_store import _read_policy
 from .ssh_agent_signer import openssh_fingerprint
 
 
@@ -21,6 +28,14 @@ def _peer_selections(db: sqlite3.Connection) -> set[bytes]:
         assert isinstance(parsed, AcceptedRecord)
         selected.update(item.raw for item in parsed.selected)
     return selected
+
+
+def _details(intent: CandidateIntent) -> dict[str, object]:
+    return {
+        "paths": len(intent.scope),
+        "selected_paths": [os.fsdecode(b"/".join(path)) for path in intent.scope[:3]],
+        "author": openssh_fingerprint(intent.author),
+    }
 
 
 def inbox(
@@ -52,6 +67,27 @@ def inbox(
             }
         current = RecordId(local[0])
         heads = head_set(db, current, peer=True)
+        review = (
+            "Diverged"
+            if len(heads) > 1
+            else "Current"
+            if heads == (current,)
+            else "Behind"
+        )
+        trust = _authority(db, store.repository)
+        require(
+            trust is not None, Code.UNAVAILABLE, "repository has no pinned authority"
+        )
+        assert trust is not None
+        policy = _read_policy(db, trust)
+        members = dict(policy.roster.devices)
+        publishers = {
+            grant.public_key
+            for epoch in trust.bundle.epochs
+            if epoch.identity == policy.roster.epoch
+            for grant in epoch.grants
+            if grant.permissions & Permission.PUBLISH
+        }
         start = (
             (b"", b"")
             if after_prepared is None
@@ -77,10 +113,14 @@ def inbox(
             )
             prepared.append(
                 {
+                    **_details(intent),
                     "reference": str(reference),
                     "save": sequence,
-                    "paths": len(intent.scope),
-                    "author": openssh_fingerprint(intent.author),
+                    "action": "AuthorUnavailable"
+                    if intent.author not in publishers
+                    else "PrepareAgain"
+                    if intent.epoch != policy.roster.epoch
+                    else "InspectHandoff",
                 }
             )
         peer_selected = _peer_selections(db)
@@ -99,23 +139,29 @@ def inbox(
                 break
             identity = RecordId(record)
             intent = _read_candidate(db, identity).intent
+            action = "InspectProposal"
+            if intent.author not in members:
+                action = "AuthorUnavailable"
+            elif review != "Current":
+                action = "Reconcile" if review == "Diverged" else "CatchUp"
+            elif (
+                intent.basis.kind is not BasisKind.ACCEPTED
+                or intent.basis.record != current
+            ):
+                action = "CompareWithCurrent"
             proposals.append(
                 {
+                    **_details(intent),
                     "record": identity.hex(),
                     "basis": intent.basis.record.hex(),
-                    "paths": len(intent.scope),
-                    "author": openssh_fingerprint(intent.author),
+                    "action": action,
                 }
             )
     next_prepared = prepared[limit - 1]["reference"] if len(prepared) > limit else None
     next_proposal = proposals[limit - 1]["record"] if len(proposals) > limit else None
     return {
         "status": "Inbox",
-        "review": "Diverged"
-        if len(heads) > 1
-        else "Current"
-        if heads == (current,)
-        else "Behind",
+        "review": review,
         "prepared": prepared[:limit],
         "proposals": proposals[:limit],
         "next_prepared": next_prepared,

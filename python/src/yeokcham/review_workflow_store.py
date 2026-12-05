@@ -230,6 +230,18 @@ def _policy_row(db: sqlite3.Connection) -> tuple[int, bytes, bytes, bytes] | Non
     return generation, identity, wire, signature
 
 
+def _read_policy(db: sqlite3.Connection, trust: _Trust) -> RequiredReview:
+    row = _policy_row(db)
+    require(
+        row is not None, Code.UNAVAILABLE, "repository needs a signed review policy"
+    )
+    assert row is not None
+    policy = RequiredReview.parse(row[2])
+    require(policy.identity.raw == row[1], Code.INTEGRITY, "review policy identity")
+    _verify(policy, row[3], trust)
+    return policy
+
+
 def _version(db: sqlite3.Connection) -> int | None:
     value = db.execute("SELECT max(revision) FROM workflow_review").fetchone()[0]
     if value is not None and type(value) is not int:
@@ -402,15 +414,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             return policy.identity
 
     def _policy(self, db: sqlite3.Connection, trust: _Trust) -> RequiredReview:
-        row = _policy_row(db)
-        require(
-            row is not None, Code.UNAVAILABLE, "repository needs a signed review policy"
-        )
-        assert row is not None
-        policy = RequiredReview.parse(row[2])
-        require(policy.identity.raw == row[1], Code.INTEGRITY, "review policy identity")
-        _verify(policy, row[3], trust)
-        return policy
+        return _read_policy(db, trust)
 
     def review_subject(self, candidate: RecordId) -> ReviewSubject:
         store = self._metadata

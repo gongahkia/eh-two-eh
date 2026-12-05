@@ -111,7 +111,10 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert result(work, state, *publish) == shared
         assert b"personal notes" not in offer.read_bytes()
         result(peer, peer_state, "receive", str(offer), "--record", revision)
-        assert result(peer, peer_state, "inbox")["proposals"][0]["record"] == revision
+        queued = result(peer, peer_state, "inbox")["proposals"][0]
+        assert queued["record"] == revision
+        assert queued["selected_paths"] == ["story"]
+        assert queued["action"] == "InspectProposal"
         assert (
             result(peer, peer_state, "status")["accepted"]["record"] == team["record"]
         )
@@ -366,6 +369,9 @@ def test_publication_handoff_inspects_and_signs_the_exact_prepared_save(tmp_path
             "--signer-socket",
             str(review_socket),
         )
+        revoked_inbox = result(work, state, "inbox")
+        assert revoked_inbox["prepared"][0]["action"] == "AuthorUnavailable"
+        assert revoked_inbox["proposals"][0]["action"] == "AuthorUnavailable"
         refused_offer = tmp_path / "revoked.offer"
         failed = invoke(
             tmp_path,

@@ -166,10 +166,9 @@ yeokcham-v2 clone "$OFFER_LOCATION" project-current --trust "$TRUST_REFERENCE"
 cd project-current
 ```
 
-If you have earlier private edits, inspect them in the original checkout
-with `diff` or compare the Saves that contain them. Reapply the changes
-you want onto the current files and run `diff` in the new checkout before
-saving. The current files may include teammates' edits to the same paths.
+If you have earlier private edits, use [carry](#carry-selected-private-edits-onto-a-newer-version)
+with their exact Save reference and the reference from the new checkout.
+Preview the selected changes and explicitly choose a side for conflicts.
 
 Save your changes and share the paths you want reviewed. The share receipt
 names the accepted record that served as the publication base. Use
@@ -266,7 +265,9 @@ the recipient receives and reviews the offer as usual.
 Run `yeokcham-v2 inbox` from any checkout of the project. It lists unsigned
 publication references and proposal revisions outside known accepted
 history in your local Store. A proposal may still need approval or depend
-on an older base. Inspect it with `preview RECORD --published`, or run
+on an older base. Each entry shows its next action and up to three selected
+paths. Review eligibility for any exact selection comes from `preview`.
+Inspect the original proposal with `preview RECORD --published`, or run
 `preview RECORD` to see how it fits the current shared version. To inspect
 an unsigned handoff, use `publish REFERENCE` without a signer socket.
 The inbox reports when review is behind or has several accepted heads.

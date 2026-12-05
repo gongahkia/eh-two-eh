@@ -67,6 +67,22 @@ def _rows(value: object) -> list[Fields]:
     return cast(list[Fields], value)
 
 
+def _inbox_action(item: Fields, terminal: Terminal) -> Iterator[str]:
+    paths = cast(list[str], item["selected_paths"])
+    if paths:
+        yield from terminal.wrap("  Paths  " + ", ".join(map(_safe, paths)))
+    guidance = {
+        "AuthorUnavailable": "The author is no longer eligible under current team authorization. Retain this item as evidence.",
+        "PrepareAgain": "Authority changed. Use share --prepare with the original Save and a new request key.",
+        "InspectHandoff": "Run yeokcham-v2 publish REFERENCE to inspect before signing.",
+        "InspectProposal": "Run yeokcham-v2 preview RECORD to check this exact selection and its review.",
+        "CompareWithCurrent": "Published against a different base. Run yeokcham-v2 preview RECORD to compare against current shared history.",
+        "CatchUp": "Run yeokcham-v2 catch-up before reviewing this revision.",
+        "Reconcile": "Run yeokcham-v2 reconcile before reviewing this revision.",
+    }
+    yield from terminal.wrap("  " + guidance[cast(str, item["action"])])
+
+
 def _age(timestamp: int) -> str:
     seconds = (time.time_ns() - timestamp) // 1_000_000_000
     if seconds < 0:
@@ -542,16 +558,15 @@ def human(
                     yield from _identity(
                         "  Publication reference", item["reference"], terminal
                     )
-                yield "Inspect an exact handoff with yeokcham-v2 publish REFERENCE."
+                    yield from _inbox_action(item, terminal)
             if proposals:
                 yield "Proposals outside accepted history"
                 for item in proposals:
                     yield f"  {item['paths']} path(s) · {item['author']}"
                     yield from _identity("  Revision", item["record"], terminal)
                     yield from _identity("  Published against", item["basis"], terminal)
+                    yield from _inbox_action(item, terminal)
                 yield "Inspect a proposal with yeokcham-v2 preview RECORD --published."
-                if result["review"] == "Current":
-                    yield "Use yeokcham-v2 preview RECORD to check it against current shared history."
             if not prepared and not proposals:
                 yield "No unsigned publications or proposals on this page."
             if result["review"] == "Behind":
