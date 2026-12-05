@@ -51,7 +51,11 @@ def test_history_draws_both_children_and_flags_the_current_save():
 def test_restore_confirmation_still_copies_as_one_command():
     result = {
         "target": 0,
-        "actions": [{"kind": "exchange", "path": "path/" + "駅" * 28}],
+        "actions": [
+            {"kind": "exchange", "path": "path/" + "駅" * 28},
+            {"kind": "install", "path": "checklist"},
+            {"kind": "retain", "path": "new note"},
+        ],
         "retained_working_state": "a" * 64,
         "operation": "b" * 32,
         "confirm": "c" * 64,
@@ -59,6 +63,11 @@ def test_restore_confirmation_still_copies_as_one_command():
     }
     output = list(human("restore-plan", result, "1" * 32, Terminal(80)))
     assert all(cells(line) <= 80 for line in output)
+    assert (output[1] + output[2].removeprefix("  ")).endswith(
+        "with its version from Save #0."
+    )
+    assert "  Would add checklist from Save #0." in output
+    assert "  Would remove new note from working files." in output
     command = output[output.index("To apply the preview, run:") + 1 :]
     fold = "".join(line.removesuffix("\\") for line in command)
     assert len(command) > 1

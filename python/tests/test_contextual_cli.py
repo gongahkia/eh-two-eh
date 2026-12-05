@@ -134,9 +134,15 @@ def test_human_diff_preview_and_versioned_refusals(tmp_path):
     invoke(nested, state, "init", "..")
     (work / "story").write_text("second\n")
     (work / "binary").write_bytes(b"\x00new")
-    result(nested, state, "save", "--key", "second")
+    dirty = invoke(nested, state, "status").stdout.decode()
+    assert dirty.startswith("You have unsaved changes since private Save #0.")
+    saved = invoke(nested, state, "save", "--key", "second").stdout.decode()
+    assert saved.startswith("Saved privately as #1.") and "Reference:" in saved
+    unchanged = invoke(nested, state, "save").stdout.decode()
+    assert unchanged.startswith("Working files already match private Save #1.")
     status = invoke(nested, state, "status").stdout.decode()
-    assert "Saved: #1" in status and "Accepted: —" in status
+    assert status.startswith("Working files match private Save #1.")
+    assert "No shared history yet." in status
     diff = invoke(nested, state, "diff", "0", "1").stdout.decode()
     structured = result(nested, state, "diff", "0", "1")
     binary, text = structured["changes"]
@@ -144,7 +150,8 @@ def test_human_diff_preview_and_versioned_refusals(tmp_path):
     assert "-first\n+second\n" in diff and "+second\n" in text["patch"]
     (work / "story").write_text("unsaved\n")
     preview = invoke(nested, state, "restore", "0", "--key", "preview").stdout.decode()
-    assert "exchange" in preview and "Working State kept:" in preview
+    assert "Would replace story with its version from Save #0." in preview
+    assert "Working State kept:" in preview
     assert (work / "story").read_text() == "unsaved\n"
     error = invoke(nested, state, "--json", "restore", code=2)
     assert json.loads(error.stderr)["code"] == "InvalidArguments"

@@ -68,37 +68,8 @@ def _rows(value: object) -> list[Fields]:
 
 def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
     attached = cast(Fields, result["attachment"])
-    yield from _identity("Space", result["space"], terminal)
-    if attached["path"]:
-        yield from terminal.wrap(_safe(attached["path"]))
     cursor = cast(Fields | None, result["cursor"])
-    yield (
-        "Saved: —"
-        if cursor is None
-        else f"Saved: #{cursor['save']}  {str(cursor['state'])[:12]}"
-    )
-    pending = result["pending_saves"]
-    if pending:
-        yield from terminal.wrap(
-            f"Pending: {pending} Save request(s) for the current history position"
-        )
     managed = cast(Fields | None, result["managed"])
-    if managed:
-        yield f"Last automatic check: {_safe(managed['status']).lower()}"
-        if managed["status"] == "Waiting":
-            yield "Start automatic Saves with yeokcham-v2 auto-saves enable."
-        if managed.get("failure"):
-            for line in terminal.wrap("Blocked: " + _safe(managed["failure"])):
-                yield terminal.paint(line, "1;31")
-    accepted = cast(Fields | None, result["accepted"])
-    if accepted:
-        yield from _identity("Accepted", accepted["record"], terminal)
-        if len(cast(list[str], accepted["heads"])) > 1:
-            yield from terminal.wrap(
-                "Shared history has multiple accepted heads. See workflow-status."
-            )
-    else:
-        yield "Accepted: —"
     if attached["path"] and attached["placement"] != "MatchingDestination":
         for line in terminal.wrap(
             f"Blocked: {attached['placement']}. See rebind-status."
@@ -121,11 +92,17 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 str(restore["key_hex"]),
             ]
         )
+    if managed and managed.get("failure"):
+        for line in terminal.wrap(
+            "Automatic Saves blocked. " + _safe(managed["failure"])
+        ):
+            yield terminal.paint(line, "1;31")
     working = result.get("working_state", "unknown")
-    if working == "clean":
-        yield "Working files match the current Save."
-    elif working == "modified":
-        yield "Working files have unsaved changes. Run yeokcham-v2 diff."
+    if cursor is not None and working == "clean":
+        yield f"Working files match private Save #{cursor['save']}."
+    elif cursor is not None and working == "modified":
+        yield f"You have unsaved changes since private Save #{cursor['save']}."
+        yield "Run yeokcham-v2 diff to see them."
     else:
         yield from terminal.wrap(
             "Working files unchecked."
@@ -135,6 +112,29 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 else ""
             )
         )
+    yield from _identity("Space", result["space"], terminal)
+    if attached["path"]:
+        yield from terminal.wrap(_safe(attached["path"]))
+    if cursor is not None:
+        yield f"Current private Save #{cursor['save']}  {str(cursor['state'])[:12]}"
+    pending = result["pending_saves"]
+    if pending:
+        yield from terminal.wrap(
+            f"Pending: {pending} Save request(s) for the current history position"
+        )
+    if managed:
+        yield f"Last automatic check: {_safe(managed['status']).lower()}"
+        if managed["status"] == "Waiting":
+            yield "Start automatic Saves with yeokcham-v2 auto-saves enable."
+    accepted = cast(Fields | None, result["accepted"])
+    if accepted:
+        yield from _identity("Accepted shared record", accepted["record"], terminal)
+        if len(cast(list[str], accepted["heads"])) > 1:
+            yield from terminal.wrap(
+                "Shared history has multiple accepted heads. See workflow-status."
+            )
+    else:
+        yield "No shared history yet."
 
 
 def _diff(result: Fields, terminal: Terminal) -> Iterator[str]:
@@ -170,13 +170,21 @@ def _render_changes(result: Fields, terminal: Terminal) -> Iterator[str]:
 
 
 def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
-    yield terminal.paint(f"Restore Save #{result['target']} preview", "1;36")
+    target = f"Save #{result['target']}"
+    yield terminal.paint(f"Restore {target} preview", "1;36")
     if result["actions"]:
         for row in _rows(result["actions"]):
-            label = f"  {row['kind']:<12} "
-            yield from terminal.wrap(
-                _safe(row["path"]), prefix=label, continuation=" " * len(label)
-            )
+            path = _safe(row["path"])
+            match row["kind"]:
+                case "exchange":
+                    action = f"Would replace {path} with its version from {target}."
+                case "install":
+                    action = f"Would add {path} from {target}."
+                case "retain":
+                    action = f"Would remove {path} from working files."
+                case _:
+                    raise ValueError("unknown restore action")
+            yield from terminal.wrap(action, prefix="  ", continuation="  ")
     else:
         yield "No path changes."
     yield from _identity(
@@ -298,7 +306,14 @@ def human(
             yield from _diff(result, terminal)
         case "restore-plan":
             yield from _restore_preview(result, space, terminal)
-        case "save" | "init" | "attach" | "clone":
+        case "save":
+            message = (
+                f"Saved privately as #{result['save']}."
+                if result["status"] == "Saved"
+                else f"Working files already match private Save #{result['save']}."
+            )
+            yield terminal.paint(message, "1;36")
+        case "init" | "attach" | "clone":
             yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
