@@ -357,15 +357,35 @@ class Verifier:
         max_file_bytes: int = 65536,
         max_source_bytes: int | None = None,
     ) -> dict[tuple[bytes, ...], Entry]:
-        if type(identity) is not SnapshotId:
-            raise TypeError("snapshot requires SnapshotId")
+        return self._walk_snapshot(
+            identity, max_file_bytes, max_source_bytes, collect=True
+        )
+
+    def verify_snapshot(
+        self, identity: SnapshotId, *, max_source_bytes: int | None = None
+    ) -> None:
+        """Verify the complete closure and budgets without collecting path entries."""
+        self._walk_snapshot(identity, 0, max_source_bytes, collect=False)
+
+    def _walk_snapshot(
+        self,
+        identity: SnapshotId,
+        max_file_bytes: int,
+        max_source_bytes: int | None,
+        *,
+        collect: bool,
+    ) -> dict[tuple[bytes, ...], Entry]:
         if max_source_bytes is not None and (
             type(max_source_bytes) is not int or max_source_bytes < 0
         ):
             raise ValueError("source byte budget must be nonnegative")
         seen: set[StoredObjectId] = set()
         return self._tree(
-            self._snapshot_root(identity, seen), max_file_bytes, seen, max_source_bytes
+            self._snapshot_root(identity, seen),
+            max_file_bytes,
+            seen,
+            max_source_bytes,
+            collect=collect,
         )
 
     def snapshot_structure(
@@ -394,6 +414,7 @@ class Verifier:
         remaining: int | None = None,
         *,
         metadata_only: bool = False,
+        collect: bool = True,
     ) -> dict[tuple[bytes, ...], Entry]:
         result = {}
         # Closure checks can reuse an exact content proof within this walk.
@@ -454,7 +475,8 @@ class Verifier:
                 )
                 target = reference(child[-1])
                 if tag == 1:
-                    result[new_path] = Entry("directory")
+                    if collect:
+                        result[new_path] = Entry("directory")
                     walk(TreeId(target), new_path, ancestors | {rid})
                 else:
                     mode = child[2]
@@ -482,7 +504,8 @@ class Verifier:
                             )
                             remaining -= verified.length
                     assert type(mode) is int
-                    result[new_path] = Entry("file", Mode(mode), data, content_id)
+                    if collect:
+                        result[new_path] = Entry("file", Mode(mode), data, content_id)
 
         walk(identity, (), frozenset())
         return result

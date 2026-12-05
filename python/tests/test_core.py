@@ -91,9 +91,16 @@ def test_snapshot_closure_reuses_content_but_charges_all_paths():
     )
     assert [entry.content for entry in entries.values()] == [ref, ref]
     assert [entry.data for entry in entries.values()] == [None, None]
+    verifier.verify_snapshot(identity, max_source_bytes=2 * len(body))
+    with pytest.raises(errors.ContentError, match="source byte budget"):
+        verifier.verify_snapshot(identity, max_source_bytes=2 * len(body) - 1)
+    with pytest.raises(errors.ContentError, match="expanded tree budget"):
+        ct.Verifier(objects.get, limits=ct.Limits(entries=1)).verify_snapshot(identity)
     del objects[ids.StoredObjectId(ref.raw)]
     with pytest.raises(errors.ContentError, match="missing object"):
         verifier.snapshot(identity, max_file_bytes=0)
+    with pytest.raises(errors.ContentError, match="missing object"):
+        verifier.verify_snapshot(identity)
 
 
 @pytest.mark.parametrize(

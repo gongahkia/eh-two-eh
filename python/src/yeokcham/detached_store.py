@@ -608,15 +608,22 @@ class DetachedStore:
         )
 
     def _verify(self, snapshot: SnapshotId) -> None:
-        self._tree(snapshot, max_file_bytes=0)
+        with self._closure_errors():
+            content.Verifier(self._files.read_frame).verify_snapshot(snapshot)
 
     def _tree(
         self, snapshot: SnapshotId, *, max_file_bytes: int
     ) -> dict[tuple[bytes, ...], content.Entry]:
-        try:
+        with self._closure_errors():
             return content.Verifier(self._files.read_frame).snapshot(
                 snapshot, max_file_bytes=max_file_bytes
             )
+
+    @staticmethod
+    @contextmanager
+    def _closure_errors() -> Iterator[None]:
+        try:
+            yield
         except ContentError as error:
             if error.code not in (
                 Code.UNAVAILABLE,
@@ -721,7 +728,7 @@ class DetachedStore:
             return raw
 
         if observed_objects is None:
-            content.Verifier(get).snapshot(snapshot, max_file_bytes=0)
+            content.Verifier(get).verify_snapshot(snapshot)
         else:
             # Native observation has already verified its complete private spool.
             for identity in observed_objects:

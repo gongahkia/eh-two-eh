@@ -799,9 +799,7 @@ def _observe_bound(
                         try:
                             with _operation(()):
                                 snapshot = scan.snapshot(chain[-1])
-                                content.Verifier(detached.get).snapshot(
-                                    snapshot, max_file_bytes=0
-                                )
+                                content.Verifier(detached.get).verify_snapshot(snapshot)
                                 scan.recheck(chain[-1])
                                 _recheck_binding(chain, bind)
                                 _same(
