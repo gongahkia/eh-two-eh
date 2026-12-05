@@ -125,9 +125,14 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert json.loads(refused.stdout)["outcome"] == "choice_required"
         assert not premature.exists()
         assert "+for review\n" in preview["comparison"]["changes"][0]["patch"]
-        assert b"+for review" in invoke(peer, peer_state, "preview", revision).stdout
+        human = invoke(peer, peer_state, "preview", revision).stdout
+        assert human.startswith(b"Review required before acceptance.")
+        assert b"+for review" in human
         result(
             peer, peer_state, "review", "approve", "--select", revision, *review_sign
+        )
+        assert invoke(peer, peer_state, "preview", revision).stdout.startswith(
+            b"Ready for acceptance."
         )
         intent = tmp_path / "accept.intent"
         ready = result(
@@ -149,7 +154,12 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             "--key",
             "accept-note",
         )
+        human = invoke(peer, peer_state, *accept).stdout
+        assert human.startswith(
+            b"Accepted into shared history. Working files stay in place."
+        )
         accepted = result(peer, peer_state, *accept)
+        assert accepted["record"].encode() in human
         assert result(peer, peer_state, *accept) == accepted
         assert result(peer, peer_state, "status")["accepted"]["state"] == ready["state"]
         assert (peer / "local").read_text() == "independent edit"

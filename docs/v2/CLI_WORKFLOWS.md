@@ -89,6 +89,8 @@ share selected paths. The reviewer can approve, accept and sign invitations.
 The policy requires one approval from a different person than the author.
 
 From the initialized project, use an SSH agent holding the reviewer's key.
+Pass its absolute socket path to `--signer-socket` for each signing command.
+The examples use `SSH_AUTH_SOCK` for that path.
 
 ```sh
 yeokcham-v2 team init --publisher ./author.pub --reviewer ./reviewer.pub --signer-socket "$SSH_AUTH_SOCK"
@@ -150,12 +152,17 @@ yeokcham-v2 accept ../accept.intent --signer-socket "$SSH_AUTH_SOCK" --key accep
 ```
 
 Supply multiple record IDs to preview a combined selection. Read the text
-patches, binary identities or conflicting paths. For large selections, continue
+patches, binary identities or conflicting paths. A preview can show the patch
+while review is still required before acceptance. For large selections, continue
 with `--after-path-hex` as in `diff`. An unresolved selection or outstanding
 required review produces no acceptance file. Authors cannot count toward
 their own required approvals. The file contains exactly the previewed signing bytes and can be exported again to the
 same path if identical. Acceptance revalidates the parent, authorization and review
 context. If any of these changed, inspect a fresh preview and use a new filename.
+Acceptance advances the accepted shared history and leaves the reviewer's
+working files and private Saves in place. To open the accepted version in
+a separate checkout, run `invite` from the accepting workspace and use
+the new offer and trust reference with `clone`.
 For diverged accepted heads, `workflow-status --reconcile` also supports
 `--write-proposal FILE` for a governed reconciliation review and `--write-intent FILE`
 for the subsequent acceptance.

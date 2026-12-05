@@ -318,7 +318,12 @@ def human(
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
         case "workflow-status" if "selected" in result or "heads" in result:
-            yield _safe(result["status"])
+            if result.get("review_status") == "ReviewRequired":
+                yield "Review required before acceptance."
+            elif result["status"] == "Ready" and result.get("review_context"):
+                yield "Ready for acceptance."
+            else:
+                yield _safe(result["status"])
             if result.get("reason"):
                 yield from terminal.wrap(_safe(result["reason"]))
             for field in (
@@ -371,6 +376,10 @@ def human(
             yield from _identity("Offered record", result["record"], terminal)
             yield "Send this trust reference over a separate trusted channel."
             yield from _identity("Clone trust", result["clone_trust"], terminal)
+        case "workflow-accept":
+            yield "Accepted into shared history. Working files stay in place."
+            yield from _identity("Accepted shared record", result["record"], terminal)
+            yield from _identity("State", result["state"], terminal)
         case "auto-saves":
             yield f"Automatic Saves: {_safe(result['status'])} ({_safe(result['detail'])})"
             yield "Start at login: " + ("enabled" if result["enabled"] else "disabled")
