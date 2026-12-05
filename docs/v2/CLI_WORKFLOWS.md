@@ -195,6 +195,13 @@ yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
 yeokcham-v2 attach NEW_DIRECTORY --from RECOVERED_REFERENCE
 ```
 
+To recover one exact Save, pass its original reference as
+`backup recover --save REFERENCE` with the same archive and pins. Use the
+reference printed under **Recovered Save** when running `attach`. The new
+checkout starts at Save 0 in its own Space, regardless of the original Save
+number. Check **Starting point** in the attach output against the recovered
+reference. The two references end in the same State ID.
+
 Whole-history installation covers the linear private Save projection and
 the original covered requests. If the archive has shared history, supply the
 exact incremental peer bundle and independent pins using `--peer-checkpoint`,
@@ -216,5 +223,4 @@ yeokcham-v2 backup purge ARCHIVE --manifest MANIFEST \
 Use the operation and retained State returned by that command to recover a
 displaced working State as an ordinary Save. Pass `--operation OPERATION` and
 `--state STATE` to `backup recover`, then use the returned exact reference
-with `attach`. To recover one earlier Save instead, use
-`backup recover --save REFERENCE` with the same archive and pins.
+with `attach`.

@@ -154,3 +154,21 @@ supplied its declared build dependency and passed.
 The two-peer simulation exercises the CLI and verifies bytes and signed
 decisions. The independent newcomer task in the definition of done remains
 open. [Acceptance criteria](../V2_DEFINITION_OF_DONE.md)
+
+## Follow-up backup recovery drill
+
+A low-reasoning agent used a fresh wheel installation of `8cbf62d`,
+the CLI guides, an encrypted archive, its offline recovery key and
+independently recorded pins. The source store and signer had been removed.
+The reviewer recovered the selected earlier Save and attached its
+reference in a separate checkout on the same Linux/Btrfs host. All CLI
+commands succeeded on the first attempt. The checkout matched the pinned
+State, independently recorded file hashes, executable bit, symbolic
+link and empty directories. A separate invocation with a wrong manifest
+pin returned an integrity error before creating a store.
+
+The reviewer used the printed starting point and State ID to connect the
+original Save 1 to Save 0 in the new checkout. The guide now explains
+that numbering at the recovery command. A focused run passed 37 CLI,
+archive, restore-preparation and terminal tests, including recovery from
+a stale restore confirmation. [Recovery guide](../CLI_WORKFLOWS.md#encrypted-backup-and-recovery)
