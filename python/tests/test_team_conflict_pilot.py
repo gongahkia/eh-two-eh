@@ -467,6 +467,27 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
         peer.command("receive", outgoing, "--record", publication["record"])
         blocked = peer.refuse("preview", publication["record"])
         assert b"Run yeokcham-v2 catch-up" in blocked.stdout
+        signed = peer.command("preview", publication["record"], "--published")
+        assert signed["status"] == "PublishedRevision"
+        assert signed["parent"] == friday["record"]
+        assert signed["state"] == publication["state"]
+        assert [change["path"] for change in signed["comparison"]["changes"]] == [
+            "checklist.txt"
+        ]
+        assert "+Confirm loading bay.\n" in signed["comparison"]["changes"][0]["patch"]
+        intent_path = tmp_path / "published.intent"
+        invalid = peer.refuse(
+            "preview",
+            publication["record"],
+            "--published",
+            "--author",
+            reviewer_key,
+            "--write-intent",
+            intent_path,
+        )
+        assert b"takes no signing options" in invalid.stderr
+        assert not intent_path.exists()
+        assert peer.command("status")["accepted"]["record"] == tuesday["record"]
         update = behind.command("catch-up")
         assert update["status"] == "CatchUpAvailable"
         assert update["record"] == tuesday["record"]

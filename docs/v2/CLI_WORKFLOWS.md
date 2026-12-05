@@ -137,6 +137,11 @@ yeokcham-v2 clone "$OFFER_LOCATION" project-current --trust "$TRUST_REFERENCE"
 cd project-current
 ```
 
+If you have earlier private edits, inspect them in the original checkout
+with `diff` or compare the Saves that contain them. Reapply the changes
+you want onto the current files and run `diff` in the new checkout before
+saving. The current files may include teammates' edits to the same paths.
+
 Save your changes and share the paths you want reviewed. The share receipt
 names the accepted record that served as the publication base. Use
 `receive SOURCE --trust REFERENCE` when you only need to retain the signed
@@ -195,6 +200,10 @@ receipt identifies the base. An offer can include files from that already
 accepted version, so treat the entire offer as team data. Private
 unselected files stay local.
 Receipt leaves the recipient's working files and accepted history in place.
+Use `preview RECORD --published` to check exactly what a signed offer
+contains against its publication base, even when local shared review is
+behind. Reviewers use plain `preview RECORD` to check a proposal against
+their accepted record and prepare acceptance.
 Use `workflow-reserve` when
 continuing an existing Topic or choosing a specific publication basis.
 

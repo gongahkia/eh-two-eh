@@ -170,7 +170,7 @@ def configure[P: argparse.ArgumentParser](
             "--offer",
             type=Path,
             metavar="FILE",
-            help="also write the signed revision for peer exchange",
+            help="write the signed revision to one offer file for peer exchange",
         )
         _keys(share)
         preview = commands.add_parser(
@@ -181,6 +181,11 @@ def configure[P: argparse.ArgumentParser](
         )
         preview.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
         preview.add_argument("--write-intent", type=Path, metavar="FILE")
+        preview.add_argument(
+            "--published",
+            action="store_true",
+            help="inspect one signed revision against its publication base",
+        )
         preview.add_argument("--limit", type=int, default=1000)
         preview.add_argument("--after-path-hex", type=diff_cursor, default=())
         preview.set_defaults(
@@ -249,7 +254,10 @@ def configure[P: argparse.ArgumentParser](
         aliases=[] if explicit else ["workflow-receive"],
         help="retain a signed revision or invitation",
     )
-    receive.add_argument("source")
+    receive.add_argument(
+        "source",
+        help="a revision offer file or a history invitation directory or HTTPS location",
+    )
     receive.add_argument(
         "--history", action="store_true", help="admit an accepted history pack"
     )
@@ -639,6 +647,39 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             status["target"] = peer.heads[0].hex()
         return status
     if args.command == "workflow-status":
+        if args.requested_command == "preview" and args.published:
+            if (
+                len(args.select) != 1
+                or args.author is not None
+                or args.write_intent is not None
+            ):
+                raise ValueError(
+                    "--published needs one revision and takes no signing options"
+                )
+            with reader_type.open(args.store, args.repository) as reader:
+                candidate = reader.published_revision(args.select[0])
+                publication = candidate.intent
+                revision_hex = candidate.identity.hex()
+                published_reply: dict[str, object] = {
+                    "status": "PublishedRevision",
+                    "parent": publication.basis.record.hex(),
+                    "parent_state": publication.basis.state.hex(),
+                    "selected": [revision_hex],
+                    "state": publication.state.hex(),
+                    "comparison": compare_observed_states(
+                        reader,
+                        publication.basis.state,
+                        publication.state,
+                        None,
+                        args.limit,
+                        args.after_path_hex,
+                    ),
+                }
+                if not args.json:
+                    published_reply["signing_fingerprints"] = {
+                        revision_hex: openssh_fingerprint(publication.author)
+                    }
+                return published_reply
         if args.requested_command == "preview" and args.author is not None:
             with store_type.open(args.store, args.repository) as store:
                 heads = store._trust().bundle.heads

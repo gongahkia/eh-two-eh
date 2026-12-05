@@ -385,6 +385,8 @@ def human(
                 yield "Review required before acceptance."
             elif result["status"] == "Ready" and result.get("review_context"):
                 yield "Ready for acceptance."
+            elif result["status"] == "PublishedRevision":
+                yield "Published revision against its exact base."
             else:
                 yield _safe(result["status"])
             reason = result.get("reason")

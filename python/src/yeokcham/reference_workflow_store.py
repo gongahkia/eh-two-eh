@@ -175,6 +175,13 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
         preview, _ = self.preview_selection_objects(selected)
         return preview
 
+    def published_revision(self, record: RecordId) -> SignedCandidate:
+        store = self._metadata
+        with store._reader(), store._connection() as db:
+            db.execute("BEGIN")
+            _, (candidate,), _ = _selection(db, store.repository, (record,))
+            return candidate
+
     def preview_selection_objects(
         self, selected: tuple[RecordId, ...]
     ) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
@@ -192,7 +199,8 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                         Result(
                             "ChoiceRequired",
                             reason=(
-                                "Shared review is behind. Run yeokcham-v2 catch-up."
+                                "Shared review is behind. Run yeokcham-v2 catch-up. "
+                                "To inspect a signed offer, use preview RECORD --published."
                                 if len(heads) == 1
                                 else "accepted heads require reconciliation"
                             ),

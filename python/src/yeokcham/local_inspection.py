@@ -257,14 +257,15 @@ def compare_observed_states(
     reader: CopyOutRecoveryReader,
     before: SnapshotId,
     after: SnapshotId,
-    resolve: Resolver,
+    resolve: Resolver | None,
     limit: int,
     after_path: tuple[bytes, ...],
 ) -> Fields:
     if not 1 <= limit <= 1000:
         raise ValueError("diff page requires a limit of 1..1000")
     with reader._metadata._reader():
-        left, right = Verifier(reader._metadata._files.read_frame), Verifier(resolve)
+        left = Verifier(reader._metadata._files.read_frame)
+        right = left if resolve is None else Verifier(resolve)
         return _changes(
             left.snapshot_structure(before),
             right.snapshot_structure(after),
