@@ -43,6 +43,33 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   authorized local store. To send a selected change to another peer, use the
   signed [publication and exchange primitives](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
 
+### Carry selected private edits onto a newer version
+
+Save the private edits and keep the exact **Reference** from `save` or
+`history`. Clone the trusted team invitation into a separate checkout and
+use its Save #0 reference as the target. Both references must be available
+in the same local Store.
+
+```sh
+yeokcham-v2 carry "$PRIVATE_SAVE" checklist.txt old-notes.txt --onto "$TEAM_SAVE"
+```
+
+Choose individual file paths. Include the path of a deleted file to carry
+the deletion. The preview compares the source with its starting Save. Use
+`--base ORIGINAL_SAVE` when the edits started from a different exact Save.
+Compatible edits to the same text file can merge. For flagged conflicts,
+add `--keep-current PATH` or `--take-private PATH`, then read the new diff.
+A choice takes the entire file version, including deletion if that version
+omits the file. For a directory or a change that would replace an ancestor,
+work from a separate checkout and resolve the filesystem layout yourself.
+
+Repeat the preview with the same references, paths and choices, adding
+`--to DIRECTORY --confirm STATE` with the **Carry result** from the preview.
+Use a new directory below a private parent. Save #0 records the target
+version. If the result changes it, Save #1 records the carried edits.
+Both original checkouts stay in place. You can inspect the new Save or
+share its selected paths against the team version you cloned.
+
 `--json` emits one version-1 envelope on stdout for a single result, including
 `command`, `outcome`, `repository`, the selected `space` when applicable, and
 `result`. Results use `ok`, `paused` or `choice_required`. Errors are a

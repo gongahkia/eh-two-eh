@@ -115,6 +115,71 @@ def test_incomplete_scan_identifies_the_limit_and_keeps_previous_save(tmp_path):
     assert result(work, state, "save")["save"] == 1
 
 
+def test_carry_conflicts_and_clean_edits_between_exact_saves(tmp_path):
+    work, _, state = project(tmp_path)
+    root = work.parent
+    (work / "story").write_bytes(b"alpha\nkeep\nlast\n")
+    (work / "decision").write_bytes(b"Tuesday\n")
+    (work / "delete").write_bytes(b"original\n")
+    base = result(work, state, "init")["reference"]
+    current = root / "current"
+    result(work, state, "attach", str(current), "--from", base)
+    (current / "story").write_bytes(b"team alpha\nkeep\nlast\n")
+    (current / "decision").write_bytes(b"Friday\n")
+    (current / "delete").write_bytes(b"edited meanwhile\n")
+    target = result(current, state, "save")["reference"]
+    (work / "story").write_bytes(b"alpha\nkeep\nprivate last\n")
+    (work / "decision").write_bytes(b"Monday\n")
+    (work / "delete").unlink()
+    (work / "scratch").write_bytes(b"never carry this\n")
+    source = result(work, state, "save")["reference"]
+    (work / "scratch").write_bytes(b"unsaved private work\n")
+    (current / "story").write_bytes(b"unsaved team work\n")
+    command = ("carry", source, "story", "decision", "delete", "--onto", target)
+    conflict = invoke(root, state, *command, "--json", code=1)
+    assert json.loads(conflict.stdout)["result"]["conflicts"] == ["decision", "delete"]
+    destination = root / "carried"
+    choices = ("--keep-current", "decision", "--take-private", "delete")
+    preview = result(root, state, *command, *choices)
+    human = invoke(root, state, *command, *choices).stdout
+    assert b"private last" in human and preview["state"].encode() in human
+    assert [change["path"] for change in preview["comparison"]["changes"]] == [
+        "delete",
+        "story",
+    ]
+    stale = invoke(
+        root,
+        state,
+        *command,
+        *choices,
+        "--to",
+        str(destination),
+        "--confirm",
+        "a0" * 32,
+        code=1,
+    )
+    assert b"differs from the preview" in stale.stderr and not destination.exists()
+    confirm = (
+        *command,
+        *choices,
+        "--to",
+        str(destination),
+        "--confirm",
+        preview["state"],
+    )
+    receipt = result(root, state, *confirm)
+    assert receipt["save"] == 1 and receipt["base"] == target
+    assert result(root, state, *confirm) == receipt
+    assert (destination / "story").read_bytes() == b"team alpha\nkeep\nprivate last\n"
+    assert (destination / "decision").read_bytes() == b"Friday\n"
+    assert (
+        not (destination / "delete").exists() and not (destination / "scratch").exists()
+    )
+    assert (work / "scratch").read_bytes() == b"unsaved private work\n"
+    assert (current / "story").read_bytes() == b"unsaved team work\n"
+    assert result(destination, state, "status")["working_state"] == "clean"
+
+
 def test_discovery_refuses_copied_workspace_marker(tmp_path):
     work, nested, state = project(tmp_path)
     result(nested, state, "init", "..")

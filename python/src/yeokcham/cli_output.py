@@ -361,6 +361,19 @@ def human(
             yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
+        case "carry":
+            if result["status"] == "Carried":
+                yield f"Created a separate checkout at private Save #{result['save']}."
+                yield from terminal.wrap(_safe(result["path"]))
+            elif result["status"] == "Conflicted":
+                yield "These files need a choice before creating the checkout."
+                for conflict_path in cast(list[str], result["conflicts"]):
+                    yield from terminal.wrap(f"  {_safe(conflict_path)}")
+                yield "Repeat carry with --keep-current PATH or --take-private PATH for each conflict."
+            else:
+                yield from _render_changes(cast(Fields, result["comparison"]), terminal)
+                yield from _identity("Carry result", result["state"], terminal)
+                yield "Repeat with --to DIRECTORY --confirm STATE using the result above."
         case "workflow-status" if "selected" in result or "heads" in result:
             selection_conflict = result["status"] == "Conflicted" and bool(
                 result.get("selected")

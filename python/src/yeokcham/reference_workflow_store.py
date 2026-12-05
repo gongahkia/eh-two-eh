@@ -1059,6 +1059,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         leaf: bytes,
         key: bytes,
         token: AttachmentToken,
+        carried: tuple[SnapshotId, dict[StoredObjectId, bytes]] | None = None,
     ) -> AttachmentReceipt:
         """Continue an exact private Save in a separate attached Space."""
         self._validate_request(key, token)
@@ -1080,6 +1081,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 "reference differs from the retained Save",
             )
         self.register_workspace(space)
+        initial = source.state
         with metadata._writer(space):
             metadata._append_capture_locked(
                 space,
@@ -1089,6 +1091,18 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 key=source.fork_key(),
                 reuse_existing=True,
             )
+            if carried is not None:
+                initial, frames = carried
+                metadata._append_capture_locked(
+                    space,
+                    initial,
+                    lambda identity: (
+                        frames.get(identity) or metadata._files.read(identity)
+                    ),
+                    expected=SpaceState(space, 1, CaptureId(space, 0), 1),
+                    key=b"yeokcham/cli/carry-result/v1",
+                    reuse_existing=True,
+                )
         return self._attach(
             space,
             parent=parent,
@@ -1096,7 +1110,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             leaf=leaf,
             key=key,
             token=token,
-            initial=source.state,
+            initial=initial,
         )
 
     def _capture_checkout(

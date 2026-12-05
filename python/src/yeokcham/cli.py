@@ -31,9 +31,17 @@ from .copy_out_recovery_store import (
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader
-from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
+from .identities import (
+    CaptureId,
+    RecordId,
+    RepositoryId,
+    SnapshotId,
+    StoredObjectId,
+    WorkspaceId,
+)
 from .ignore_inspection import explain_ignore, ignore_path
 from .local_inspection import (
+    compare_observed_states,
     compare_saves,
     compare_working,
     diff_cursor,
@@ -51,6 +59,7 @@ from .managed_rebind import (
 from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
 from .observation import ObservationRefused
+from .private_carry import plan_carry
 from .private_store import CaptureResult
 from .reference_workflow_store import ReferenceWorkflowStore
 from .restore_apply_control import RestoreConfirmation, decode_action
@@ -336,6 +345,52 @@ def _parser(
         metavar=("STORE", "REPOSITORY"),
     )
     reference_workflow_cli.configure(commands, explicit=explicit)
+    if not explicit:
+        carry = commands.add_parser(
+            "carry", help="bring selected private file edits into a newer checkout"
+        )
+        carry.add_argument("source", type=SaveReference.parse, metavar="SOURCE_SAVE")
+        carry.add_argument(
+            "--onto", required=True, type=SaveReference.parse, metavar="TARGET_SAVE"
+        )
+        carry.add_argument(
+            "--base",
+            type=SaveReference.parse,
+            metavar="ORIGINAL_SAVE",
+            help="original version before the private edits (defaults to the source's starting Save)",
+        )
+        carry.add_argument(
+            "paths",
+            nargs="+",
+            metavar="PATH",
+            help="exact repository-relative files, including deletions",
+        )
+        carry.add_argument(
+            "--keep-current",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help="keep the target's version of a conflicting file",
+        )
+        carry.add_argument(
+            "--take-private",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help="take the source's version of a conflicting file",
+        )
+        carry.add_argument(
+            "--to",
+            type=Path,
+            metavar="DIRECTORY",
+            help="create a separate checkout below an existing private parent",
+        )
+        carry.add_argument(
+            "--confirm",
+            type=SnapshotId.from_hex,
+            metavar="STATE",
+            help="exact result printed by the preview; required with --to",
+        )
     for sub in dict.fromkeys(commands.choices.values()):
         sub.add_argument(
             "--json",
@@ -352,6 +407,7 @@ def _parser(
             "diff",
             "restore",
             "attach",
+            "carry",
             "space-list",
             "clone",
             "backup",
@@ -1249,6 +1305,63 @@ def _bind_context(args: argparse.Namespace) -> cli_context.Context:
     return context
 
 
+def _carry(args: argparse.Namespace) -> JsonLine:
+    if (args.to is None) != (args.confirm is None):
+        raise ValueError(
+            "use --to DIRECTORY and --confirm STATE together after previewing"
+        )
+    context = cli_context.for_save(args.source)
+    args.repository, args.space = context.repository, context.space
+    paths = tuple(tuple(os.fsencode(path).split(b"/")) for path in args.paths)
+    choices = {}
+    for values, take_private in ((args.keep_current, False), (args.take_private, True)):
+        for item in values:
+            path = tuple(os.fsencode(item).split(b"/"))
+            if path in choices:
+                raise ValueError("choose one side per conflicting file")
+            choices[path] = take_private
+    with GovernedWorkflowReader.open(context.store, context.repository) as reader:
+        plan = plan_carry(reader, args.source, args.onto, args.base, paths, choices)
+        result: JsonLine = {
+            "base": str(plan.base),
+            "source": str(args.source),
+            "target": str(args.onto),
+        }
+        if plan.state is None:
+            return {
+                **result,
+                "status": "Conflicted",
+                "conflicts": [os.fsdecode(b"/".join(path)) for path in plan.conflicts],
+            }
+        if args.to is None:
+
+            def resolve(identity: StoredObjectId) -> bytes | None:
+                return plan.frames.get(identity) or reader._metadata._files.read_frame(
+                    identity
+                )
+
+            return {
+                **result,
+                "status": "CarryPreview",
+                "state": plan.state.hex(),
+                "comparison": compare_observed_states(
+                    reader, args.onto.state, plan.state, resolve, 1000, ()
+                ),
+            }
+    if args.confirm != plan.state:
+        raise ValueError(
+            "carry result differs from the preview; review the result again"
+        )
+    context, attached = cli_context.continue_save(
+        args.to, args.onto, b"yeokcham/cli/carry/v1", carried=(plan.state, plan.frames)
+    )
+    args.space = context.space
+    with GovernedWorkflowReader.open(context.store, context.repository) as reader:
+        save = int(plan.state != args.onto.state)
+        attached.update(_reference_fields(reader, CaptureId(context.space, save)))
+    return attached
+
+
 def main(argv: list[str] | None = None) -> int:
     tokens = sys.argv[1:] if argv is None else argv
     options = [token.partition("=")[0] for token in tokens]
@@ -1258,6 +1371,8 @@ def main(argv: list[str] | None = None) -> int:
         args = _parse(tokens, versioned, explicit)
         if args.command == "backup" and args.backup_mode == "recover":
             result = cli_backup.run(args)
+        elif args.command == "carry":
+            result = _carry(args)
         elif not explicit and args.command in ("init", "attach", "clone"):
             if args.command == "init":
                 context, result = cli_context.initialize(args.directory)

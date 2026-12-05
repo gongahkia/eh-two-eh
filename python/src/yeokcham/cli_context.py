@@ -17,7 +17,7 @@ from .attachment_writer import _RENAME_NOREPLACE, _native_errors
 from .authority_bundle import EpochId
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
-from .identities import RecordId, RepositoryId, WorkspaceId
+from .identities import RecordId, RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
 from .object_files import StoreError, checked_path, private_stat
 from .observation import _components, _fd, _stamp
 from .publication_reference import PublicationReference
@@ -314,7 +314,11 @@ def initialize(path: Path) -> tuple[Context, dict[str, object]]:
 
 
 def continue_save(
-    path: Path, source: SaveReference, key: bytes
+    path: Path,
+    source: SaveReference,
+    key: bytes,
+    *,
+    carried: tuple[SnapshotId, dict[StoredObjectId, bytes]] | None = None,
 ) -> tuple[Context, dict[str, object]]:
     for_save(source)
     context, token, staging = _checkout(path, source.repository)
@@ -328,15 +332,16 @@ def continue_save(
             leaf=os.fsencode(root.name),
             key=key,
             token=token,
+            carried=carried,
         )
         store.enroll_rebind(context.space)
         store.register_managed(context.space)
     return context, {
-        "status": "Attached",
+        "status": "Attached" if carried is None else "Carried",
         "path": str(root),
         "space": context.space.hex(),
-        "save": 0,
-        "state": source.state.hex(),
+        "save": int(carried is not None and carried[0] != source.state),
+        "state": (source.state if carried is None else carried[0]).hex(),
         "claim": receipt.claim.hex(),
     }
 
