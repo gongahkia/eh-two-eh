@@ -181,6 +181,60 @@ from the available artifact, so the install guide now shows the offline
 wheel command. All three audits ran on the same qualified Linux host with
 local files carrying offers and trust references. [Install guide](../../INSTALL.md)
 
+## Synthetic dispatch team pilot
+
+The dispatch fixture started with 45 signed acceptances and 79 shared files,
+including a binary asset. It gave returning contributors checkouts from two
+earlier points in the same repository. The public packet supplied a task,
+the available handoffs, and product guides. It omitted command sequences and
+results from other sessions. Independent agents ran at low reasoning on
+the qualified Linux host, with separate checkouts and Stores.
+
+Four returning contributors reproduced their chosen edits from older
+checkouts. The exact offers kept the newer Friday schedule and site-lead
+wording, and each contained only its requested change. The reviewer
+selected the received head, found the amber and blue conflict, and accepted
+blue with those four contributions in one record. The unselected amber
+revision remained independently inspectable.
+
+A publisher could check the local diff but could not preview the signed
+revision while local shared review was behind. Commit `a7e07bf` adds
+`preview RECORD --published` for inspecting the signed change against its
+publication base. It uses historical signature verification, requires a
+single retained revision, and refuses intent-writing and signing options.
+The guide now describes reapplying selected private edits to newer shared
+files. The CLI help identifies the offer as a file.
+
+In the next wave, a fresh agent recovered a trailer-seal instruction from
+an exact private Save and used the new preview to check its published
+contents. A read-only agent cloned early, current and launch history and
+inspected the amber revision while the accepted launch checkout retained
+blue. Another agent handed off an exact private Save containing the
+temperature-logger change. The fixture operator signed that one path from
+a separate Space continued from the handoff. A second reviewer accepted
+both follow-up proposals together and verified the resulting checkout.
+The sealed-tote item from the previous round survived, as did the six
+returning contributors' original checkouts and both reviewers' notes.
+
+Three agent runs declined to use a delegated signing socket. The fixture
+operator signed the blue and temperature-logger proposals with disposable
+keys. These refusals occurred in the agent sessions before a signing
+command reached Yeokcham. [Publication and review guide](../CLI_WORKFLOWS.md#share-paths-from-a-save) ·
+[Signed preview regression](../../../python/tests/test_team_conflict_pilot.py)
+
+There were 14 separate agent sessions, including both review rounds and
+the final recipient. The fixture driver used the production Store API to
+extend the same shared history to 100 signed acceptances. A fresh agent
+cloned that history and reported the accepted shift instructions without
+retries. An independent check counted 100 review receipts and 101
+accepted records including genesis, verified Save 0 against the signed
+archive head, and matched all 80 project files by SHA-256. The final
+clone took 11.551 seconds on this host while the native suite was running.
+The fixture used small files and local artifact exchange.
+On `a7e07bf`, `make test` with eight pytest workers passed 1,444 tests
+and six subtests. Lint, strict type checks, documentation links, workflow
+checks, and the wheel build also passed.
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
