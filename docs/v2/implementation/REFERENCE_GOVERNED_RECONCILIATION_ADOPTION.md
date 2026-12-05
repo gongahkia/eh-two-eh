@@ -25,6 +25,8 @@ branch move share one transaction. Retry with the original key and intent.
 On exchange, another governed peer rederives the subject and verifies the
 review cut and normalized State. A one-head catch-up still selects the
 already reviewed record with its own local receipt.
+Use [`catch-up` from a managed checkout](../CLI_WORKFLOWS.md#review-and-accept-shared-work)
+when a teammate has advanced the sole accepted head.
 
 ## Adopt a directory in place
 

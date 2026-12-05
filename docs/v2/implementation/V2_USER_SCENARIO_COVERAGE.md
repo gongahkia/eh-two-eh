@@ -148,6 +148,39 @@ schedule and the checklist addition as its only project files.
 The native regression is
 [`test_share_uses_clone_base_when_local_shared_selection_is_behind`](../../../python/tests/test_team_conflict_pilot.py).
 
+## Reviewer catch-up and installation audit
+
+Two new reviewers got the same task and guides with no command sequence.
+Each fixture started the reviewer on Tuesday, supplied a signed invitation
+for Friday, and supplied a checklist proposal based on Friday. Each
+fixture represented one reviewer using two Stores with the same signing
+identity. The fixtures and their signing identities were independent.
+
+On `ab814ac`, the reviewer made 20 CLI calls. Two previews refused before
+the reviewer selected the received head, and an intent export needed an
+explicit authority epoch. The reviewer completed the workflow with signed
+reconciliation and verified the exact checklist and schedule in a fresh
+clone. On `45dc75a`, the repeat took 10 CLI calls with zero refusals. The
+reviewer followed `catch-up` guidance, selected Friday, previewed the
+one-line change, accepted it and verified the handoff in a fresh clone.
+Both original checkouts and their private notes survived byte-for-byte.
+
+The catch-up command uses the existing signed reconciliation transaction.
+The regression checks missing reviewer authority, stale record selection,
+exact replay, unchanged private working files, and subsequent approval
+and acceptance. A separate fixture checks refusal when multiple accepted
+heads compete. [Catch-up workflow](../CLI_WORKFLOWS.md#review-and-accept-shared-work) ·
+[Divergent heads fixture](../../../python/tests/test_governed_reconciliation.py)
+
+A third new user installed a supplied wheel into a fresh virtual
+environment and created separate Ed25519 identities and SSH agents. They
+initialized two Stores, accepted a one-file checklist, and verified its
+exact bytes and the absence of the private draft in a fresh clone. They
+needed no retries or external search. They inferred the wheel install
+from the available artifact, so the install guide now shows the offline
+wheel command. All three audits ran on the same qualified Linux host with
+local files carrying offers and trust references. [Install guide](../../INSTALL.md)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |

@@ -16,6 +16,10 @@ python -c 'from pathlib import Path; from yeokcham.object_files import check_run
 yeokcham-v2 --help
 ```
 
+If you have a Yeokcham wheel, you can install it in that virtual
+environment with `python -m pip install --no-index PATH_TO_WHEEL` in place
+of the source installation.
+
 The runtime check verifies the interpreter, SQLite and store filesystem. Follow the [quickstart](v2/QUICKSTART.md) through `init`, `save`, comparison and restore to exercise the native workspace.
 
 ## Development checks
