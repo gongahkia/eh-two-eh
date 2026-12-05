@@ -1323,6 +1323,10 @@ def main(argv: list[str] | None = None) -> int:
     elif explicit:
         print(json.dumps(result))
     else:
+        if args.command == "status" and result.get("managed"):
+            result["login_service_state"] = cli_autosaves.installed_service_state(
+                args.store, args.repository
+            )
         space = getattr(args, "space", None)
         for line in cli_output.human(
             args.command,

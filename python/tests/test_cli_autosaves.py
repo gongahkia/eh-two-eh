@@ -18,7 +18,7 @@ def test_repository_service_lifecycle(tmp_path, monkeypatch):
     active = False
     calls = []
 
-    def systemctl(*args):
+    def systemctl(*args, timeout=None):
         nonlocal active
         calls.append(args)
         if args[0] == "enable":
@@ -48,9 +48,42 @@ def test_repository_service_lifecycle(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cli_autosaves,
         "_control",
-        lambda *args: (
+        lambda *args, **kwargs: (
             "LoadState=loaded\nUnitFileState=enabled\nFragmentPath=/different/file\nActiveState=active\nSubState=running\n"
         ),
     )
     with pytest.raises(StoreError, match="already provided"):
         cli_autosaves.manage(store, repo, "disable")
+
+
+def test_workspace_status_only_reports_an_identified_login_service(
+    tmp_path, monkeypatch
+):
+    repo = RepositoryId(b"r" * 32)
+    store = tmp_path / "store"
+    path, config = cli_autosaves.unit(store, repo)
+    assert cli_autosaves.installed_service_state(store, repo) is None
+    path.parent.mkdir()
+    path.write_text(config)
+
+    def show(state, fragment):
+        def systemctl(*args, timeout):
+            assert args[0] == "show" and timeout == 0.5
+            return (
+                f"LoadState=loaded\nUnitFileState=enabled\nFragmentPath={fragment}\n"
+                f"ActiveState={state}\nSubState=exited\n"
+            )
+
+        return systemctl
+
+    for state in ("active", "inactive"):
+        monkeypatch.setattr(cli_autosaves, "_control", show(state, path))
+        assert cli_autosaves.installed_service_state(store, repo) == state
+    monkeypatch.setattr(cli_autosaves, "_control", show("active", tmp_path / "foreign"))
+    assert cli_autosaves.installed_service_state(store, repo) is None
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(cli_autosaves, "_control", timeout)
+    assert cli_autosaves.installed_service_state(store, repo) is None

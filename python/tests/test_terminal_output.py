@@ -1,9 +1,44 @@
 """Check width-aware presentation independently of the structured CLI."""
 
 import shlex
+import time
 
 from yeokcham.cli_output import human
 from yeokcham.terminal import Terminal, cells
+
+
+def test_status_distinguishes_check_age_from_login_service_state(monkeypatch):
+    now = 720 * 1_000_000_000
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    managed = {
+        "status": "Checked",
+        "last_save": 3,
+        "checked_ns": 0,
+        "failure": None,
+    }
+    result = {
+        "space": "a" * 32,
+        "attachment": {"path": "/home/example", "placement": "MatchingDestination"},
+        "cursor": {"save": 3, "state": "b" * 64},
+        "working_state": "modified",
+        "restore": None,
+        "managed": managed,
+        "pending_saves": 0,
+        "accepted": None,
+        "login_service_state": "inactive",
+    }
+    output = list(human("status", result, "", Terminal(80)))
+    assert output[0] == "You have unsaved changes since private Save #3."
+    assert "Automatic Saves login service: inactive" in output
+    assert "Last automatic check matched private Save #3 (12 minutes ago)." in output
+
+    result["login_service_state"] = "active"
+    managed.update(status="Blocked", checked_ns=now, failure="Could not read a file.")
+    output = list(human("status", result, "", Terminal(80)))
+    assert output[0].startswith("Automatic Saves blocked.")
+    assert "Automatic Saves login service: active" in output
+    assert "Last automatic check was blocked (just now)." in output
+    assert not any("matched private Save" in line for line in output)
 
 
 def test_history_draws_both_children_and_flags_the_current_save():

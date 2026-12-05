@@ -50,7 +50,7 @@ def unit(store: Path, repository: RepositoryId) -> tuple[Path, str]:
     )
 
 
-def _control(*args: str) -> str:
+def _control(*args: str, timeout: float | None = None) -> str:
     try:
         done = subprocess.run(
             ["systemctl", "--user", "--no-pager", "--no-ask-password", *args],
@@ -59,6 +59,7 @@ def _control(*args: str) -> str:
             text=True,
             errors="replace",
             check=False,
+            timeout=timeout,
         )
     except FileNotFoundError as error:
         raise ContentError(
@@ -75,12 +76,13 @@ def _control(*args: str) -> str:
     return done.stdout
 
 
-def _status(path: Path) -> dict[str, str]:
+def _status(path: Path, *, timeout: float | None = None) -> dict[str, str]:
     output = _control(
         "show",
         "--all",
         "--property=LoadState,UnitFileState,FragmentPath,ActiveState,SubState",
         path.name,
+        timeout=timeout,
     )
     fields = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
     if (
@@ -96,6 +98,20 @@ def _status(path: Path) -> dict[str, str]:
             "DestinationExists", f"{path.name} is already provided by {fragment}"
         )
     return fields
+
+
+def installed_service_state(store: Path, repository: RepositoryId) -> str | None:
+    """Read the login service state when the user manager can identify our unit."""
+    path, _ = unit(store, repository)
+    try:
+        if path.is_file():
+            fields = _status(path, timeout=0.5)
+            if fields["LoadState"] == "loaded" and fields["FragmentPath"]:
+                return fields["ActiveState"]
+    except (OSError, StoreError, ContentError, subprocess.TimeoutExpired):
+        # A missing or unresponsive manager must not block workspace status.
+        pass
+    return None
 
 
 def manage(store: Path, repository: RepositoryId, action: str) -> dict[str, object]:

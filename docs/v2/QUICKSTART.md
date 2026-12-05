@@ -43,6 +43,11 @@ terminal enables automatic private Saves for registered Spaces in this
 repository. It uses `XDG_RUNTIME_DIR` unless you specify `--runtime-dir`.
 Check that it reports Ready before relying on automatic Saves.
 
+`status` shows when the last automatic check ran and which private Save
+it matched. It also shows the login service state when systemd can verify
+it. The check time comes from the recorded observation and can outlast
+a stopped supervisor.
+
 To hand off work, give the next person or agent the **Reference** printed by
 `save` or `history`. With the same local repository, they can run
 `yeokcham-v2 diff REFERENCE` to compare it with its exact starting point,

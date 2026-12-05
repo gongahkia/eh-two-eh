@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections.abc import Iterator
 from typing import Never, cast
 
@@ -66,6 +67,19 @@ def _rows(value: object) -> list[Fields]:
     return cast(list[Fields], value)
 
 
+def _age(timestamp: int) -> str:
+    seconds = (time.time_ns() - timestamp) // 1_000_000_000
+    if seconds < 0:
+        return "clock timestamp is in the future"
+    if seconds < 5:
+        return "just now"
+    for unit, width in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= width:
+            count = seconds // width
+            return f"{count} {unit}{'s' if count != 1 else ''} ago"
+    return f"{seconds} seconds ago"
+
+
 def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
     attached = cast(Fields, result["attachment"])
     cursor = cast(Fields | None, result["cursor"])
@@ -123,8 +137,26 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
             f"Pending: {pending} Save request(s) for the current history position"
         )
     if managed:
-        yield f"Last automatic check: {_safe(managed['status']).lower()}"
-        if managed["status"] == "Waiting":
+        service = result.get("login_service_state")
+        if service:
+            yield f"Automatic Saves login service: {_safe(service)}"
+        if managed["status"] == "Paused":
+            yield "Automatic Saves are paused for this Space."
+        checked = managed["checked_ns"]
+        save = managed["last_save"]
+        if isinstance(checked, int):
+            age = _age(checked)
+            if managed["failure"]:
+                yield f"Last automatic check was blocked ({age})."
+            elif save is not None:
+                yield from terminal.wrap(
+                    f"Last automatic check matched private Save #{save} ({age})."
+                )
+            else:
+                yield f"Last automatic check was {age}."
+        else:
+            yield "No automatic check recorded yet."
+        if managed["status"] == "Waiting" and service not in ("active", "activating"):
             yield "Start automatic Saves with yeokcham-v2 auto-saves enable."
     accepted = cast(Fields | None, result["accepted"])
     if accepted:
