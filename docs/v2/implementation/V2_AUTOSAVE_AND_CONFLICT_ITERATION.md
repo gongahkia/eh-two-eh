@@ -101,6 +101,76 @@ save,seconds
 12,2.7638698359987757
 ```
 
+
+## Durable Save verification and isolated edit latency
+
+The unchanged native suite on `37e1029` passed 1,449 tests and six
+subtests before the change. The final code at `d2b4c6b` passed the unchanged
+maximum-size reference fixture. On Linux x86-64 7.2.15-4-omarchy, the fixture
+used CPython 3.14.8, SQLite 3.54.0 and local Btrfs with `noatime`.
+It waited for Ready, wrote one file per edit and independently computed
+the expected snapshot for each of twelve durable receipts.
+
+The baseline phase timers identified two native observation passes and
+object publication as the largest costs. Median publication was 1.30
+seconds, including 0.74 seconds for durable closure verification.
+Native Saves now sync reused objects without first reading their payload
+from the Store and spool. They verify the entire closure from the durable
+Store after object and directory sync, before advancing the Save cursor.
+Read-only observation still verifies its detached export. Both filesystem
+scans and the binding recheck remain in place. A fault test corrupts a
+reused frame after directory sync, checks that no new Save commits, then
+repairs the fixture and verifies the exact retry.
+[Managed capture regressions](../../../python/tests/test_managed_capture.py)
+
+An isolated change hint waits 250 ms. Later hints in the same burst use
+the existing 500 ms quiet window and five-second bound. The latency
+fixture includes this delay.
+
+| Run | Median elapsed | Nearest-rank p95 | Five-second target |
+| --- | ---: | ---: | --- |
+| Unchanged baseline with phase timers and two compiler jobs | 4.160 s | 5.538 s | Missed |
+| Read elimination with two compiler jobs | 4.189 s | 5.699 s | Missed |
+| Durable closure verification with two compiler jobs | 4.010 s | 5.126 s | Missed |
+| Final code with two compiler jobs | 4.113 s | 7.034 s | Missed |
+| Final code, reference workload | 3.300 s | 4.237 s | Passed |
+
+The compiler runs added two GCC 16.2.1 `-O2` compilation processes
+outside the project. Other host activity varied, so those sequential
+samples do not isolate the speedup. The final loaded run missed the
+target in its two slowest edits. The reference run used the same
+repository and file limits without the added compilers.
+
+```csv
+save,reference_seconds,expected_and_verified_state
+1,2.498544459,05e11ad20f69a66563c91b03736debfc097bdbb97e02c8025979d676859ea401
+2,2.926079877,b2ccca654619415694b8516d454566d443a6734f72c38308749bf46df5486e63
+3,4.146615364,ee1aaca343f342794d9731d0834c7642bc5510e99d7f5fb005985b31c6e4452b
+4,3.398170059,c43eaca8e40a05fdb4508244e8c9c264311d3ea40c03adb1a52962d8921fd8c6
+5,3.269530602,ddf3edc56d4a72971b1b0d63a7a7ed76fb9371fd053a83d2ca47085a6792907e
+6,3.008279463,8e932b4ae785f099a27047adbf8655be3e39e5b82db8fa35ef559070d856d5d9
+7,2.957020086,dff6f5e8f7a4cc483c311d0e9840c88aab1fa9b0e8110e4493a9ff82de77f4f9
+8,3.683938645,7f3ccd3b0c25287d39660af0c9aa36f8bb4333185980f093766c9e8e139b3edd
+9,3.330536106,b4d6f68ab49bfbcab7cb15c2ec5d06f231c5e07a515979cc568ff0a0a44fbfd8
+10,4.236833769,9dcbf1e41751cfee2d09feeca5425efd668ae923e301c271b23245c6417d5c10
+11,3.386494929,4e840b84a5f4293777896a4b5c8994870a5a10f9b432743a39a36a7a1f269237
+12,2.720855647,3c78c86e540a10931c1bfdee9374c8316cc2ddf8efc93b29765c5b75e8e917e7
+```
+
+A fresh agent used the public guide to start the foreground watcher,
+record two private edits across a watcher restart, and inspect both
+exact diffs. An ignored-file-only edit produced no new Save. The
+agent needed a canonical absolute state path and noticed that normal
+Ctrl-C shutdown printed a worker traceback.
+
+The post-change native run passed 1,450 tests and six subtests before
+reporting a pytest worker crash on the governed evolved-revision case.
+That case, its plain-profile variant and both new regression checks
+passed in a separate non-parallel rerun. The cause of the worker exit
+was unverified. Lint, formatting, strict type and documentation link
+checks passed.
+
+
 ## Conflict and acceptance trials
 
 Fresh low-reasoning agents used the quickstart, CLI workflow guide and
