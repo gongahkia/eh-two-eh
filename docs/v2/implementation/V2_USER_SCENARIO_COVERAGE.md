@@ -20,9 +20,8 @@ The binary preview showed different content IDs.
 The trial used code at `03f371a`. A separate authority root signed the two
 epochs and their review policies outside the ordinary CLI using the test
 signing fixture. The operator installed the signed inputs with
-`workflow-pin-authority` and `workflow-policy`. The standard two-person
-`team init` accepts one publisher key. Multiple publisher keys and
-offboarding currently require prepared governance material.
+`workflow-pin-authority` and `workflow-policy`. At that revision, multiple
+publisher keys and offboarding required prepared governance material.
 
 | Condition exercised | Result |
 | --- | --- |
@@ -44,8 +43,8 @@ The first blind reviewer could infer an author's identity from the handoff
 label. The preview lacked a key fingerprint. In `9f34e4b`, human previews
 show the verified OpenSSH fingerprint beside each exact revision ID. A
 fourth agent matched both unlabeled records against `ssh-keygen -lf` and
-recognized the conflict. The single-revision preview for a removed author
-still stops at the current review-policy refusal.
+recognized the conflict. At the time, the review-policy refusal also hid
+the single-revision preview for a removed author.
 
 The operator driver made 35 checked CLI invocations, including 11 expected
 refusals. The signing and review
@@ -55,6 +54,63 @@ disposable Stores on one host. Offline exchange was simulated by withholding
 the signed update from Alpha and a stale peer.
 [Authority proof tests](../../../python/tests/test_authority_bundle.py) ·
 [Review workflow tests](../../../python/tests/test_review_workflow.py)
+
+## One-machine pilot with ten publisher keys
+
+The operator used ordinary CLI commands and a separate authority and reviewer
+key. Each publisher had its own checkout, Store and OpenSSH agent on one
+Linux x86-64/Btrfs host. Ten publishers shared competing delivery text and
+ten independent files from private Saves. A workflow test also submitted a
+binary conflict and competed over deleting a directory versus editing a child.
+[One-machine CLI test](../../../python/tests/test_team_conflict_pilot.py)
+
+Four low-reasoning sessions handled setup, two publishers and integration
+review with only the installed CLI, guides and handoff files. Eight other
+publishers used the same CLI through a fixture driver. The reviewer received
+20 offers, accepted one Friday delivery revision with all ten checklists,
+and verified the eleven files in a fresh checkout. It found two identical
+Friday proposals signed by different contributors only after inspecting the
+revisions separately. The preview now shows short single-line alternatives
+alongside the signed record IDs and still supports full individual diffs.
+An independent retest identified the duplicate Friday and Wednesday
+proposals in one grouped preview, then completed the offline revocation and
+refresh workflow using the guide.
+The installed-wheel trial used Linux 7.2.15 x86-64 with Btrfs, CPython
+3.14.8 and SQLite 3.54.0. Membership commands landed in `89ae8aa`, trailing
+JSON compatibility in `2cd6d93` and conflict previews and their regression
+coverage in `152d32f`.
+
+On `152d32f`, `make test` with eight pytest workers and Jujutsu 0.46.0
+passed 1,442 tests and six subtests. `make lint`, `make docs-check` and
+`make build` passed, and the installed wheel's 166 Python modules matched
+that commit. The first native run exposed an incorrect assertion about
+the terminating newline in a patch entry. The final run includes the
+corrected assertion and the one-machine workflow.
+
+| Selection or interruption | Evidence |
+| --- | --- |
+| 3, 4, 5 or 6 competing edits | The preview lists conflicting paths and the exact revisions that changed each one. No acceptance intent is written. |
+| 7, 8, 9 or 10 competing edits to one path | The preview gives the affected path and competing change count and asks for a smaller selection or revised proposal. The six-change limit is per path. Short single-line text alternatives remain inspectable. No acceptance intent is written. |
+| One chosen delivery revision plus all ten independent files | The reviewer approves that exact selection and accepts it as one record. A retry returns the same receipt, and an independent checkout verifies the result. |
+| Add and revoke a publisher through normal commands | Authority and review policy advance together. Repeated commands are idempotent at the same membership. Tests kill the process on both sides of the revocation commit. |
+| A disconnected publisher makes an old-epoch offer | A peer with the old epoch can receive it. Updated peers refuse first admission. After refresh the stale peer can still inspect an already received offer, with an explicit refusal to prepare acceptance. |
+| Deliver a signed membership change and retry it | An existing checkout receives it with the independently communicated reference. It refuses rollback and fresh publication by the removed key. A retained publisher shares again and gets fresh review. Private files survive. |
+
+Disconnect and reconnect were simulated by withholding and then delivering the
+signed invitation. This exercise used one operating-system account and local
+file exchange. It leaves real network interruption, separate-account
+administration, independently delivered human trust references and a
+week of routine team use for future qualification.
+
+To reproduce the scripted trial on the qualified Linux profile, use a short
+scratch path on the same Btrfs filesystem so that the SSH agent socket
+paths fit.
+
+```sh
+pilot_scratch=$(mktemp -d "$HOME/yt.XXXXXX")
+.venv/bin/python -m pytest --basetemp="$pilot_scratch/t" \
+  python/tests/test_team_conflict_pilot.py python/tests/test_team_init.py
+```
 
 ## Coverage matrix
 
@@ -72,18 +128,18 @@ the signed update from Alpha and a stale peer.
 | Restart with a remounted or substituted workspace | Native tests exercise rebind and refusals for mismatched markers or volumes. The recovery run also enrolled an older legitimately pinned workspace. [Rebind tests](../../../python/tests/test_managed_rebind.py) · [Guest reboot results](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#recovery-across-boots) |
 | Hand off private work to another local agent or retry after a lost response | Exact references and separate Spaces were exercised after the first sender died. The successor's work and the sender's later work stayed separate. [Handoff CLI tests](../../../python/tests/test_contextual_cli.py) |
 | Start a team and invite a peer from a populated private project | The CLI trial verified an empty private-to-shared boundary. The two-key setup has crash and concurrent initializer tests. [Setup tests](../../../python/tests/test_team_init.py) |
-| Parallel contributors publish disjoint work or competing changes | Blind agents accepted disjoint documents together. Separate trials exercised overlapping text and binary inspection and acceptance of a selected alternative. [Blind team trial](V2_AUTOSAVE_AND_CONFLICT_ITERATION.md#follow-up-blind-team-workflow) · [Composition tests](../../../python/tests/test_reference_composition.py) |
+| Parallel contributors publish disjoint work or competing changes | The one-machine pilot covers competing selections of 3 through 10 distinct publishers, text, binary and directory conflicts, and one accepted selection combining 11 compatible revisions. |
 | Share only chosen paths or intentionally remove a path | Prior collaboration and projection tests cover selected paths and explicit deletion. The distinct-key trial kept private notes out of the accepted checkout. [Projection tests](../../../python/tests/test_public_projection.py) |
 | Receive the wrong artifact, corrupt material, a stale proof or a duplicate | Unit and integration tests cover pinned receipt, tampering and immutable replay. The distinct-key trial verified wrong revision IDs and attempted authority rollback. [Incremental history tests](../../../python/tests/test_reference_incremental.py) · [Authority tests](../../../python/tests/test_authority_bundle.py) |
 | Receive or publish through a real remote connection | Operator-managed HTTPS is documented. The blind workflows here used local exchange files. A two-machine trial should cover intermittent connections, partial transfers, and trust-pin delivery. [Supported exchange workflow](../CLI_WORKFLOWS.md#share-paths-from-a-save) |
-| Use different publisher keys and remove one while a revision is in flight | The trial above covers attribution, one revoked publisher, a retained publisher, an ungranted key and a separate reviewer. Blind onboarding, rotation and offboarding using only everyday team commands remain open. |
+| Use different publisher keys and remove one while a revision is in flight | The trials cover ordinary onboarding and publisher offboarding, attribution, a retained publisher, an ungranted key, and a separate reviewer. |
 | Approve, self-approve, withdraw or block | Independent approval and the self-approval refusal to satisfy policy were exercised in the trial. Withdrawal, blockers and renewed eligibility have targeted tests. A human review-policy recovery drill remains open. [Review workflow tests](../../../python/tests/test_review_workflow.py) |
 | Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Diverged accepted heads and governed reconciliation have store fixtures. Two independent reviewers racing on different machines remains a useful end-to-end exercise. [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
 | Back up, recover an exact Save on a clean device, or use incorrect pins | A fresh guest and a separate blind reviewer recovered private bytes. A wrong manifest pin left the clean Store absent. Lost recovery material and long-term retention with real operator practice still warrant a pilot. [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
 | Recover a snapshot displaced by restore, quarantine it or purge native data | Guest tests verified archive-backed retirement, explicit quiescence and interruption replay. Tests cover missing archive contents and a changed stage. [Purge tests](../../../python/tests/test_restore_stage_retirement.py) |
 | Continue everyday work for a week with several separately authorized agents | Open. A pilot should record retries, manual trust handoffs, misread status, publisher offboarding and recovery attempts during ordinary work. |
 
-The largest usability gap is governance setup and offboarding. The
-underlying exact operations work with signed inputs. A team pilot should
-measure whether operators can issue and distribute a membership change
-and understand who is still running with the old authority.
+The one-machine pilot demonstrates exchange, review and offboarding under
+the supported Linux profile. During ordinary team use, measure whether
+operators can track who has received a membership update and whether
+contributors can resume after accepted history moves ahead of their checkout.
