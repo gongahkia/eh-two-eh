@@ -112,6 +112,42 @@ pilot_scratch=$(mktemp -d "$HOME/yt.XXXXXX")
   python/tests/test_team_conflict_pilot.py python/tests/test_team_init.py
 ```
 
+## Fresh-user audit for a newer invitation
+
+Each participant started with a new packet, the same task, the installed
+CLI, and the public guides. The brief named the old checkout, the invitation,
+the trust reference, and the change to propose. It supplied neither a command
+sequence nor a hint about previous users' results. All packets used separate
+disposable Stores and provisioned signing identities on the qualified host.
+
+At `fd6e899`, the first participant received the invitation, then cloned it
+to open the Friday schedule. All eight CLI calls succeeded. Inspection of the
+signed offer showed that it still used Tuesday's accepted record. The receiving
+reviewer could retain the offer, but preview required a new choice because the
+offer used the wrong base. The participant's original working files remained
+byte-for-byte intact.
+
+`ead7c08` binds a publication to the accepted record used to open its
+checkout, including when an exact private Save from it starts another Space.
+An existing publication key still refers to its original intent.
+`3dfd8eb` distinguishes the invited record, the Store's locally selected
+accepted record, and the base used for publishing from a checkout.
+
+The next participant cloned directly and published the checklist against
+Friday's record. Their first signing attempt used a relative agent socket.
+They retried with an absolute path. A separately briefed reviewer previewed
+the one-line addition, accepted it, and verified the shared files in a fresh
+clone. Both original checkouts retained their private work byte-for-byte.
+`30b1978` exposes the absolute path requirement in signing command help.
+In the final repeat, the publisher opened the invitation, saved, and
+shared on the first attempt. They initially guessed the executable name
+`yeokcham` and then found `yeokcham-v2` in the packet. The team accepted the
+offer. Inspection of the stored accepted snapshot verified the Friday
+schedule and the checklist addition as its only project files.
+
+The native regression is
+[`test_share_uses_clone_base_when_local_shared_selection_is_behind`](../../../python/tests/test_team_conflict_pilot.py).
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
