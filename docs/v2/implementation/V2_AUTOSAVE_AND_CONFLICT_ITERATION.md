@@ -72,6 +72,35 @@ save,baseline_seconds,verify_only_seconds,verified_state
 12,3.085766130000138,3.0074926289998984,3c78c86e540a10931c1bfdee9374c8316cc2ddf8efc93b29765c5b75e8e917e7
 ```
 
+## Reference-host rerun after reviewer catch-up
+
+The benchmark above ran on `45dc75a` using Linux 7.2.15-4-omarchy
+x86-64, an Intel Core i7-1355U, CPython 3.14.8, and admitted SQLite
+3.54.0. The local Btrfs mount used `rw,noatime,compress=zstd:3,ssd,
+discard=async,space_cache=v2`. The native suite ran after the benchmark.
+
+The fixture of 10,000 files and 104,857,600 bytes passed the 5.0-second
+target with a 3.084320767000463-second p95 and a 2.8556458735001797-second
+median. Each Save matched the independently computed State and the
+corresponding `verified_state` in the earlier table. This is one rerun
+under the reference profile.
+
+```csv
+save,seconds
+1,3.084320767000463
+2,2.8789294119997066
+3,2.841663802999392
+4,2.8696279440009675
+5,2.8892003020009724
+6,2.929678717999195
+7,2.7748871499989036
+8,2.8144785950007645
+9,2.809188193999944
+10,2.882164152999394
+11,2.7347199899995758
+12,2.7638698359987757
+```
+
 ## Conflict and acceptance trials
 
 Fresh low-reasoning agents used the quickstart, CLI workflow guide and
