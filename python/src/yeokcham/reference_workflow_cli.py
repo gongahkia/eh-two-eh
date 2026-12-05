@@ -121,6 +121,12 @@ def configure[P: argparse.ArgumentParser](
                 type=Path,
                 help="absolute SSH agent socket holding the authority key",
             )
+            action_parser.add_argument(
+                "--json",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help="emit versioned JSON",
+            )
         invite = commands.add_parser(
             "invite",
             help="offer the current accepted history and print its clone trust reference",
