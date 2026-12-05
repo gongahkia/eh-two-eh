@@ -170,9 +170,14 @@ def test_diff_adapts_its_gutter_and_colours_to_the_terminal():
 def test_selection_conflicts_display_safe_filenames_and_preserve_exact_ids():
     result = {
         "status": "Conflicted",
+        "reason": "content-or-structure",
         "selected": ["a" * 64],
         "conflicts": [[b"assets".hex(), b"two words".hex()], [b"unsafe\x1bname".hex()]],
     }
     lines = list(human("workflow-status", result, "", Terminal(80)))
+    assert lines[0] == "Selected revisions conflict and cannot be accepted together."
+    assert "Run yeokcham-v2 preview RECORD for each revision" in " ".join(lines)
+    assert "content-or-structure" not in lines
+    assert "a" * 64 in " ".join(lines)
     assert "Conflict  assets/two words" in lines
     assert "Conflict  unsafe\\x1bname" in lines

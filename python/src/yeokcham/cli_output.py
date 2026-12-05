@@ -350,14 +350,23 @@ def human(
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
         case "workflow-status" if "selected" in result or "heads" in result:
-            if result.get("review_status") == "ReviewRequired":
+            selection_conflict = result["status"] == "Conflicted" and bool(
+                result.get("selected")
+            )
+            if selection_conflict:
+                yield "Selected revisions conflict and cannot be accepted together."
+                yield from terminal.wrap(
+                    "Run yeokcham-v2 preview RECORD for each revision to compare its changes."
+                )
+            elif result.get("review_status") == "ReviewRequired":
                 yield "Review required before acceptance."
             elif result["status"] == "Ready" and result.get("review_context"):
                 yield "Ready for acceptance."
             else:
                 yield _safe(result["status"])
-            if result.get("reason"):
-                yield from terminal.wrap(_safe(result["reason"]))
+            reason = result.get("reason")
+            if reason and (not selection_conflict or reason != "content-or-structure"):
+                yield from terminal.wrap(_safe(reason))
             for field in (
                 "parent",
                 "record",

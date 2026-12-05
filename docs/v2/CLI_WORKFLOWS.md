@@ -159,6 +159,8 @@ required review produces no acceptance file. Authors cannot count toward
 their own required approvals. The file contains exactly the previewed signing bytes and can be exported again to the
 same path if identical. Acceptance revalidates the parent, authorization and review
 context. If any of these changed, inspect a fresh preview and use a new filename.
+If selected revisions conflict, preview the records individually to compare
+their changes. Review and accept one revision or a compatible subset.
 Acceptance advances the accepted shared history and leaves the reviewer's
 working files and private Saves in place. To open the accepted version in
 a separate checkout, run `invite` from the accepting workspace and use
