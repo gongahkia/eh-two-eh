@@ -15,7 +15,7 @@ from .attachment_reader import _AttachmentMetadata
 from .attachment_writer import _native_errors, _store_overlap
 from .detached_store import SpaceState
 from .errors import Code, ContentError
-from .identities import RepositoryId, WorkspaceId
+from .identities import CaptureId, RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .observation import DEFAULT_LIMITS, ObservationEvidence, ObservationLimits, RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
@@ -77,6 +77,12 @@ class PreparedRestore:
     operation: RestoreOperation
     staged: StagedRestore
     reserved_sequence: int | None
+
+
+class RestorePreviewStale(StoreError):
+    def __init__(self, target: CaptureId) -> None:
+        self.target = target
+        super().__init__("Stale", "Space preimage changed")
 
 
 @dataclass(frozen=True)
@@ -234,7 +240,7 @@ def _require_pending(
     ):
         raise StoreError("Stale", "restore operation needs the current pending serial")
     if not _same_preimage(operation, state):
-        raise StoreError("Stale", "Space preimage changed")
+        raise RestorePreviewStale(operation.plan.intent.target)
 
 
 def _expected_serial(value: int) -> None:

@@ -56,6 +56,7 @@ from .reference_workflow_store import ReferenceWorkflowStore
 from .restore_apply_control import RestoreConfirmation, decode_action
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _at_serial, _lookup_operation
+from .restore_prepared_store import RestorePreviewStale
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
 from .save_reference import SaveReference, references, verify_reference
@@ -1290,7 +1291,14 @@ def main(argv: list[str] | None = None) -> int:
             else "InvalidArguments"
         )
         message = str(failure)
-        if isinstance(failure, StoreError) and not (explicit or versioned):
+        if isinstance(failure, RestorePreviewStale) and not (explicit or versioned):
+            target = failure.target
+            message = (
+                "The workspace changed after this restore preview. "
+                f"Run 'yeokcham-v2 restore {target.sequence} "
+                f"--space {target.workspace.hex()}' for a fresh preview."
+            )
+        elif isinstance(failure, StoreError) and not (explicit or versioned):
             message = message.removeprefix(f"{code}: ")
         cli_output.error(code, message, versioned=versioned, legacy=explicit)
         return 1

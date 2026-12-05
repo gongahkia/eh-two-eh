@@ -29,7 +29,9 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
 - `restore SAVE --key REQUEST` freezes the preview and retains the earlier
   working State under the restore operation. The confirmation command is
   `restore --key REQUEST --confirm PLAN`. Follow the supplied command when
-  Yeokcham chose the key, or provide the same `--key-hex`. Inspect an
+  Yeokcham chose the key, or provide the same `--key-hex`. You can leave
+  a preview and keep saving. If it becomes stale, run `restore SAVE` again
+  to get a fresh preview and request key. Inspect an
   interrupted operation with `restore-status` and its original key.
 - An exact reference has the form `yc2:REPOSITORY:SPACE:SAVE:STATE`.
   From any directory with access to that local repository, use `diff REF`

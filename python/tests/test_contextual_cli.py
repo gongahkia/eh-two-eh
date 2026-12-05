@@ -159,6 +159,44 @@ def test_human_diff_preview_and_versioned_refusals(tmp_path):
     assert json.loads(error.stderr)["outcome"] == "error"
 
 
+def test_stale_restore_confirmation_offers_a_fresh_preview(tmp_path):
+    work, nested, state = project(tmp_path)
+    initial = result(work, state, "init")
+    story = work / "story"
+    story.write_text("initial draft\n")
+    preview = result(nested, state, "restore", "0", "--key", "previous")
+    story.write_text("later private draft\n")
+    saved = result(nested, state, "save", "--key", "later")
+    assert saved["save"] == 1
+    original = ("restore", "--key", "previous", "--confirm", preview["confirm"])
+    refused = invoke(nested, state, *original, code=1)
+    assert b"The workspace changed after this restore preview." in refused.stderr
+    assert (
+        f"yeokcham-v2 restore 0 --space {initial['space']}".encode() in refused.stderr
+    )
+    structured = invoke(nested, state, *original, "--json", code=1)
+    error = json.loads(structured.stderr)
+    assert (error["code"], error["error"]) == ("Stale", "Stale: Space preimage changed")
+    assert story.read_text() == "later private draft\n"
+
+    fresh = result(nested, state, "restore", "0", "--space", initial["space"])
+    result(
+        nested,
+        state,
+        "restore",
+        "--space",
+        initial["space"],
+        "--key-hex",
+        fresh["key_hex"],
+        "--confirm",
+        fresh["confirm"],
+    )
+    assert story.read_text() == "first\n"
+    assert result(nested, state, "diff", "0", "1")["changes"][0]["patch"][-1] == (
+        "+later private draft\n"
+    )
+
+
 def test_exact_handoff_after_sender_dies_with_later_work(tmp_path):
     import select
 
