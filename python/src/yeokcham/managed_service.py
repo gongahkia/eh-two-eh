@@ -42,9 +42,12 @@ class _Schedule:
     dirty_since: float | None = None
 
     def hint(self, now: float) -> None:
+        quiet = 0.5
         if self.dirty_since is None:
             self.dirty_since = now
-        self.due = min(now + 0.5, self.dirty_since + 5)
+            # React promptly to an isolated edit and give a burst more time.
+            quiet = 0.25
+        self.due = min(now + quiet, self.dirty_since + 5)
 
 
 @dataclass(frozen=True)

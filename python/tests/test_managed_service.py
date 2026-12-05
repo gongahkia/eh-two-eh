@@ -14,8 +14,19 @@ import test_restore_executor_qualification as executor
 from yeokcham.attachment_control import AttachmentToken
 from yeokcham.identities import WorkspaceId
 from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from yeokcham.managed_service import _Schedule
 
 REPO, SPACE = executor.REPO, executor.SPACE
+
+
+def test_isolated_hint_is_quicker_than_a_burst_and_burst_is_bounded():
+    schedule = _Schedule(60)
+    schedule.hint(10)
+    assert schedule.due == 10.25
+    schedule.hint(10.125)
+    assert schedule.due == 10.625
+    schedule.hint(14.875)
+    assert schedule.due == 15
 
 
 def command(path, *args):
