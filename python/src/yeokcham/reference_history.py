@@ -346,9 +346,10 @@ def verify_incremental_content(
     seen: set[StoredObjectId] = set()
     total = visits = paths = 0
     recent: OrderedDict[StoredObjectId, bytes] = OrderedDict()
+    recent_bytes = 0
 
     def cached(identity: StoredObjectId) -> bytes | None:
-        nonlocal total
+        nonlocal recent_bytes, total
         if identity in recent:
             recent.move_to_end(identity)
             return recent[identity]
@@ -365,8 +366,11 @@ def verify_incremental_content(
             seen.add(identity)
         if raw is not None and len(raw) <= 256 * 1024:
             recent[identity] = raw
-            if len(recent) > 16:
-                recent.popitem(last=False)
+            recent_bytes += len(raw)
+            # Keep the frame-byte budget while retaining more small frames.
+            while len(recent) > 4096 or recent_bytes > 4 * 1024 * 1024:
+                _, evicted = recent.popitem(last=False)
+                recent_bytes -= len(evicted)
         return raw
 
     def bounded(identity: StoredObjectId) -> bytes | None:

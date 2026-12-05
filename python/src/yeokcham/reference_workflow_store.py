@@ -924,14 +924,22 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             retained = store._files.read(identity)
             return retained if retained is not None else fetch(identity)
 
-        def sync(identity: StoredObjectId, raw: bytes) -> None:
-            if not store._files.sync_existing(identity, raw):
-                store._files.put(identity, len(raw), (raw,))
-                store._event("workflow-history-object-retained")
-
         def retain() -> None:
+            needs_directory_sync = False
+
+            def sync(identity: StoredObjectId, raw: bytes) -> None:
+                nonlocal needs_directory_sync
+                if store._files.sync_existing(identity, raw, sync_directory=False):
+                    needs_directory_sync = True
+                else:
+                    store._files.put(identity, len(raw), (raw,))
+                    store._event("workflow-history-object-retained")
+
             verify_incremental_content(graph, read, sync)
-            graph.verify_records(trust, store._files.read, incremental=True)
+            if needs_directory_sync:
+                store._files.sync_existing_directory()
+            # Each verifier reads exact frames from disk and checks their addresses.
+            graph.verify_records(trust, store._files.read_frame, incremental=True)
 
         return self._receive_history(
             graph, header, root=root, record=record, retain=retain
