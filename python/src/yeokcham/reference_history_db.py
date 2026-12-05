@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from .candidate_reference import BasisKind, VerifiedBasis
+from .composition import Path
 from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId, SnapshotId
 from .normalization import Result
@@ -25,6 +26,7 @@ class ReconciliationPreview:
     result: Result
     state: SnapshotId | None
     choices: tuple[HeadChoice, ...]
+    conflict_lines: tuple[tuple[RecordId, Path, str], ...] = ()
 
 
 def genesis(db: sqlite3.Connection, repository: RepositoryId) -> VerifiedBasis | None:

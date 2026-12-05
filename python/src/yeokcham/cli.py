@@ -16,7 +16,6 @@ from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
 from .attachment_writer import AttachmentReceipt
 from .authority_bundle import EpochId
-from .clone_reference import CloneReference
 from .copy_out_applying_store import PausedCopyOut
 from .copy_out_cleanup_store import DeferredCopyOutCleanup
 from .copy_out_completed_store import PausedCopyOutCompletion, PausedCopyOutResult
@@ -188,11 +187,7 @@ def _parser(
         )
         clone.add_argument("source", metavar="SOURCE")
         clone.add_argument("directory", type=Path)
-        clone.add_argument(
-            "--trust",
-            type=CloneReference.parse,
-            help="exact trust reference received independently from the sender",
-        )
+        reference_workflow_cli.trust_arguments(clone)
         clone.add_argument("--repository-id", type=RepositoryId.from_hex)
         clone.add_argument("--root", type=bytes.fromhex)
         clone.add_argument("--epoch", type=EpochId.from_hex)
@@ -414,7 +409,9 @@ def _parser(
             "service-run",
             "auto-saves",
             "team",
+            "inbox",
             "catch-up",
+            "reconcile",
             "invite",
             "share",
             "publish",
@@ -1234,6 +1231,7 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
         "review": "workflow-review",
         "accept": "workflow-accept",
         "preview": "workflow-status",
+        "reconcile": "workflow-status",
     }.get(args.command, args.command)
     args.detailed = args.json or not explicit
     if args.command == "catch-up":
@@ -1482,6 +1480,7 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
         "share",
         "publish",
         "team",
+        "inbox",
         "catch-up",
     ) or args.command.startswith("workflow-"):
         return reference_workflow_cli.run(args)

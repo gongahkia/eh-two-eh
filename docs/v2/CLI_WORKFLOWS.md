@@ -259,6 +259,22 @@ key under the current authority. Keep the original publication reference
 to retry a completed publication or recover its offer file. After signing,
 the recipient receives and reviews the offer as usual.
 
+## Resume signing and review with the inbox
+
+Run `yeokcham-v2 inbox` from any checkout of the project. It lists unsigned
+publication references and proposal revisions outside known accepted
+history in your local Store. A proposal may still need approval or depend
+on an older base. Inspect it with `preview RECORD --published`, or run
+`preview RECORD` to see how it fits the current shared version. To inspect
+an unsigned handoff, use `publish REFERENCE` without a signer socket.
+The inbox reports when review is behind or has several accepted heads.
+Receive offers before looking for them in the inbox. Use the printed
+cursor options to page through a larger queue.
+
+When independently delivered trust references arrive as files, use
+`clone SOURCE DIRECTORY --trust-file FILE` or `receive SOURCE --trust-file FILE`.
+Keep the file separate from the offer you are verifying.
+
 ## Review and accept shared work
 
 From a governed project, preview candidate record IDs returned by a verified
@@ -278,8 +294,7 @@ yeokcham-v2 catch-up --record "$RECEIVED_RECORD" --author "$REVIEWER" \
 Use the **Record to select** printed by the preview. Catch-up selects an
 already accepted record for local review. Private Saves and working files
 stay in their original checkout. Use `clone` to open those accepted files
-in a new checkout. If several accepted heads have diverged, follow the
-[reconciliation workflow](implementation/REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md).
+in a new checkout. If several accepted heads have diverged, run `reconcile`.
 
 Once the local accepted record is current, receive or preview the candidate
 as usual.
@@ -326,9 +341,33 @@ Acceptance advances the accepted shared history and leaves the reviewer's
 working files and private Saves in place. To open the accepted version in
 a separate checkout, run `invite` from the accepting workspace and use
 the new offer and trust reference with `clone`.
-For diverged accepted heads, `workflow-status --reconcile` also supports
-`--write-proposal FILE` for a governed reconciliation review and `--write-intent FILE`
-for the subsequent acceptance.
+
+### Join versions accepted independently while offline
+
+Receive both peers' verified invitations in one Store. `inbox` shows that
+shared history diverged. Run `reconcile` to inspect the accepted heads,
+conflicting paths and short text alternatives. For longer alternatives,
+clone each peer's trusted invitation into a separate directory to inspect it.
+
+The key authorized to accept shared work prepares the join. A different
+team member approves that specific proposal. Repeat `--choose PATH=HEAD`
+for every conflicting path, using the chosen accepted head's exact ID.
+
+```sh
+yeokcham-v2 reconcile --choose "schedule.txt=$HEAD" \
+  --author "$ACCEPTOR" --write-proposal ../join.proposal
+yeokcham-v2 review approve --reconcile ../join.proposal \
+  --author "$INDEPENDENT_REVIEWER" --signer-socket "$REVIEW_SOCKET"
+yeokcham-v2 reconcile --choose "schedule.txt=$HEAD" \
+  --author "$ACCEPTOR" --write-intent ../join.intent
+yeokcham-v2 accept ../join.intent --signer-socket "$ACCEPT_SOCKET" --key join-offline-work
+```
+
+An interrupted invitation transfer can be retried with the same source and
+trust reference. Only a complete, verified receipt adds accepted heads. After
+the join, issue an invitation from the accepting checkout. Peers can receive
+it and use `catch-up`, or clone it separately to open the agreed files.
+[Advanced reconciliation reference](implementation/REFERENCE_GOVERNED_RECONCILIATION_ADOPTION.md)
 
 ## Encrypted backup and recovery
 

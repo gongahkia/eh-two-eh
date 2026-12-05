@@ -61,6 +61,7 @@ from .reference_bootstrap import ReferenceBootstrap, bootstrap_intent
 from .reference_composition import (
     LIMITS,
     SelectionPreview,
+    _short_conflict_lines,
     compose_selection,
     directly_based,
     distinct_topics,
@@ -267,7 +268,10 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                     db, store.repository, reviewed=store._governed_history
                 )
             graph.verify_records(trust.bundle, store._files.read, incremental=True)
-            result, snapshot, _ = resolve_history(graph, store._files.read, ())
+            facts = graph.facts(store._files.read) if len(status.heads) > 1 else None
+            result, snapshot, _ = resolve_history(
+                graph, store._files.read, (), loaded_facts=facts
+            )
             exact: list[HeadChoice] = []
             if choices:
                 contexts = {context.path: context for context in result.conflicts}
@@ -281,9 +285,10 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                     assert context is not None
                     exact.append(HeadChoice(path, head, context_id(context)))
                 result, snapshot, _ = resolve_history(
-                    graph, store._files.read, tuple(exact)
+                    graph, store._files.read, tuple(exact), loaded_facts=facts
                 )
-            return ReconciliationPreview(status, result, snapshot, tuple(exact))
+            lines = _short_conflict_lines((), result, facts or (), status.heads)
+            return ReconciliationPreview(status, result, snapshot, tuple(exact), lines)
 
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:

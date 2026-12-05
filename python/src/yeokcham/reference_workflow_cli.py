@@ -50,6 +50,7 @@ from .ssh_agent_signer import (
     openssh_fingerprint,
     ssh_agent_signer,
 )
+from .workflow_inbox import inbox
 
 _AUTHOR_HELP = "signer's Ed25519 public key as hex or an OpenSSH .pub file"
 _SOCKET_HELP = "absolute path to the local SSH agent socket"
@@ -91,6 +92,45 @@ def configure[P: argparse.ArgumentParser](
         help="write the exact reconciliation proposal for review",
     )
     if not explicit:
+        reconcile = commands.add_parser(
+            "reconcile", help="review and join competing accepted team versions"
+        )
+        reconcile.set_defaults(reconcile=True, select=[], epoch=None)
+        reconcile.add_argument(
+            "--choose",
+            action="append",
+            type=os.fsencode,
+            default=[],
+            metavar="PATH=HEAD",
+            help="choose a version for each conflicting file",
+        )
+        reconcile.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
+        export = reconcile.add_mutually_exclusive_group()
+        export.add_argument(
+            "--write-proposal",
+            type=Path,
+            metavar="FILE",
+            help="write the exact join proposal for an independent reviewer",
+        )
+        export.add_argument(
+            "--write-intent",
+            type=Path,
+            metavar="FILE",
+            help="write the acceptance intent once the proposal is approved",
+        )
+        queue = commands.add_parser(
+            "inbox", help="find unsigned handoffs and proposals awaiting review"
+        )
+        queue.add_argument(
+            "--limit",
+            type=int,
+            default=10,
+            help="show up to this many entries per list (1–100)",
+        )
+        queue.add_argument(
+            "--after-prepared", type=PublicationReference.parse, metavar="REFERENCE"
+        )
+        queue.add_argument("--after-proposal", type=RecordId.from_hex, metavar="RECORD")
         catch_up = commands.add_parser(
             "catch-up", help="bring shared review up to the newest received record"
         )
@@ -302,11 +342,7 @@ def configure[P: argparse.ArgumentParser](
         type=RecordId.from_hex,
         help="independently pinned policy for governed history",
     )
-    receive.add_argument(
-        "--trust",
-        type=CloneReference.parse,
-        help="verify and retain an invitation using its independently delivered trust reference",
-    )
+    trust_arguments(receive)
     accept = commands.add_parser(
         "workflow-accept" if explicit else "accept",
         aliases=[] if explicit else ["workflow-accept"],
@@ -372,6 +408,25 @@ def _small_file(path: Path, limit: int, *, parent: int | None = None) -> bytes:
         return raw
 
 
+def trust_arguments(parser: argparse.ArgumentParser) -> None:
+    trust = parser.add_mutually_exclusive_group()
+    trust.add_argument(
+        "--trust",
+        type=CloneReference.parse,
+        metavar="REFERENCE",
+        help="exact trust reference received separately from the invitation",
+    )
+    trust.add_argument(
+        "--trust-file",
+        dest="trust",
+        type=lambda path: CloneReference.parse(
+            _small_file(Path(path), 1024).decode("ascii").strip()
+        ),
+        metavar="FILE",
+        help="local file containing the independently delivered trust reference",
+    )
+
+
 def _public_key(value: str) -> bytes:
     if not value.endswith(".pub"):
         key = bytes.fromhex(value)
@@ -412,6 +467,9 @@ def _export_preview(
 
     write_checked_file(path, write, same)
     result[receipt] = str(path)
+    if args.requested_command == "reconcile" and args.write_proposal is not None:
+        result["review_status"] = result["status"]
+        result["status"] = "ProposalPrepared"
     return result
 
 
@@ -624,6 +682,12 @@ def _reconcile_preview(
             for context in preview.result.conflicts
             for raw in (b"/".join(context.path),)
         ]
+    if args.requested_command == "reconcile":
+        response["reconciliation"] = True
+        response["conflict_lines"] = [
+            {"record": record.hex(), "path": os.fsdecode(b"/".join(path)), "line": line}
+            for record, path, line in preview.conflict_lines
+        ]
     if preview.state is not None:
         response["state"] = preview.state.hex()
         if args.epoch is not None:
@@ -708,6 +772,14 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         reader_type, store_type = ReferenceWorkflowReader, ReferenceWorkflowStore
     if args.command == "publish":
         return _publish_handoff(reader_type, store_type, args)
+    if args.command == "inbox":
+        with reader_type.open(args.store, args.repository) as reader:
+            return inbox(
+                reader,
+                limit=args.limit,
+                after_prepared=args.after_prepared,
+                after_proposal=args.after_proposal,
+            )
     if args.command == "catch-up" and args.record is None:
         with reader_type.open(args.store, args.repository) as reader:
             peer = reader.peer_status()
@@ -758,7 +830,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                         revision_hex: openssh_fingerprint(publication.author)
                     }
                 return published_reply
-        if args.requested_command == "preview" and args.author is not None:
+        if (
+            args.requested_command in ("preview", "reconcile")
+            and args.author is not None
+        ):
             with store_type.open(args.store, args.repository) as store:
                 heads = store._trust().bundle.heads
                 require(

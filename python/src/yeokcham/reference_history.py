@@ -659,6 +659,8 @@ def resolve_history(
     graph: HistoryGraph,
     read: Resolver,
     choices: tuple[HeadChoice, ...],
+    *,
+    loaded_facts: tuple[Fact, ...] | None = None,
 ) -> tuple[Result, SnapshotId | None, dict[StoredObjectId, bytes]]:
     require(
         len(choices) <= MAX_CHOICES, Code.RESOURCE_LIMIT, "reconciliation choice budget"
@@ -667,7 +669,7 @@ def resolve_history(
     if len(heads) == 1:
         require(not choices, Code.INVALID_CONTENT, "sole verified head has no choices")
         return Result("Ready"), graph.accepted[heads[0]], {}
-    facts = graph.facts(read)
+    facts = graph.facts(read) if loaded_facts is None else loaded_facts
     resolutions = _resolutions(facts, heads, choices) if choices else ()
     result = normalize(
         facts,

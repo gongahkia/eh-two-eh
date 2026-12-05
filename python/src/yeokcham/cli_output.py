@@ -394,7 +394,10 @@ def human(
                 yield from terminal.wrap(
                     f"Automatic merging checks up to {merge_limit['limit']} per path."
                 )
-            elif result.get("review_status") == "ReviewRequired":
+            elif (
+                result["status"] == "ReviewRequired"
+                or result.get("review_status") == "ReviewRequired"
+            ):
                 yield "Review required before acceptance."
             elif result["status"] == "Ready" and result.get("review_context"):
                 yield "Ready for acceptance."
@@ -437,15 +440,13 @@ def human(
                         yield from _identity(
                             "Signing key", signing_fingerprints[identity], terminal
                         )
-                    if field == "selected":
-                        for alternative in conflict_lines.get(identity, []):
-                            path_label = _safe(alternative["path"])
-                            proposed = _safe(
-                                json.dumps(alternative["line"], ensure_ascii=False)
-                            )
-                            yield from terminal.wrap(
-                                f"Proposed line in {path_label}  {proposed}"
-                            )
+                    for alternative in conflict_lines.get(identity, []):
+                        path_label = _safe(alternative["path"])
+                        proposed = _safe(
+                            json.dumps(alternative["line"], ensure_ascii=False)
+                        )
+                        label = "Proposed line" if field == "selected" else "Line"
+                        yield from terminal.wrap(f"{label} in {path_label}  {proposed}")
             sources = cast(list[list[str]], result.get("conflict_sources", []))
             for index, conflict in enumerate(
                 cast(list[list[str] | Fields], result.get("conflicts", []))
@@ -471,6 +472,8 @@ def human(
                 yield from terminal.wrap(
                     "Select compatible revisions or share a revised proposal."
                 )
+            elif result.get("reconciliation") and result.get("conflicts"):
+                yield "Repeat reconcile with --choose PATH=HEAD for each conflict."
             if "comparison" in result:
                 yield from _render_changes(cast(Fields, result["comparison"]), terminal)
             else:
@@ -484,6 +487,8 @@ def human(
                 yield from terminal.wrap(
                     "Review proposal saved to " + _safe(result["proposal_file"])
                 )
+                if result.get("reconciliation"):
+                    yield "Have a different team member run yeokcham-v2 review approve --reconcile FILE with their signing key."
             if result.get("signing_bytes_hex") and not result.get("intent_file"):
                 yield "Use --write-intent FILE to keep this exact preview for acceptance."
         case "team":
@@ -521,13 +526,50 @@ def human(
                 )
             heads = cast(list[str], result["heads"])
             if len(heads) > 1:
-                yield "Shared history has multiple accepted heads. See workflow-status --reconcile."
+                yield "Shared history has multiple accepted heads. Run yeokcham-v2 reconcile."
             elif heads and heads[0] != result["record"]:
                 yield "Reviewers can run yeokcham-v2 catch-up to select the newest received record."
+        case "inbox":
+            prepared = cast(list[Fields], result["prepared"])
+            proposals = cast(list[Fields], result["proposals"])
+            if result["review"] == "NoTeam":
+                yield "This project has no shared history. See yeokcham-v2 team init --help."
+                return
+            if prepared:
+                yield "Prepared for signing"
+                for item in prepared:
+                    yield f"  Save #{item['save']} · {item['paths']} path(s) · {item['author']}"
+                    yield from _identity(
+                        "  Publication reference", item["reference"], terminal
+                    )
+                yield "Inspect an exact handoff with yeokcham-v2 publish REFERENCE."
+            if proposals:
+                yield "Proposals outside accepted history"
+                for item in proposals:
+                    yield f"  {item['paths']} path(s) · {item['author']}"
+                    yield from _identity("  Revision", item["record"], terminal)
+                    yield from _identity("  Published against", item["basis"], terminal)
+                yield "Inspect a proposal with yeokcham-v2 preview RECORD --published."
+                if result["review"] == "Current":
+                    yield "Use yeokcham-v2 preview RECORD to check it against current shared history."
+            if not prepared and not proposals:
+                yield "No unsigned publications or proposals on this page."
+            if result["review"] == "Behind":
+                yield "Shared review is behind. Run yeokcham-v2 catch-up."
+            elif result["review"] == "Diverged":
+                yield "Shared history has multiple accepted heads. Run yeokcham-v2 reconcile."
+            for field, option in (
+                ("next_prepared", "--after-prepared"),
+                ("next_proposal", "--after-proposal"),
+            ):
+                if result.get(field):
+                    yield from terminal.wrap(
+                        f"More entries. Run yeokcham-v2 inbox {option} {result[field]}"
+                    )
         case "catch-up":
             status = result["status"]
             if status == "ChoiceRequired":
-                yield "Shared history has multiple accepted heads. See workflow-status --reconcile."
+                yield "Shared history has multiple accepted heads. Run yeokcham-v2 reconcile."
                 for head in cast(list[str], result["heads"]):
                     yield from _identity("Received head", head, terminal)
             elif status == "CatchUpAvailable":

@@ -111,6 +111,7 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert result(work, state, *publish) == shared
         assert b"personal notes" not in offer.read_bytes()
         result(peer, peer_state, "receive", str(offer), "--record", revision)
+        assert result(peer, peer_state, "inbox")["proposals"][0]["record"] == revision
         assert (
             result(peer, peer_state, "status")["accepted"]["record"] == team["record"]
         )
@@ -182,6 +183,22 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         assert accepted["state"].encode() in replay and b"Accepted snapshot" in replay
         assert result(peer, peer_state, *accept) == accepted
         assert result(peer, peer_state, "status")["accepted"]["state"] == ready["state"]
+        assert result(peer, peer_state, "inbox")["proposals"] == []
+        accepted_offer = tmp_path / "accepted-history"
+        invited = result(peer, peer_state, "invite", str(accepted_offer), *review_sign)
+        verify, verify_state = work.with_name("verify"), tmp_path / "verify-state"
+        trust_file = tmp_path / "accepted.trust"
+        trust_file.write_bytes((invited["clone_trust"] + "\r\n").encode("ascii"))
+        result(
+            tmp_path,
+            verify_state,
+            "clone",
+            str(accepted_offer),
+            str(verify),
+            "--trust-file",
+            str(trust_file),
+        )
+        assert result(verify, verify_state, "inbox")["proposals"] == []
         assert (peer / "local").read_text() == "independent edit"
         assert not (peer / "private").exists()
         # The same publication key still describes the original basis after acceptance.
@@ -256,6 +273,7 @@ def test_publication_handoff_inspects_and_signs_the_exact_prepared_save(tmp_path
         reference = prepared["publication_reference"]
         assert prepared["status"] == "PublicationPrepared"
         assert result(work, state, *args) == prepared
+        assert result(work, state, "inbox")["prepared"][0]["reference"] == reference
 
         # The signer can inspect from outside the author's checkout.
         preview = result(tmp_path, state, "publish", reference)
@@ -315,6 +333,9 @@ def test_publication_handoff_inspects_and_signs_the_exact_prepared_save(tmp_path
             str(offer),
         )
         signed = result(tmp_path, state, *publish)
+        inbox = result(work, state, "inbox")
+        assert inbox["prepared"] == []
+        assert inbox["proposals"][0]["record"] == signed["record"]
         assert signed["state"] == preview["state"]
         assert result(tmp_path, state, *publish) == signed
         artifact = offer.read_bytes()
