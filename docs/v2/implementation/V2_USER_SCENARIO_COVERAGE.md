@@ -264,6 +264,81 @@ reference, the wrong signing socket, authorization revoked before signing,
 and an exact retry of an already signed proposal.
 [Handoff regression](../../../python/tests/test_contextual_collaboration.py)
 
+## Carry and reconnect pilot
+
+Six fresh low-reasoning agent sessions received only their role, the
+public guides and the files needed for their role. The contributor brought
+a checklist addition and a deletion onto the newer Friday version. The
+original checkout retained its unsaved note. The first human-readable carry
+preview crashed and the contributor used JSON. A fresh agent then resolved
+the delivery conflict and confirmed the corrected human preview without
+needing JSON. [Carry regression](../../../python/tests/test_contextual_cli.py)
+
+A signing-desk agent found both unsigned handoffs in the inbox and
+identified the correct one by inspecting its exact changes. The reviewer
+received the proposal, compared it with the trusted Friday base, and left
+an exact decision for the signing operator. Supplying a trust-file path to
+`--trust` caused one retry. The final recipient used the new `--trust-file`
+option for both invitations on the first attempt. [Inbox and review guide](../CLI_WORKFLOWS.md#resume-signing-and-review-with-the-inbox)
+
+Two independent Stores on one Linux machine accepted Friday and Wednesday
+from the same base before exchanging either version. The local HTTPS server
+dropped the connection while serving the second missing object. The failed
+receipt left the known head unchanged. A retry with the same trust reference
+skipped the object already retained and fetched the missing one. Both Stores
+then knew both heads. An agent used `reconcile` to identify the two wordings
+and prepare the exact Friday proposal. A different team key approved the
+proposal before the accepting key signed it. Acceptance replay returned the
+same record, the other Store caught up, and a third fresh Store cloned the
+agreed State. Original project files and private notes passed byte checks.
+The two Stores shared the fixture's authorized accepting identity. The
+transfer used loopback HTTPS with a pinned certificate. [Reconciliation guide](../CLI_WORKFLOWS.md#join-versions-accepted-independently-while-offline)
+
+### Receipt and checkout timing
+
+Compared `6fa1373` with the optimized tree on the same qualified Linux
+x86-64 host, CPython 3.14.8, SQLite 3.54.0 and local `noatime` Btrfs. These
+are median elapsed times in seconds after CLI module load. A fresh Store
+had no retained objects. A warm clone created a new checkout using a
+Store that already held the offered history. The filesystem cache was
+left to the operating system.
+
+| Fixture and operation | Before | After |
+| --- | ---: | ---: |
+| 100 acceptances, 80 files, fresh Store clone | 5.72 | 4.67 |
+| 100 acceptances, 80 files, warm clone | 2.54 | 1.46 |
+| 1,200 files, 23.44 MiB, fresh Store clone | 16.47 | 16.55 |
+| 1,200 files, receive one changed file | 0.84 | 0.78 |
+| 1,200 files, warm clone after receipt | 5.97 | 5.72 |
+
+There were three runs per tree on the archive and two on the larger
+project. The larger project's warm clone spent about 4.9 seconds attaching
+and verifying the materialized checkout after the receipt optimization.
+Its cold measurements were effectively unchanged at this sample size.
+The optimization retains small verified frames within the existing
+4 MiB cache budget and syncs the directory of reused objects before
+committing the received history. New object publication still uses its
+own durable write protocol. [Interrupted and tampered receipt regression](../../../python/tests/test_reference_incremental.py)
+
+### Automatic Saves under a build workload
+
+The managed Save qualification fixture edited one file at a time in a
+10,000-file, 100 MiB working tree. Two processes repeatedly compiled the
+same generated C translation unit with GCC 16.2.1 at `-O2`, outside the
+working tree. The controlled run began timing after initialization and
+after the native test suite and exchange measurements had finished.
+It produced 12 exact expected States, with a 4.51-second median and a
+5.18-second p95 under the fixture's nearest-rank rule. The p95 exceeded
+the five-second target. An earlier build run that overlapped other test
+and pilot work reached a 5.60-second median and a 7.49-second p95.
+Those load profiles differ and do not measure an Automatic Save speedup.
+
+The initializer for the full-size fixture also held the host's attachment
+lock long enough for separate `init` test subprocesses to hit their
+60-second deadline. Reruns without concurrent full-size initialization
+passed. The large setup time, checkout materialization time and warm Save
+latency are separate measurements. [Automatic Save benchmark fixture](../../../python/tests/native_qualification/managed_save_latency.py)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
@@ -274,7 +349,7 @@ and an exact retry of an already signed proposal.
 | Edit, add, rename or delete files and inspect a working diff | Earlier CLI and watcher trials exercised live edits, exact Saves, editor-style replacement, and restart after a rename. [Contextual CLI tests](../../../python/tests/test_contextual_cli.py) · [Automatic Save trial](V2_AUTOSAVE_AND_CONFLICT_ITERATION.md#automatic-save-feedback) |
 | Work with binary files, executable bits, empty directories or symlinks | The distinct-key trial exercised binary review and exact acceptance. The fresh archive drill reproduced executable bits, empty directories and symlinks. [Recovery drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
 | Watcher starts, stops, blocks, restarts, wakes, or loses event hints | A live systemd trial covered the first four cases. Native tests cover worker death, missed events, overflow and a simulated wake-clock jump. A long-running laptop pilot remains open. [Watcher tests](../../../python/tests/test_managed_service.py) |
-| Busy build, scan limits or resource loss | CLI tests verify scan-limit diagnostics and the previous Save. Restore tests exercise storage exhaustion. The 10,000-file warm Save fixture has passed and failed on the reference host in different runs. Sustained build workloads need measurement. [Scan tests](../../../python/tests/test_contextual_cli.py) · [Interrupted restore tests](../../../python/tests/test_restore_executor_qualification.py) · [Save timings](V2_AUTOSAVE_AND_CONFLICT_ITERATION.md#save-verification-performance) |
+| Busy build, scan limits or resource loss | CLI tests verify scan-limit diagnostics and the previous Save. Restore tests exercise storage exhaustion. With two compiler jobs, warm Automatic Saves at the file and byte limits narrowly missed the latency target. [Build workload timings](#automatic-saves-under-a-build-workload) · [Scan tests](../../../python/tests/test_contextual_cli.py) · [Interrupted restore tests](../../../python/tests/test_restore_executor_qualification.py) |
 | Preview a restore, keep editing, apply a fresh confirmation or retry a stale one | The CLI regression checks the stale refusal, the new preview and the retained private Save. [Restore CLI tests](../../../python/tests/test_contextual_cli.py) |
 | Interrupt restore in Prepared, Applying, Safety or purge | Native process-kill fixtures and guest reboots exercised recovery, containment and replay. A live human recovery drill remains open. [Guest reboot results](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#recovery-across-boots) |
 | Restart with a remounted or substituted workspace | Native tests exercise rebind and refusals for mismatched markers or volumes. The recovery run also enrolled an older legitimately pinned workspace. [Rebind tests](../../../python/tests/test_managed_rebind.py) · [Guest reboot results](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#recovery-across-boots) |
@@ -283,10 +358,10 @@ and an exact retry of an already signed proposal.
 | Parallel contributors publish disjoint work or competing changes | The one-machine pilot covers competing selections of 3 through 10 distinct publishers, text, binary and directory conflicts, and one accepted selection combining 11 compatible revisions. |
 | Share only chosen paths or intentionally remove a path | Prior collaboration and projection tests cover selected paths and explicit deletion. The distinct-key trial kept private notes out of the accepted checkout. [Projection tests](../../../python/tests/test_public_projection.py) |
 | Receive the wrong artifact, corrupt material, a stale proof or a duplicate | Unit and integration tests cover pinned receipt, tampering and immutable replay. The distinct-key trial verified wrong revision IDs and attempted authority rollback. [Incremental history tests](../../../python/tests/test_reference_incremental.py) · [Authority tests](../../../python/tests/test_authority_bundle.py) |
-| Receive or publish through a real remote connection | Operator-managed HTTPS is documented. The blind workflows here used local exchange files. A two-machine trial should cover intermittent connections, partial transfers, and trust-pin delivery. [Supported exchange workflow](../CLI_WORKFLOWS.md#share-paths-from-a-save) |
+| Receive or publish through a remote connection | The one-machine pilot interrupted a pinned HTTPS transfer between isolated Stores and verified byte-level reuse on retry. Wide-area latency and independent trust delivery remain unqualified. [Carry and reconnect pilot](#carry-and-reconnect-pilot) |
 | Use different publisher keys and remove one while a revision is in flight | The trials cover ordinary onboarding and publisher offboarding, attribution, a retained publisher, an ungranted key, and a separate reviewer. |
 | Approve, self-approve, withdraw or block | Independent approval and the self-approval refusal to satisfy policy were exercised in the trial. Withdrawal, blockers and renewed eligibility have targeted tests. A human review-policy recovery drill remains open. [Review workflow tests](../../../python/tests/test_review_workflow.py) |
-| Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Diverged accepted heads and governed reconciliation have store fixtures. Two independent reviewers racing on different machines remains a useful end-to-end exercise. [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
+| Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Two isolated Stores independently accepted conflicting changes and verified an independently approved join. [Carry and reconnect pilot](#carry-and-reconnect-pilot) · [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
 | Back up, recover an exact Save on a clean device, or use incorrect pins | A fresh guest and a separate blind reviewer recovered private bytes. A wrong manifest pin left the clean Store absent. Lost recovery material and long-term retention with real operator practice still warrant a pilot. [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
 | Recover a snapshot displaced by restore, quarantine it or purge native data | Guest tests verified archive-backed retirement, explicit quiescence and interruption replay. Tests cover missing archive contents and a changed stage. [Purge tests](../../../python/tests/test_restore_stage_retirement.py) |
 | Continue everyday work for a week with several separately authorized agents | Open. A pilot should record retries, manual trust handoffs, misread status, publisher offboarding and recovery attempts during ordinary work. |
