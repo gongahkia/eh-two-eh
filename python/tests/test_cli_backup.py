@@ -90,6 +90,41 @@ def test_backup_replays_and_installs_a_managed_history_from_independent_storage(
     key_file = offline / "key"
     with signer(tmp_path) as (socket, public):
         options = create_options(key_file, socket, public)
+        full = """
+import errno, sys
+from yeokcham import archive_artifact
+from yeokcham.cli import main
+def out_of_space(*args):
+    raise OSError(errno.ENOSPC, "No space left on device")
+archive_artifact._write_file = out_of_space
+raise SystemExit(main(sys.argv[1:]))
+"""
+        refused = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                full,
+                "backup",
+                "create",
+                str(archive),
+                *options,
+                "--json",
+            ],
+            cwd=work,
+            env={**os.environ, "XDG_STATE_HOME": str(state)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert refused.returncode == 1
+        assert json.loads(refused.stderr)["code"] == "StorageFull"
+        assert not archive.exists() and not tuple(tmp_path.glob(".yeokcham-backup-*"))
+        pending = result(work, state, "backup", "status", "--key", "archive")
+        assert pending["request"]["state"] == "Prepared"
+        assert pending["covering_manifest"] is None
+
         cut = """
 import os, signal, sys
 from yeokcham import cli_backup

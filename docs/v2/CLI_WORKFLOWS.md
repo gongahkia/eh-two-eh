@@ -419,6 +419,9 @@ still needs a verified receipt. When the original destination is back,
 repeat `backup create` with the original paths and request key. Use
 `--key-hex` to pass the exact key printed by status. A newer Save may need
 a separate backup request because retries keep the first request's scope.
+If the destination runs out of space, free space there and retry the
+original request. After verifying it, run `backup status` again to see
+whether your current Save needs a new archive.
 
 Run `status` for the exact `restore-status` command if a restore was
 interrupted. Compare its durable source and target with the separately

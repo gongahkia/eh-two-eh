@@ -1,6 +1,7 @@
 """Back up, recover and retire workspace data through the archive protocol."""
 
 import argparse
+import errno
 import hashlib
 import os
 from collections.abc import Callable
@@ -290,7 +291,16 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
         prepared = store.prepare_archive(args.key, scope, signer.public_key)
         if not archive.exists():
             recovery = _recovery_key(key, scope, create=True)
-            write_archive(archive, store, prepared, args.key, recovery, signer)
+            try:
+                write_archive(archive, store, prepared, args.key, recovery, signer)
+            except OSError as error:
+                if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                    raise
+                raise StoreError(
+                    "StorageFull",
+                    "Backup destination is full. Free space there and retry with "
+                    "the original archive path, recovery key and backup request key.",
+                ) from error
         with _fd(os.open(archive.parent, _DIR)) as parent:
             os.fsync(parent)
         with open_archive(archive) as artifact:
