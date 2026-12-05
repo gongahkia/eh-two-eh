@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Self
 
@@ -9,6 +10,7 @@ from . import codec, content
 from . import governed_workflow_schema as schema
 from .authority_bundle import (
     AuthorityBundle,
+    AuthorityEpoch,
     Grant,
     Permission,
     sign_initial_epoch,
@@ -152,17 +154,23 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
     def initialize_team(
         self,
         publisher: bytes | tuple[bytes, ...],
-        reviewer: bytes,
+        reviewer: bytes | tuple[bytes, ...],
         signer: ExternalEd25519Signer,
     ) -> tuple[VerifiedBasis, RequiredReview]:
         publishers = (publisher,) if isinstance(publisher, bytes) else publisher
-        keys = (*publishers, reviewer)
+        reviewers = (reviewer,) if isinstance(reviewer, bytes) else reviewer
+        require(
+            bool(publishers and reviewers),
+            Code.INVALID_CONTENT,
+            "team needs a publisher and a reviewer",
+        )
+        keys = (*publishers, *reviewers)
         require(2 <= len(keys) <= 256, Code.RESOURCE_LIMIT, "team key count")
         require(
             all(type(key) is bytes and len(key) == 32 for key in keys)
             and len(set(keys)) == len(keys),
             Code.INVALID_CONTENT,
-            "team init requires distinct Ed25519 keys for all publishers and the reviewer",
+            "team init requires distinct Ed25519 keys for publishers and reviewers",
         )
         store = self._metadata
         repository, root = store.repository, signer.public_key
@@ -170,7 +178,10 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
             repository,
             (
                 *(Grant(key, Permission.PUBLISH) for key in publishers),
-                Grant(reviewer, Permission.ACCEPT | Permission.BRANCH),
+                *(
+                    Grant(key, Permission.ACCEPT | Permission.BRANCH)
+                    for key in reviewers
+                ),
             ),
             signer,
         )
@@ -234,6 +245,93 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
         require(
             type(key) is bytes and len(key) == 32, Code.INVALID_CONTENT, "publisher key"
         )
+
+        def change(
+            grants: dict[bytes, int],
+            devices: dict[bytes, PrincipalId],
+            _: AuthorityEpoch | None,
+        ) -> bool:
+            current = grants.get(key)
+            require(
+                (current is None and key not in devices)
+                or (current == Permission.PUBLISH and key in devices),
+                Code.INVALID_CONTENT,
+                "team membership commands only change publisher-only keys",
+            )
+            if add == (current is not None):
+                return False
+            if add:
+                require(
+                    PrincipalId(key) not in devices.values(),
+                    Code.INVALID_CONTENT,
+                    "publisher key overlaps an existing review principal",
+                )
+                grants[key] = Permission.PUBLISH
+                devices[key] = PrincipalId(key)
+            else:
+                del grants[key]
+                del devices[key]
+            return True
+
+        return self._change_team(signer, change)
+
+    def replace_reviewer(
+        self, old: bytes, new: bytes, signer: ExternalEd25519Signer
+    ) -> tuple[RequiredReview, bool]:
+        """Replace an accepting key while retaining historical authority and approvals."""
+        require(
+            all(type(key) is bytes and len(key) == 32 for key in (old, new))
+            and old != new,
+            Code.INVALID_CONTENT,
+            "replacement needs two distinct reviewer keys",
+        )
+        permissions = Permission.ACCEPT | Permission.BRANCH
+
+        def change(
+            grants: dict[bytes, int],
+            devices: dict[bytes, PrincipalId],
+            parent: AuthorityEpoch | None,
+        ) -> bool:
+            previous = (
+                {}
+                if parent is None
+                else {grant.public_key: grant.permissions for grant in parent.grants}
+            )
+            if (
+                old not in grants
+                and previous.pop(old, None) == permissions
+                and new not in previous
+                and {**previous, new: permissions} == grants
+                and devices.get(new) == PrincipalId(new)
+            ):
+                return False
+            require(
+                grants.get(old) == permissions and old in devices,
+                Code.INVALID_CONTENT,
+                "old key is not a current accepting reviewer",
+            )
+            require(
+                new not in grants
+                and new not in devices
+                and PrincipalId(new) not in devices.values(),
+                Code.INVALID_CONTENT,
+                "use a new reviewer key outside the current team roster",
+            )
+            del grants[old]
+            del devices[old]
+            grants[new] = permissions
+            devices[new] = PrincipalId(new)
+            return True
+
+        return self._change_team(signer, change)
+
+    def _change_team(
+        self,
+        signer: ExternalEd25519Signer,
+        change: Callable[
+            [dict[bytes, int], dict[bytes, PrincipalId], AuthorityEpoch | None], bool
+        ],
+    ) -> tuple[RequiredReview, bool]:
         store = self._metadata
         with store._reader():
             with store._connection(read_only=False) as db:
@@ -259,14 +357,15 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
             )
             grants = {grant.public_key: grant.permissions for grant in previous.grants}
             devices = dict(policy.roster.devices)
-            current = grants.get(key)
-            require(
-                (current is None and key not in devices)
-                or (current == Permission.PUBLISH and key in devices),
-                Code.INVALID_CONTENT,
-                "team membership commands only change publisher-only keys",
+            parent = next(
+                (
+                    epoch
+                    for epoch in trust.bundle.epochs
+                    if epoch.identity == previous.parent
+                ),
+                None,
             )
-            if add == (current is not None):
+            if not change(grants, devices, parent):
                 store._seal()
                 return policy, False
 
@@ -275,22 +374,11 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
                 Code.RESOURCE_LIMIT,
                 "portable policy history bound",
             )
-            if add:
-                require(
-                    PrincipalId(key) not in devices.values(),
-                    Code.INVALID_CONTENT,
-                    "publisher key overlaps an existing review principal",
-                )
-                grants[key] = Permission.PUBLISH
-                devices[key] = PrincipalId(key)
-            else:
-                del grants[key]
-                del devices[key]
-                require(
-                    len(set(devices.values())) >= policy.approvals,
-                    Code.INVALID_CONTENT,
-                    "removing this publisher leaves too few review principals",
-                )
+            require(
+                len(set(devices.values())) >= policy.approvals,
+                Code.INVALID_CONTENT,
+                "membership change leaves too few review principals",
+            )
             wire = sign_successor_epoch(
                 store.repository,
                 previous,

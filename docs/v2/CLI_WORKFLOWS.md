@@ -143,8 +143,9 @@ Give each peer the offer directory or its HTTPS location. Deliver
 the printed `yc2-clone` trust reference separately over an authenticated
 channel. Run the following from the directory that will hold the checkout.
 For a one-machine pilot, give each peer its own signing key and a separate
-checkout parent with mode `0700`. Set an absolute `XDG_STATE_HOME` outside
-that parent for each peer. Pass a new destination directory name to `clone`.
+checkout parent with mode `0700`. Set an absolute `XDG_STATE_HOME` under
+`/home`, outside the checkout parent, for each peer. Use the canonical path
+without `..` segments. Pass a new destination directory name to `clone`.
 
 ```sh
 yeokcham-v2 clone "$OFFER_LOCATION" project --trust "$TRUST_REFERENCE"
@@ -202,6 +203,29 @@ share the same private Save under the current epoch using a new request key.
 Obtain fresh approval for that exact revision before accepting it.
 If an invitation also includes newer accepted history, use a fresh
 `clone` to open that exact shared version in a separate checkout.
+
+### Replace an accepting reviewer
+
+Repeat `--reviewer KEY.pub` at team setup to give multiple people the
+ability to accept and sign invitations. Use a separate `--root` authority
+key if the operational reviewers may change. The authority key stays
+pinned when a reviewer is replaced. Verify the replacement's public key
+independently and use a fresh key outside the current roster.
+
+```sh
+yeokcham-v2 team replace-reviewer --old "$OUTGOING" --new "$INCOMING" \
+  --signer-socket "$ROOT_SOCKET"
+yeokcham-v2 invite ../reviewer-update --author "$INCOMING" --signer-socket "$NEW_SOCKET"
+```
+
+Deliver the invitation and its trust reference separately. A disconnected
+peer can still accept with its last known epoch. If its old invitation is
+refused after the replacement, have that peer receive the membership
+update first. A current accepting reviewer can then export that peer's
+exact, locally verified accepted record with `invite --record RECORD`.
+Each peer must receive the reissued invitation and its independently
+delivered trust reference. Original acceptance signatures remain part of
+the historical proof. Review a new join under the current policy.
 
 ## Share paths from a Save
 

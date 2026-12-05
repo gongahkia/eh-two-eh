@@ -512,6 +512,15 @@ def human(
                 yield "Team initialized with an empty shared history. One independent approval is required."
                 yield from _identity("Genesis record", result["record"], terminal)
                 yield "Run invite with the reviewer's signing key to offer the current accepted history."
+            elif result["status"] in ("ReviewerReplaced", "ReviewerUnchanged"):
+                yield (
+                    "Installed the replacement reviewer."
+                    if result["status"] == "ReviewerReplaced"
+                    else "This replacement is already current."
+                )
+                yield from _identity("Accepting reviewer", result["reviewer"], terminal)
+                yield from _identity("Authority epoch", result["epoch"], terminal)
+                yield "Send a new invitation signed by a current accepting reviewer and deliver its trust reference separately."
             else:
                 if result["status"] == "PublisherUnchanged":
                     state = "authorized" if result["authorized"] else "absent"

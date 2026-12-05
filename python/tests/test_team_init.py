@@ -101,6 +101,34 @@ def test_two_initializers_cannot_replace_each_others_team(tmp_path):
             assert writer._policy(db, writer._authority(db)) == policy
 
 
+def test_accepting_reviewer_replacement_keeps_exact_historical_grants(tmp_path):
+    root = external_signer(tmp_path / "root")
+    publisher, old, other, new = (byte * 32 for byte in (b"p", b"o", b"r", b"n"))
+    with GovernedWorkflowStore.initialize(tmp_path / "db", REPO) as store:
+        basis, initial = store.initialize_team(publisher, (old, other), root)
+        with pytest.raises(ContentError, match="outside the current team roster"):
+            store.replace_reviewer(old, other, root)
+        replaced, changed = store.replace_reviewer(old, new, root)
+        assert changed and replaced.parent == initial.identity
+        assert store.replace_reviewer(old, new, root) == (replaced, False)
+        with pytest.raises(ContentError, match="not a current accepting reviewer"):
+            store.replace_reviewer(b"f" * 32, new, root)
+        bundle = store._trust().bundle
+        assert (
+            bundle.historical_key(initial.roster.epoch, old, Permission.ACCEPT) == old
+        )
+        assert (
+            bundle.admission_key(replaced.roster.epoch, new, Permission.BRANCH) == new
+        )
+        assert (
+            bundle.admission_key(replaced.roster.epoch, other, Permission.ACCEPT)
+            == other
+        )
+        with pytest.raises(ContentError, match="no exact authority grant"):
+            bundle.admission_key(replaced.roster.epoch, old, Permission.ACCEPT)
+        assert store.accepted() == basis
+
+
 @pytest.mark.parametrize("phase", ["before-commit", "committed"])
 def test_publisher_revocation_is_atomic_and_replayable(tmp_path, phase):
     path = tmp_path / "db"

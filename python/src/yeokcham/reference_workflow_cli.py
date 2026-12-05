@@ -140,7 +140,7 @@ def configure[P: argparse.ArgumentParser](
         catch_up.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
         catch_up.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
         team = commands.add_parser(
-            "team", help="initialize a team or change publishers"
+            "team", help="initialize a team or change its signing roles"
         )
         actions = team.add_subparsers(dest="action", required=True)
         init = actions.add_parser("init", help="start shared history")
@@ -152,10 +152,16 @@ def configure[P: argparse.ArgumentParser](
             help="publisher's Ed25519 public key or OpenSSH .pub file (repeat for each publisher)",
         )
         init.add_argument(
-            "--reviewer", required=True, type=_public_key, help=_AUTHOR_HELP
+            "--reviewer",
+            required=True,
+            action="append",
+            type=_public_key,
+            help="accepting reviewer's Ed25519 public key or OpenSSH .pub file (repeat for more reviewers)",
         )
         init.add_argument(
-            "--root", type=_public_key, help="authority signing key (default: reviewer)"
+            "--root",
+            type=_public_key,
+            help="authority signing key (default: first reviewer)",
         )
         for action, help_text in (
             ("add", "authorize one publisher"),
@@ -164,6 +170,14 @@ def configure[P: argparse.ArgumentParser](
             update = actions.add_parser(action, help=help_text)
             update.add_argument(
                 "--publisher", required=True, type=_public_key, help=_AUTHOR_HELP
+            )
+        replacement = actions.add_parser(
+            "replace-reviewer",
+            help="replace an accepting reviewer using the authority key",
+        )
+        for option in ("--old", "--new"):
+            replacement.add_argument(
+                option, required=True, type=_public_key, metavar="KEY.pub"
             )
         for action_parser in actions.choices.values():
             action_parser.add_argument(
@@ -184,14 +198,17 @@ def configure[P: argparse.ArgumentParser](
         )
         invite.add_argument("destination", type=Path, metavar="DIRECTORY")
         invite.add_argument(
+            "--record",
+            type=RecordId.from_hex,
+            help="offer a specific verified accepted record (default: local selection)",
+        )
+        invite.add_argument(
             "--author", required=True, type=_public_key, help=_AUTHOR_HELP
         )
         invite.add_argument(
             "--signer-socket", required=True, type=Path, help=_SOCKET_HELP
         )
-        invite.set_defaults(
-            record=None, history=True, incremental=True, bootstrap=False
-        )
+        invite.set_defaults(history=True, incremental=True, bootstrap=False)
         share = commands.add_parser(
             "share", help="publish selected paths from one private Save"
         )
@@ -1027,9 +1044,20 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 raise ValueError("team requires a governed workspace")
             if args.action != "init":
                 root = store._trust().bundle.trusted_root
+                signer = ssh_agent_signer(args.signer_socket, root)
+                if args.action == "replace-reviewer":
+                    policy, changed = store.replace_reviewer(args.old, args.new, signer)
+                    return {
+                        "status": "ReviewerReplaced"
+                        if changed
+                        else "ReviewerUnchanged",
+                        "reviewer": openssh_fingerprint(args.new),
+                        "epoch": policy.roster.epoch.hex(),
+                        "policy": policy.identity.hex(),
+                    }
                 add = args.action == "add"
                 policy, changed = store.change_publisher(
-                    args.publisher, ssh_agent_signer(args.signer_socket, root), add=add
+                    args.publisher, signer, add=add
                 )
                 return {
                     "status": ("PublisherAdded" if add else "PublisherRevoked")
@@ -1040,10 +1068,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     "epoch": policy.roster.epoch.hex(),
                     "policy": policy.identity.hex(),
                 }
-            root = args.root or args.reviewer
+            root = args.root or args.reviewer[0]
             basis, policy = store.initialize_team(
                 tuple(args.publisher),
-                args.reviewer,
+                tuple(args.reviewer),
                 ssh_agent_signer(args.signer_socket, root),
             )
             return {
