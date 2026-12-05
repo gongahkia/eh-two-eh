@@ -51,6 +51,7 @@ from .ssh_agent_signer import (
 )
 
 _AUTHOR_HELP = "signer's Ed25519 public key as hex or an OpenSSH .pub file"
+_SOCKET_HELP = "absolute path to the local SSH agent socket"
 
 
 def _keys(command: argparse.ArgumentParser) -> None:
@@ -136,7 +137,9 @@ def configure[P: argparse.ArgumentParser](
         invite.add_argument(
             "--author", required=True, type=_public_key, help=_AUTHOR_HELP
         )
-        invite.add_argument("--signer-socket", required=True, type=Path)
+        invite.add_argument(
+            "--signer-socket", required=True, type=Path, help=_SOCKET_HELP
+        )
         invite.set_defaults(
             record=None, history=True, incremental=True, bootstrap=False
         )
@@ -152,7 +155,9 @@ def configure[P: argparse.ArgumentParser](
         share.add_argument(
             "--author", required=True, type=_public_key, help=_AUTHOR_HELP
         )
-        share.add_argument("--signer-socket", type=Path, required=True)
+        share.add_argument(
+            "--signer-socket", type=Path, required=True, help=_SOCKET_HELP
+        )
         share.add_argument(
             "--offer",
             type=Path,
@@ -210,9 +215,7 @@ def configure[P: argparse.ArgumentParser](
     sign.add_argument("--author", required=True, type=_public_key, help=_AUTHOR_HELP)
     provider = sign.add_mutually_exclusive_group(required=True)
     provider.add_argument("--signature", type=Path)
-    provider.add_argument(
-        "--signer-socket", type=Path, help="explicit local SSH signer socket"
-    )
+    provider.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
     _keys(sign)
     offer = commands.add_parser(
         "workflow-offer", help="write a verified reference offer to an absent filename"
@@ -232,7 +235,7 @@ def configure[P: argparse.ArgumentParser](
         help="write a history directory with addressable objects",
     )
     offer.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
-    offer.add_argument("--signer-socket", type=Path)
+    offer.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
     receive = commands.add_parser(
         "workflow-receive" if explicit else "receive",
         aliases=[] if explicit else ["workflow-receive"],
@@ -279,7 +282,7 @@ def configure[P: argparse.ArgumentParser](
         type=Path,
         help="detached signature when SOURCE is an unsigned intent",
     )
-    provider.add_argument("--signer-socket", type=Path)
+    provider.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
     _keys(accept)
     policy = commands.add_parser(
         "workflow-policy", help="install a signed review policy"
@@ -287,7 +290,7 @@ def configure[P: argparse.ArgumentParser](
     policy.add_argument("source", type=Path)
     provider = policy.add_mutually_exclusive_group(required=True)
     provider.add_argument("--signature", type=Path)
-    provider.add_argument("--signer-socket", type=Path)
+    provider.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
     review = commands.add_parser(
         "workflow-review" if explicit else "review",
         aliases=[] if explicit else ["workflow-review"],
@@ -314,7 +317,7 @@ def configure[P: argparse.ArgumentParser](
     review.add_argument("--clears", type=RecordId.from_hex)
     provider = review.add_mutually_exclusive_group()
     provider.add_argument("--signature", type=Path)
-    provider.add_argument("--signer-socket", type=Path)
+    provider.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
 
 
 def _small_file(path: Path, limit: int, *, parent: int | None = None) -> bytes:

@@ -10,6 +10,14 @@ from test_contextual_cli import invoke, project, result
 from yeokcham.reference_workflow_cli import _public_key
 
 
+def test_signing_help_explains_absolute_socket_path(tmp_path):
+    for command in ("share", "review", "accept", "invite"):
+        help_text = invoke(tmp_path, tmp_path / "state", command, "--help").stdout
+        assert b"absolute path to the local SSH agent socket" in b" ".join(
+            help_text.split()
+        )
+
+
 def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
     work, _, state = project(tmp_path)
     (work / "private").write_bytes(b"private from the very first Save")
