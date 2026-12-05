@@ -236,7 +236,7 @@ def configure[P: argparse.ArgumentParser](
     receive = commands.add_parser(
         "workflow-receive" if explicit else "receive",
         aliases=[] if explicit else ["workflow-receive"],
-        help="verify and retain an exact file or HTTPS artifact",
+        help="retain a signed revision or invitation",
     )
     receive.add_argument("source")
     receive.add_argument(
@@ -265,7 +265,7 @@ def configure[P: argparse.ArgumentParser](
     receive.add_argument(
         "--trust",
         type=CloneReference.parse,
-        help="receive an invitation into this checkout using its independently delivered trust reference",
+        help="verify and retain an invitation using its independently delivered trust reference",
     )
     accept = commands.add_parser(
         "workflow-accept" if explicit else "accept",
@@ -465,12 +465,17 @@ def _receive(
             status = store.receive_history(
                 history, root=args.root, record=args.record, epoch=args.epoch
             )
-        return {
+        received: dict[str, object] = {
             "status": "ReceivedHistory",
             "record": status.current.record.hex(),
             "state": status.current.state.hex(),
             "heads": [head.hex() for head in status.heads],
         }
+        if args.trust is not None:
+            received["offered_record"] = args.record.hex()
+            received["authority_epoch"] = args.epoch.hex()
+            received["policy"] = args.policy.hex()
+        return received
     if args.root is not None or args.epoch is not None:
         if args.root is None or args.epoch is None or args.record is None:
             raise ValueError("bootstrap requires --root, --epoch and --record")

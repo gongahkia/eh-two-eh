@@ -160,7 +160,7 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
         with self._metadata._reader(), self._metadata._connection() as db:
             return _accepted(db, self._metadata.repository)
 
-    def peer_status(self) -> PeerStatus:
+    def peer_status(self, space: WorkspaceId | None = None) -> PeerStatus:
         store = self._metadata
         with store._reader(), store._connection() as db:
             db.execute("BEGIN")
@@ -168,6 +168,7 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
             return PeerStatus(
                 current,
                 head_set(db, current.record, peer=store._peer_history),
+                None if space is None else _checkout_basis(db, store, space),
             )
 
     def preview_selection(self, selected: tuple[RecordId, ...]) -> SelectionPreview:

@@ -16,6 +16,7 @@ from .reference_reconcile import HeadChoice
 class PeerStatus:
     current: VerifiedBasis
     heads: tuple[RecordId, ...]
+    checkout_basis: VerifiedBasis | None = None
 
 
 @dataclass(frozen=True)

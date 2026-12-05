@@ -161,10 +161,17 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
     accepted = cast(Fields | None, result["accepted"])
     if accepted:
         yield from _identity("Accepted shared record", accepted["record"], terminal)
-        if len(cast(list[str], accepted["heads"])) > 1:
+        base = result.get("checkout_base")
+        if base is not None and base != accepted["record"]:
+            yield from _identity("Publication base for this checkout", base, terminal)
+        heads = cast(list[str], accepted["heads"])
+        if len(heads) > 1:
             yield from terminal.wrap(
                 "Shared history has multiple accepted heads. See workflow-status."
             )
+        elif heads and heads[0] != (base or accepted["record"]):
+            yield from _identity("Received shared record", heads[0], terminal)
+            yield from terminal.wrap("To work on that version, clone its invitation.")
     else:
         yield "No shared history yet."
 
@@ -481,6 +488,24 @@ def human(
             yield from _identity("Offered record", result["record"], terminal)
             yield "Send this trust reference over a separate trusted channel."
             yield from _identity("Clone trust", result["clone_trust"], terminal)
+        case "workflow-receive" if "offered_record" in result:
+            yield "Verified team invitation."
+            yield from _identity(
+                "Offered shared record", result["offered_record"], terminal
+            )
+            yield from _identity("Local accepted record", result["record"], terminal)
+            yield from _identity("Authority epoch", result["authority_epoch"], terminal)
+            if result["offered_record"] != result["record"]:
+                yield from terminal.wrap(
+                    "To open the offered version in a new checkout, use clone with this invitation."
+                )
+        case "share":
+            yield "Published for review."
+            yield from _identity("Record", result["record"], terminal)
+            yield from _identity("Based on accepted record", result["basis"], terminal)
+            yield from _identity("State", result["state"], terminal)
+            if result.get("offer") is not None:
+                yield from _identity("Offer", result["offer"], terminal)
         case "workflow-accept":
             if result.get("replayed"):
                 yield "Replayed acceptance receipt. Working files stay in place."

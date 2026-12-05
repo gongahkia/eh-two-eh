@@ -391,6 +391,22 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
         friday = accept(reviewer, tmp_path / "friday.intent", changed)
         next_offer = tmp_path / "friday"
         newer = reviewer.command("invite", next_offer, *reviewer.sign)
+        receipt = peer.command("receive", next_offer, "--trust", newer["clone_trust"])
+        assert receipt["offered_record"] == friday["record"]
+        assert receipt["record"] == tuesday["record"]
+        human = invoke(
+            peer.work,
+            peer.state,
+            "receive",
+            next_offer,
+            "--trust",
+            newer["clone_trust"],
+        ).stdout
+        assert b"To open the offered version in a new checkout" in human
+        assert (
+            b"To work on that version, clone its invitation."
+            in invoke(peer.work, peer.state, "status").stdout
+        )
         current = Peer(
             peer.work.with_name("current"), peer.state, publisher_key, publisher_socket
         )
@@ -403,7 +419,9 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
             "--trust",
             newer["clone_trust"],
         )
-        assert current.command("status")["accepted"]["record"] == tuesday["record"]
+        status = current.command("status")
+        assert status["accepted"]["record"] == tuesday["record"]
+        assert status["checkout_base"] == friday["record"]
         assert (current.work / "schedule.txt").read_bytes() == b"Delivery is Friday.\n"
 
         (current.work / "checklist.txt").write_bytes(
@@ -439,6 +457,12 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
         preview = reviewer.command("preview", publication["record"])
         assert preview["parent"] == friday["record"]
         assert [change["path"] for change in preview["changes"]] == ["checklist.txt"]
+        assert (
+            accept(reviewer, tmp_path / "checklist.intent", publication["record"])[
+                "record"
+            ]
+            != friday["record"]
+        )
 
         delegated = Peer(
             peer.work.with_name("delegated"),

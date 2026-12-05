@@ -140,7 +140,7 @@ def space_status(
         result["accepted"] = None
         if isinstance(reader, ReferenceWorkflowReader):
             try:
-                accepted = reader.peer_status()
+                accepted = reader.peer_status(space)
             except ContentError as error:
                 if error.code is not Code.UNAVAILABLE:
                     raise
@@ -150,6 +150,8 @@ def space_status(
                     "state": accepted.current.state.hex(),
                     "heads": [head.hex() for head in accepted.heads],
                 }
+                if accepted.checkout_basis is not None:
+                    result["checkout_base"] = accepted.checkout_basis.record.hex()
     return result
 
 

@@ -124,6 +124,24 @@ yeokcham-v2 clone "$OFFER_LOCATION" project --trust "$TRUST_REFERENCE"
 The clone checks the repository's authority, epoch, accepted record and
 policy before checking out files. [Peer setup and clone](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md)
 
+## Continue from a teammate's invitation
+
+To work from the version in an invitation, use `clone` with the invitation
+and its independently delivered trust reference. Give the new checkout an
+absent directory name under your project parent. Keep the same
+`XDG_STATE_HOME` so Yeokcham can reuse verified history. Your previous
+checkout keeps its private Saves and working files.
+
+```sh
+yeokcham-v2 clone "$OFFER_LOCATION" project-current --trust "$TRUST_REFERENCE"
+cd project-current
+```
+
+Save your changes and share the paths you want reviewed. The share receipt
+names the accepted record that served as the publication base. Use
+`receive SOURCE --trust REFERENCE` when you only need to retain the signed
+history or apply a membership update.
+
 ## Add or revoke a publisher
 
 Use the SSH agent holding the authority key defined at setup. If you used
@@ -173,8 +191,9 @@ Each new share starts an independent Topic. In a clone, the exact accepted
 record that opened the checkout is the publication base. Private Saves
 continued from that clone keep the same base. In a project started with
 `init`, `share` uses the Store's selected accepted record. The publication
-receipt identifies the base. An offer can include files from that already accepted version,
-so treat the entire offer as team data. Private unselected files stay local.
+receipt identifies the base. An offer can include files from that already
+accepted version, so treat the entire offer as team data. Private
+unselected files stay local.
 Receipt leaves the recipient's working files and accepted history in place.
 Use `workflow-reserve` when
 continuing an existing Topic or choosing a specific publication basis.

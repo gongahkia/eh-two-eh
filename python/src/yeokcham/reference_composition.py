@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from . import content
-from .candidate_reference import SignedCandidate, VerifiedBasis
+from .candidate_reference import BasisKind, SignedCandidate, VerifiedBasis
 from .composition import Node, Path, Tree
 from .errors import Code, require
 from .identities import RecordId, SnapshotId, StoredObjectId
@@ -120,13 +120,21 @@ def compose_selection(
     """Read only reachable States of the exact, independently admitted inputs."""
     selected = exact_selection(tuple(candidate.identity for candidate in candidates))
     if not directly_based(parent, candidates):
+        basis = candidates[0].intent.basis
+        reason = "select independent Topics directly based on the current State"
+        if (
+            len(candidates) == 1
+            and basis.kind is BasisKind.ACCEPTED
+            and basis != parent
+        ):
+            reason = (
+                "This revision starts from a different accepted record. Ask its publisher "
+                "to clone the current invitation and share the change with a new request key."
+            )
         return SelectionPreview(
             parent,
             selected,
-            Result(
-                "ChoiceRequired",
-                reason="select independent Topics directly based on the current State",
-            ),
+            Result("ChoiceRequired", reason=reason),
         ), {}
     load = tree_reader(read)
     baseline = load(parent.state)

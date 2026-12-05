@@ -175,7 +175,7 @@ def _parser(
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
         clone = commands.add_parser(
-            "clone", help="verify signed history and check out an accepted revision"
+            "clone", help="open a signed invitation in a new checkout"
         )
         clone.add_argument("source", metavar="SOURCE")
         clone.add_argument("directory", type=Path)
