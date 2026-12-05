@@ -120,9 +120,30 @@ main(sys.argv[1:])
             check=False,
         )
         assert worker.returncode == -signal.SIGKILL and archive.is_dir(), worker.stderr
+        pending = result(work, state, "backup", "status", "--key", "archive")
+        assert (
+            pending["request"]["state"] == "Prepared"
+            and pending["covering_manifest"] is None
+        )
+        assert pending["request"]["save"] == 1
         created = result(work, state, "backup", "create", str(archive), *options)
+        current = result(work, state, "backup", "status")
+        assert (
+            current["request"]["state"] == "Verified"
+            and current["covering_manifest"] == created["manifest"]
+        )
         (work / "story").write_bytes(b"after the archive")
         result(work, state, "save", "--key", "after")
+        newer = result(work, state, "backup", "status")
+        assert (
+            newer["request"]["state"] == "Verified"
+            and newer["covering_manifest"] is None
+        )
+        assert newer["latest_verified"] == {
+            "save": 1,
+            "state": saved["state"],
+            "manifest": created["manifest"],
+        }
         assert (
             result(work, state, "backup", "create", str(archive), *options) == created
         )

@@ -409,6 +409,29 @@ yeokcham-v2 backup create ARCHIVE --key BACKUP_REQUEST \
   --signer-socket SOCKET --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY
 ```
 
+### Check a backup or an interrupted restore
+
+Run `backup status` from the checkout. It can read local receipts while
+the backup destination is disconnected. A verified receipt covering this
+Save records the last completed verification of that archive. Unsaved
+working files are outside Save coverage. A prepared or uploaded request
+still needs a verified receipt. When the original destination is back,
+repeat `backup create` with the original paths and request key. Use
+`--key-hex` to pass the exact key printed by status. A newer Save may need
+a separate backup request because retries keep the first request's scope.
+
+Run `status` for the exact `restore-status` command if a restore was
+interrupted. Compare its durable source and target with the separately
+retained working snapshot. If an interrupted application notices later
+working edits and pauses, read the `keep-current` preview before choosing
+whether to continue. `restore-recovery-plan` only writes the recovery
+preview into the Store. Inspect its result and confirm with
+`restore-recover` using the same key, serial and printed confirmation.
+When an application is still in progress, repeating the original exact
+confirmation rechecks the preconditions and can report a pause.
+
+### Recover on a fresh device
+
 Record the returned manifest ID and receipt public key separately from the
 archive. Retry with the original key and paths to complete and verify the
 same backup. On a fresh qualified device, place the archive and offline key

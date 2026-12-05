@@ -366,6 +366,84 @@ def human(
             yield from _diff(result, terminal)
         case "restore-plan":
             yield from _restore_preview(result, space, terminal)
+        case "restore-status":
+            yield f"Restore to Save #{result['target_save']} · {result['status']}"
+            yield from _identity("Target snapshot", result["target_state"], terminal)
+            yield from _identity(
+                f"Snapshot at private Save #{result['source_save']} before restore",
+                result["source_state"],
+                terminal,
+            )
+            if result.get("retained_working_state"):
+                yield from _identity(
+                    "Working files retained before restore",
+                    result["retained_working_state"],
+                    terminal,
+                )
+            yield from _identity("Operation", result["operation"], terminal)
+            if result.get("reason"):
+                restore_reason = (
+                    "The interrupted file move could not be verified against its recorded state."
+                    if result["reason"] == "pair-unverified"
+                    else _safe(result["reason"])
+                )
+                yield from terminal.wrap("Blocked  " + restore_reason)
+            if result["status"] == "paused" and result["action"] in (
+                "apply-pause",
+                "materialize-pause",
+            ):
+                yield "Preview keeping the current files before choosing how to recover."
+                yield from terminal.shell(
+                    [
+                        "yeokcham-v2",
+                        "restore-recovery-plan",
+                        "--space",
+                        space,
+                        "--key-hex",
+                        str(result["key_hex"]),
+                        "--serial",
+                        str(result["serial"]),
+                        "--mode",
+                        "keep-current",
+                    ]
+                )
+            elif result.get("plan") and result["status"] in (
+                "prepared",
+                "applying",
+                "materialized",
+                "Switched",
+            ):
+                yield "To recheck and continue the original restore, repeat its exact confirmation."
+                yield from terminal.shell(
+                    [
+                        "yeokcham-v2",
+                        "restore",
+                        "--space",
+                        space,
+                        "--key-hex",
+                        str(result["key_hex"]),
+                        "--confirm",
+                        str(result["plan"]),
+                    ]
+                )
+            elif result["status"] == "paused":
+                yield from terminal.wrap(
+                    "Inspect the blocker before retrying. See restore-resume --help and the recovery guide."
+                )
+        case "restore" | "restore-resume" | "restore-recover" if (
+            result["status"] == "paused"
+        ):
+            yield "Restore paused. Use its recorded status to choose the next step."
+            yield from terminal.shell(
+                [
+                    "yeokcham-v2",
+                    "restore-status",
+                    "--space",
+                    space,
+                    "--key-hex",
+                    str(result["key_hex"]),
+                ]
+            )
         case "save":
             message = (
                 f"Saved privately as #{result['save']}."
@@ -650,6 +728,45 @@ def human(
             yield f"Automatic Saves: {_safe(result['status'])} ({_safe(result['detail'])})"
             yield "Start at login: " + ("enabled" if result["enabled"] else "disabled")
             yield from _identity("User service", result["service"], terminal)
+        case "backup" if result["status"] == "BackupStatus":
+            request = cast(Fields | None, result["request"])
+            previous = cast(Fields | None, result["latest_verified"])
+            if request is None:
+                yield "No matching backup request is recorded in this Store."
+            else:
+                yield f"Backup request #{request['generation']} · {request['state']}"
+                yield from _identity(
+                    "Request key (--key-hex)", request["key_hex"], terminal
+                )
+                if request["save"] is not None:
+                    yield f"Newest private Save in this request for this Space is #{request['save']}."
+                if request["manifest"]:
+                    yield from _identity(
+                        "Request manifest", request["manifest"], terminal
+                    )
+                if request["state"] != "Verified":
+                    yield from terminal.wrap(
+                        "Retry backup create with the original archive and recovery key paths and this request key."
+                    )
+            if result["save"] is not None:
+                if result["covering_manifest"]:
+                    yield from _identity(
+                        f"Recorded backup covering private Save #{result['save']}",
+                        result["covering_manifest"],
+                        terminal,
+                    )
+                else:
+                    yield f"Private Save #{result['save']} has no verified backup receipt."
+                    if previous is not None:
+                        yield from _identity(
+                            f"Last verified archive includes private Save #{previous['save']}",
+                            previous["manifest"],
+                            terminal,
+                        )
+                    if request is None or request["state"] == "Verified":
+                        yield "Use backup create with a fresh request key to cover this Save."
+            if previous is not None:
+                yield "Archive availability was last checked when its receipt was recorded."
         case "backup":
             yield _safe(result["status"])
             for key in (

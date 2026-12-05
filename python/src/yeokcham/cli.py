@@ -414,6 +414,7 @@ def _parser(
             "history",
             "diff",
             "restore",
+            "restore-status",
             "attach",
             "carry",
             "space-list",
@@ -570,20 +571,39 @@ def _restore_plan(
     return result
 
 
-def _restore_status(operation: RestoreOperation) -> JsonLine:
+def _restore_status(
+    reader: CopyOutRecoveryReader, operation: RestoreOperation
+) -> JsonLine:
     progress = operation.progress
     label = {
         OperationPhase.COMPLETED: "Done",
         OperationPhase.COMMITTED: "Switched",
     }.get(progress.phase, progress.phase.value)
-    return {
+    intent = operation.plan.intent
+    status: JsonLine = {
         "status": label,
         "operation": operation.identity.hex(),
         "serial": progress.serial,
         "reason": progress.reason,
         "action": progress.action,
         "key_hex": operation.plan.key.hex(),
+        "target_save": intent.target.sequence,
+        "target_state": intent.target_state.hex(),
+        "source_save": intent.source.sequence,
+        "source_state": intent.source_state.hex(),
     }
+    staged = reader.inspect_staged(intent.workspace, operation.plan.key)
+    if staged is not None:
+        retained = reader.inspect_retention(
+            intent.workspace, operation.plan.key, staged.capture_key
+        )
+        if retained is None:
+            raise StoreError(
+                "InvalidStore", "staged restore is missing its retained State"
+            )
+        status["plan"] = staged.identity.hex()
+        status["retained_working_state"] = retained.working.hex()
+    return status
 
 
 def _restore(
@@ -675,7 +695,7 @@ def _drive_restore(
         elif progress.phase is OperationPhase.COMMITTED:
             store.complete_restore(space, key=key, expected_serial=serial)
         else:
-            return _restore_status(operation)
+            return _restore_status(reader, operation)
 
 
 def _prepare_restore_recovery(
@@ -916,7 +936,7 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
         operation = reader.inspect_operation(space, args.key)
         if operation is None:
             raise ContentError(Code.UNAVAILABLE, "missing restore operation")
-        return _restore_status(operation)
+        return _restore_status(reader, operation)
     return _copy_status(reader, space, args.key)
 
 
@@ -1034,7 +1054,7 @@ def _write(
             cancelled = store.cancel_restore(
                 space, key=key, expected_serial=args.serial
             )
-            return _restore_status(cancelled.operation)
+            return _restore_status(reader, cancelled.operation)
         case "copy-out-plan":
             if args.record is None:
                 target = CaptureId(space, args.save)

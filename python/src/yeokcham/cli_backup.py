@@ -27,7 +27,7 @@ from .archive_recovery_key import (
 from .authority_bundle import EpochId
 from .detached_store import SpaceState
 from .errors import Code, require
-from .governed_workflow_store import GovernedWorkflowStore
+from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import RecordId, SnapshotId, WorkspaceId
 from .object_files import StoreError, checked_path
 from .observation import _fd
@@ -64,6 +64,23 @@ def configure(parser: argparse.ArgumentParser) -> None:
     purge = operations.add_parser(
         "purge", help="purge archived bytes displaced by a Done restore"
     )
+    status = operations.add_parser(
+        "status", help="inspect local backup receipts and coverage for the current Save"
+    )
+    status.add_argument(
+        "--space",
+        type=WorkspaceId.from_hex,
+        help="inspect a different Space in this repository",
+    )
+    status_keys = status.add_mutually_exclusive_group()
+    status_keys.add_argument(
+        "--key",
+        type=os.fsencode,
+        dest="backup_request",
+        help="inspect one request instead of the latest",
+    )
+    status_keys.add_argument("--key-hex", dest="backup_request", type=bytes.fromhex)
+    status.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     for operation in (create, recover, purge):
         operation.add_argument("archive", type=Path)
         operation.add_argument("--recovery-key", type=Path, required=True)
@@ -74,8 +91,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
             action="store_true",
             default=argparse.SUPPRESS,
         )
-    create.add_argument(
-        "--key", type=os.fsencode, required=True, help="stable backup request key"
+    create_keys = create.add_mutually_exclusive_group(required=True)
+    create_keys.add_argument(
+        "--key", type=os.fsencode, help="stable backup request key"
+    )
+    create_keys.add_argument(
+        "--key-hex",
+        dest="key",
+        type=bytes.fromhex,
+        help="exact request key from backup status",
     )
     create.add_argument("--signer-socket", type=Path, required=True)
     recover.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
@@ -143,6 +167,76 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
     if key in (archive, *archive.parents) or archive in key.parents:
         raise ValueError("keep the recovery key outside the archive directory")
     return archive, key
+
+
+def _status(args: argparse.Namespace) -> dict[str, object]:
+    if args.backup_request is not None:
+        _key(args.backup_request)
+    with GovernedWorkflowReader.open(args.store, args.repository) as reader:
+        metadata = reader._metadata
+        with metadata._reader(), metadata._connection() as db:
+            db.execute("BEGIN")
+            cursor = metadata._state(db, args.space).cursor
+            current = None if cursor is None else metadata._capture(db, cursor)
+            request = db.execute(
+                """
+                SELECT r.key, r.generation, u.manifest, c.generation IS NOT NULL,
+                       (SELECT max(p.seq) FROM archive_save_pin p
+                         WHERE p.generation=r.generation AND p.space=?)
+                  FROM archive_request r LEFT JOIN archive_upload u USING(generation)
+                  LEFT JOIN archive_receipt c USING(generation)
+                 WHERE ? IS NULL OR r.key=? ORDER BY r.generation DESC LIMIT 1
+                """,
+                (args.space.raw, args.backup_request, args.backup_request),
+            ).fetchone()
+            previous = db.execute(
+                """
+                SELECT p.seq,p.snapshot,u.manifest FROM archive_save_pin p
+                  JOIN archive_receipt c USING(generation) JOIN archive_upload u USING(generation)
+                 WHERE p.space=? ORDER BY p.generation DESC,p.seq DESC LIMIT 1
+                """,
+                (args.space.raw,),
+            ).fetchone()
+            cover = (
+                None
+                if current is None
+                else db.execute(
+                    """
+                SELECT u.manifest FROM archive_save_pin p JOIN archive_receipt c USING(generation)
+                  JOIN archive_upload u USING(generation)
+                 WHERE p.space=? AND p.seq=? AND p.snapshot=? ORDER BY p.generation DESC LIMIT 1
+                """,
+                    (args.space.raw, current.identity.sequence, current.snapshot.raw),
+                ).fetchone()
+            )
+    result: dict[str, object] = {
+        "status": "BackupStatus",
+        "save": None if current is None else current.identity.sequence,
+        "state": None if current is None else current.snapshot.hex(),
+        "covering_manifest": None if cover is None else cover[0].hex(),
+        "request": None,
+        "latest_verified": None
+        if previous is None
+        else {
+            "save": previous[0],
+            "state": previous[1].hex(),
+            "manifest": previous[2].hex(),
+        },
+    }
+    if request is not None:
+        key, generation, manifest, completed, saved = request
+        result["request"] = {
+            "state": "Verified"
+            if completed
+            else "UploadRecorded"
+            if manifest is not None
+            else "Prepared",
+            "key_hex": key.hex(),
+            "generation": generation,
+            "save": saved,
+            "manifest": None if manifest is None else manifest.hex(),
+        }
+    return result
 
 
 def _bind_destination(
@@ -347,6 +441,8 @@ def _recover(
 
 
 def run(args: argparse.Namespace) -> dict[str, object]:
+    if args.backup_mode == "status":
+        return _status(args)
     archive, key = _paths(args)
     if args.backup_mode == "create":
         return _create(args, archive, key)
