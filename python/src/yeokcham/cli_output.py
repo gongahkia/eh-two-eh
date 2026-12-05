@@ -418,9 +418,12 @@ def human(
             yield "Send this trust reference over a separate trusted channel."
             yield from _identity("Clone trust", result["clone_trust"], terminal)
         case "workflow-accept":
-            yield "Accepted into shared history. Working files stay in place."
+            if result.get("replayed"):
+                yield "Replayed acceptance receipt. Working files stay in place."
+            else:
+                yield "Accepted into shared history. Working files stay in place."
             yield from _identity("Accepted shared record", result["record"], terminal)
-            yield from _identity("State", result["state"], terminal)
+            yield from _identity("Accepted snapshot", result["state"], terminal)
         case "auto-saves":
             yield f"Automatic Saves: {_safe(result['status'])} ({_safe(result['detail'])})"
             yield "Start at login: " + ("enabled" if result["enabled"] else "disabled")

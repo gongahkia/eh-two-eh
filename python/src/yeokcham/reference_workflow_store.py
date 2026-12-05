@@ -261,6 +261,12 @@ class ReferenceOffer:
 
 
 @dataclass(frozen=True)
+class AcceptanceReceipt:
+    basis: VerifiedBasis
+    replayed: bool
+
+
+@dataclass(frozen=True)
 class _Trust:
     generation: int
     records: tuple[bytes, ...]
@@ -1482,6 +1488,14 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         intent: AcceptanceIntent | ComposedIntent | ReconcileIntent,
         signer: ExternalEd25519Signer,
     ) -> VerifiedBasis:
+        return self.accept_intent_receipt(key, intent, signer).basis
+
+    def accept_intent_receipt(
+        self,
+        key: bytes,
+        intent: AcceptanceIntent | ComposedIntent | ReconcileIntent,
+        signer: ExternalEd25519Signer,
+    ) -> AcceptanceReceipt:
         """Qualify exact intent before signing and repeat the checks at commit."""
         _key(key)
         require(
@@ -1509,7 +1523,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                         raise StoreError(
                             "RequestMismatch", "original acceptance key differs"
                         )
-                    return self.accept(key, prior)
+                    return self.accept_receipt(key, prior)
                 if isinstance(intent, ReconcileIntent):
                     _, trust, _ = self._qualify_reconciliation(intent)
                     self._require_reconciliation_review(intent, trust)
@@ -1523,7 +1537,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 signed = SignedComposition(intent, signature)
             else:
                 signed = SignedAcceptance(intent, signature)
-            return self.accept(key, signed)
+            return self.accept_receipt(key, signed)
 
     def _qualify_intent(self, intent: AcceptanceIntent | ComposedIntent) -> None:
         store = self._metadata
@@ -1586,6 +1600,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         )
 
     def accept(self, key: bytes, signed: SignedAccepted) -> VerifiedBasis:
+        return self.accept_receipt(key, signed).basis
+
+    def accept_receipt(self, key: bytes, signed: SignedAccepted) -> AcceptanceReceipt:
         _key(key)
         if isinstance(signed, SignedReconciliation):
             return self._accept_reconciliation(key, signed)
@@ -1603,7 +1620,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 db.execute("BEGIN")
                 if self._replay_acceptance(db, key, wire, result):
                     store._seal()
-                    return result
+                    return AcceptanceReceipt(result, replayed=True)
                 candidate = _read_candidate(db, intent.selected)
                 trust = self._authority(db)
                 current = _accepted(db, store.repository)
@@ -1632,7 +1649,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             store._event("workflow-accept-before-requalify")
             with store._transaction("workflow-accept") as db:
                 if self._replay_acceptance(db, key, wire, result):
-                    return result
+                    return AcceptanceReceipt(result, replayed=True)
                 _check_generation(db, trust.generation)
                 self._check_review(db, guard)
                 if db.execute("SELECT current FROM workflow_branch").fetchone() != (
@@ -1650,11 +1667,11 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 )
                 self._seal_review(db, record, guard)
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
-            return result
+            return AcceptanceReceipt(result, replayed=False)
 
     def _accept_composition(
         self, key: bytes, signed: SignedComposition
-    ) -> VerifiedBasis:
+    ) -> AcceptanceReceipt:
         store = self._metadata
         require(
             self._supports_composition(),
@@ -1672,7 +1689,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 db.execute("BEGIN")
                 if self._replay_acceptance(db, key, wire, result, intent.selected):
                     store._seal()
-                    return result
+                    return AcceptanceReceipt(result, replayed=True)
                 parent, candidates, trust = _selection(
                     db, store.repository, intent.selected
                 )
@@ -1701,7 +1718,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             store._event("workflow-compose-before-requalify")
             with store._transaction("workflow-compose") as db:
                 if self._replay_acceptance(db, key, wire, result, intent.selected):
-                    return result
+                    return AcceptanceReceipt(result, replayed=True)
                 _check_generation(db, trust.generation)
                 self._check_review(db, guard)
                 if _accepted(db, store.repository) != parent:
@@ -1721,7 +1738,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 )
                 self._seal_review(db, record, guard)
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
-            return result
+            return AcceptanceReceipt(result, replayed=False)
 
     def _qualify_reconciliation(
         self,
@@ -1777,7 +1794,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
 
     def _accept_reconciliation(
         self, key: bytes, signed: SignedReconciliation
-    ) -> VerifiedBasis:
+    ) -> AcceptanceReceipt:
         require(
             self._supports_peer_history(),
             Code.UNSUPPORTED,
@@ -1819,7 +1836,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 db.execute("BEGIN")
                 if replay(db):
                     store._seal()
-                    return result
+                    return AcceptanceReceipt(result, replayed=True)
             status, trust, objects = self._qualify_reconciliation(
                 signed.intent, signed.signature
             )
@@ -1828,7 +1845,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             store._event("workflow-reconcile-before-requalify")
             with store._transaction("workflow-reconcile") as db:
                 if replay(db):
-                    return result
+                    return AcceptanceReceipt(result, replayed=True)
                 _check_generation(db, trust.generation)
                 current = _accepted(db, store.repository)
                 if (
@@ -1857,4 +1874,4 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     (key, identity.raw, current.record.raw, wire),
                 )
                 db.execute("UPDATE workflow_branch SET current=?", (identity.raw,))
-            return result
+            return AcceptanceReceipt(result, replayed=False)

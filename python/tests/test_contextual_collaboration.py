@@ -160,6 +160,12 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         )
         accepted = result(peer, peer_state, *accept)
         assert accepted["record"].encode() in human
+        replay = invoke(peer, peer_state, *accept).stdout
+        assert replay.startswith(
+            b"Replayed acceptance receipt. Working files stay in place."
+        )
+        assert accepted["record"].encode() in replay
+        assert accepted["state"].encode() in replay and b"Accepted snapshot" in replay
         assert result(peer, peer_state, *accept) == accepted
         assert result(peer, peer_state, "status")["accepted"]["state"] == ready["state"]
         assert (peer / "local").read_text() == "independent edit"

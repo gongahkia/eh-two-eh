@@ -819,7 +819,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     or ComposedIntent.decode_if_composed(raw)
                     or AcceptanceIntent.decode(raw)
                 )
-                basis = store.accept_intent(
+                receipt = store.accept_intent_receipt(
                     args.key,
                     parsed,
                     ssh_agent_signer(args.signer_socket, parsed.author),
@@ -828,10 +828,13 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 if args.signature is not None:
                     raw = codec.encode([raw, _small_file(args.signature, 64)])
                 signed = accepted_envelope(raw)
-                basis = store.accept(args.key, signed)
-            return {
+                receipt = store.accept_receipt(args.key, signed)
+            accepted: dict[str, object] = {
                 "status": "Accepted",
-                "record": basis.record.hex(),
-                "state": basis.state.hex(),
+                "record": receipt.basis.record.hex(),
+                "state": receipt.basis.state.hex(),
             }
+            if args.requested_command == "accept" and not args.json:
+                accepted["replayed"] = receipt.replayed
+            return accepted
     raise ValueError("unknown reference workflow command")
