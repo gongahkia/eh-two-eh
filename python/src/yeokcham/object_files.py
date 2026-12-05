@@ -437,8 +437,16 @@ class ObjectFiles:
 
     def _read_frame(self, fd: int, *, max_bytes: int = codec.MAX_OBJECT) -> bytes:
         size = self._frame_size(fd, max_bytes)
-        with os.fdopen(fd, "rb", closefd=False) as source:
-            raw = source.read(size + 1)
+        raw = os.pread(fd, size + 1, 0)
+        if len(raw) < size:
+            # Preserve buffered-read behavior after a short regular-file read.
+            partial = bytearray(raw)
+            while len(partial) < size:
+                chunk = os.pread(fd, size + 1 - len(partial), len(partial))
+                if not chunk:
+                    break
+                partial.extend(chunk)
+            raw = bytes(partial)
         require(len(raw) == size, Code.INTEGRITY, "object size changed")
         return raw
 

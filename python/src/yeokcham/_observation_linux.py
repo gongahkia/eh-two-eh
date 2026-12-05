@@ -24,6 +24,18 @@ class _OpenHow(ctypes.Structure):
     ]
 
 
+_OPENAT2 = ctypes.CFUNCTYPE(
+    ctypes.c_long,
+    ctypes.c_long,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.POINTER(_OpenHow),
+    ctypes.c_size_t,
+    use_errno=True,
+)(("syscall", _LIBC))
+_OPEN_HOW_SIZE = ctypes.sizeof(_OpenHow)
+
+
 def _checked(result: int) -> int:
     if result == -1:
         code = ctypes.get_errno()
@@ -32,19 +44,11 @@ def _checked(result: int) -> int:
 
 
 def open_at(parent: int, name: bytes, flags: int, *, system_mount: bool = False) -> int:
-    syscall = _LIBC.syscall
-    syscall.restype = ctypes.c_long
     how = _OpenHow(
         flags | os.O_CLOEXEC, 0, _RESOLVE if system_mount else _RESOLVE | _NO_XDEV
     )
     return _checked(
-        syscall(
-            ctypes.c_long(_SYS_OPENAT2),
-            ctypes.c_int(parent),
-            ctypes.c_char_p(name),
-            ctypes.byref(how),
-            ctypes.c_size_t(ctypes.sizeof(how)),
-        )
+        _OPENAT2(_SYS_OPENAT2, parent, name, ctypes.byref(how), _OPEN_HOW_SIZE)
     )
 
 
