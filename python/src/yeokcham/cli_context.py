@@ -392,6 +392,36 @@ def continue_save(
     }
 
 
+def checkout_accepted(
+    path: Path, origin: Context, record: RecordId
+) -> tuple[Context, dict[str, object]]:
+    context, token, staging = _checkout(path, origin.repository)
+    root = context.root
+    with GovernedWorkflowStore.open(context.store, context.repository) as store:
+        receipt = store.attach_checkout(
+            context.space,
+            record,
+            parent=root.parent,
+            staging=staging,
+            leaf=os.fsencode(root.name),
+            key=b"yeokcham/cli/checkout/v1",
+            token=token,
+        )
+        store.enroll_rebind(context.space)
+        store.register_managed(context.space)
+    with GovernedWorkflowReader.open(context.store, context.repository) as reader:
+        initial = reader.history(context.space, limit=1)[0]
+    return context, {
+        "status": "CheckedOut",
+        "path": str(root),
+        "space": context.space.hex(),
+        "record": record.hex(),
+        "save": 0,
+        "state": initial.snapshot.hex(),
+        "claim": receipt.claim.hex(),
+    }
+
+
 def _checkout(
     path: Path, repository: RepositoryId
 ) -> tuple[Context, AttachmentToken, Path]:

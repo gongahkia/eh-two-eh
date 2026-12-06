@@ -383,9 +383,57 @@ from multiple competing versions of the same file, combine the intended edits
 in a checkout of the current accepted base, save privately, and share the
 result as a new revision for review.
 Acceptance advances the accepted shared history and leaves the reviewer's
-working files and private Saves in place. To open the accepted version in
-a separate checkout, run `invite` from the accepting workspace and use
-the new offer and trust reference with `clone`.
+working files and private Saves in place. Run `checkout RECORD DIRECTORY`
+from a managed checkout to open an accepted record already verified in that
+Store. To give another Store the accepted version, run `invite` from the
+accepting workspace and give the recipient the offer and trust reference
+to use with `clone`.
+
+### Correct an accepted change
+
+Share a new revision from the latest accepted version. The original signed
+revision, acceptance and review decisions stay in shared history. Teammates
+can still retrieve the original published contents after a correction
+changes or deletes the file. Use `preview REVISION --published` to inspect
+the original patch.
+
+To undo the effects of an acceptance on selected files, identify the accepted
+record immediately before the mistake (the **Parent** in its acceptance
+preview), the **Accepted shared record** from its acceptance receipt, and the
+current accepted record from `status`. Receive and catch up to any newer team
+history first. Open those three records from a managed checkout in the same
+Store. Each destination needs a private parent directory.
+
+```sh
+yeokcham-v2 checkout "$BEFORE_RECORD" ../before-mistake
+yeokcham-v2 checkout "$MISTAKEN_RECORD" ../after-mistake
+yeokcham-v2 checkout "$CURRENT_RECORD" ../team-current
+```
+
+Use the three printed Save #0 references. Carry the older file version with
+the mistaken version as its explicit base. The preview shows the proposed
+correction against the latest team version. Later edits on other paths stay
+in the result, and compatible later edits on the same path can merge.
+
+```sh
+yeokcham-v2 carry "$BEFORE_SAVE" schedule.txt --base "$MISTAKEN_SAVE" --onto "$CURRENT_SAVE"
+yeokcham-v2 carry "$BEFORE_SAVE" schedule.txt --base "$MISTAKEN_SAVE" --onto "$CURRENT_SAVE" \
+  --to ../correction --confirm "$CARRY_STATE"
+```
+
+Set `CARRY_STATE` to the preview's **Carry result**. If the preview lists a
+conflicting path, inspect the later changes before choosing a file version.
+Use `--keep-current PATH` in both the preview and confirmation to keep the
+team's version of that file, then edit it in the correction checkout if it
+still needs a fix. If only a few lines need correcting in an acceptance
+that also made desired edits to the same path, make those edits in the
+checkout of the current record. Original working files and unsaved private
+edits stay in their checkouts.
+
+Save any manual edits and share only the corrected paths, with a fresh
+request key. Use `--delete PATH` for a file added by mistake that the
+correction removes. The reviewer previews the correction against the
+current accepted record and approves the new revision before accepting it.
 
 ### Join versions accepted independently while offline
 

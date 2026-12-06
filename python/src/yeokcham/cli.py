@@ -187,6 +187,11 @@ def _parser(
         options = attach.add_mutually_exclusive_group()
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
+        checkout = commands.add_parser(
+            "checkout", help="open a locally verified accepted record in a new checkout"
+        )
+        checkout.add_argument("record", type=RecordId.from_hex, metavar="RECORD")
+        checkout.add_argument("directory", type=Path, metavar="DIRECTORY")
         clone = commands.add_parser(
             "clone", help="open a signed invitation in a new checkout"
         )
@@ -355,7 +360,7 @@ def _parser(
             required=True,
             type=SaveReference.parse,
             metavar="TARGET_REFERENCE",
-            help="exact yc2 Save reference printed by clone or history",
+            help="exact yc2 Save reference printed by checkout, clone or history",
         )
         carry.add_argument(
             "--base",
@@ -423,6 +428,7 @@ def _parser(
             "attach",
             "carry",
             "space-list",
+            "checkout",
             "clone",
             "backup",
             "service-run",
@@ -1416,13 +1422,18 @@ def main(argv: list[str] | None = None) -> int:
             result = cli_backup.run(args)
         elif args.command == "carry":
             result = _carry(args)
-        elif not explicit and args.command in ("init", "attach", "clone"):
+        elif not explicit and args.command in ("init", "attach", "checkout", "clone"):
             if args.command == "init":
                 context, result = cli_context.initialize(args.directory)
             elif args.command == "attach":
                 key = args.key if args.key is not None else b"yeokcham/cli/continue/v1"
                 context, result = cli_context.continue_save(
                     args.directory, args.source, key
+                )
+            elif args.command == "checkout":
+                origin = cli_context.discover(Path.cwd())
+                context, result = cli_context.checkout_accepted(
+                    args.directory, origin, args.record
                 )
             else:
                 key = args.key if args.key is not None else b"yeokcham/cli/clone/v1"
