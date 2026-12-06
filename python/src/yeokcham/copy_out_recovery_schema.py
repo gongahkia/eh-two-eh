@@ -108,16 +108,22 @@ def _ddl() -> str:
     views = []
     for phase, field in _PAUSES:
         table = f"copy_out_{phase}_pause"
+        history = f'"{table}_history"'
+        definition = f"CREATE TABLE {table}("
         guard = f"EXISTS(SELECT 1 FROM {table} WHERE plan=NEW.plan)"
+        assert ddl.count(definition) == 1
         assert ddl.count(guard) == 1
+        # Spell the final table and trigger references as SQLite's rename did.
+        # Admission compares these catalog rows with existing Stores verbatim.
+        ddl = ddl.replace(definition, f"CREATE TABLE {history}(")
+        ddl = ddl.replace(f" ON {table}\n", f" ON {history}\n")
         ddl = ddl.replace(
             guard,
-            f"""({guard} AND NOT EXISTS(
+            f"""(EXISTS(SELECT 1 FROM {history} WHERE plan=NEW.plan) AND NOT EXISTS(
                 SELECT 1 FROM copy_out_recovered d JOIN copy_out_recovery r USING(plan,generation,id)
                 WHERE d.plan=NEW.plan AND r.phase='{phase}'))""",
         )
         views.append(f"""
-ALTER TABLE {table} RENAME TO {table}_history;
 CREATE VIEW {table} AS
     SELECT p.plan,p.{field} FROM {table}_history p
     WHERE NOT EXISTS(
