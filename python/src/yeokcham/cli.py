@@ -128,6 +128,11 @@ def _parser(
     )
     if not explicit:
         init.add_argument("directory", type=Path, nargs="?", default=Path("."))
+        doctor = commands.add_parser(
+            "doctor",
+            help="check runtime and workspace paths without installing a Store",
+        )
+        doctor.add_argument("directory", type=Path, nargs="?", default=Path("."))
 
     def command(
         name: str, help_text: str, *, key: bool = False, auto_key: bool = False
@@ -1405,7 +1410,9 @@ def main(argv: list[str] | None = None) -> int:
     versioned = "--json" in tokens
     try:
         args = _parse(tokens, versioned, explicit)
-        if args.command == "backup" and args.backup_mode == "recover":
+        if args.command == "doctor":
+            result = cli_context.doctor(args.directory)
+        elif args.command == "backup" and args.backup_mode == "recover":
             result = cli_backup.run(args)
         elif args.command == "carry":
             result = _carry(args)
@@ -1475,6 +1482,7 @@ def main(argv: list[str] | None = None) -> int:
         "ReviewRequired",
     )
     if args.json:
+        repository = getattr(args, "repository", None)
         space = getattr(args, "space", None)
         print(
             json.dumps(
@@ -1486,7 +1494,7 @@ def main(argv: list[str] | None = None) -> int:
                     else "choice_required"
                     if choice
                     else "ok",
-                    repository=args.repository.hex(),
+                    repository=None if repository is None else repository.hex(),
                     space=None if space is None else space.hex(),
                 )
             )

@@ -22,6 +22,7 @@ mkdir -m 700 "$HOME/yeokcham-projects"
 mkdir "$HOME/yeokcham-projects/demo"
 cd "$HOME/yeokcham-projects/demo"
 printf 'first version\n' > note.txt
+yeokcham-v2 doctor                         # check the runtime and paths
 yeokcham-v2 init                           # Save 0
 printf 'second version\n' > note.txt
 yeokcham-v2 status                         # reports unsaved changes

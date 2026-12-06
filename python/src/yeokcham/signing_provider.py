@@ -18,7 +18,10 @@ def _sodium() -> ctypes.CDLL:
         provider.sodium_init.restype = ctypes.c_int
         verify = provider.crypto_sign_verify_detached
     except (OSError, AttributeError) as error:
-        raise ContentError(Code.UNAVAILABLE, "Ed25519 verifier unavailable") from error
+        raise ContentError(
+            Code.UNAVAILABLE,
+            "Ed25519 verifier unavailable. Install the libsodium build providing libsodium.so.26.",
+        ) from error
     require(
         provider.sodium_init() >= 0, Code.UNAVAILABLE, "Ed25519 verifier refused init"
     )

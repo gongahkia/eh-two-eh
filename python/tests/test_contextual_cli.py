@@ -46,6 +46,22 @@ def project(tmp_path):
     return work, nested, tmp_path / "xdg"
 
 
+def test_doctor_checks_paths_without_initializing_a_store(tmp_path):
+    work, _, state = project(tmp_path)
+    checked = result(tmp_path, state, "doctor", str(work))
+    assert checked == {
+        "status": "RuntimeReady",
+        "path": str(work),
+        "state_path": str(state / "yeokcham-v2"),
+        "warnings": [],
+    }
+    assert not state.exists() and not (work / ".yeokcham-v2").exists()
+    work.parent.chmod(0o755)
+    error = invoke(work, state, "doctor", "--json", code=1)
+    assert json.loads(error.stderr)["code"] == "InvalidStore"
+    assert b"0700" in error.stderr and not state.exists()
+
+
 def test_everyday_commands_and_exact_confirmation_from_child(tmp_path):
     work, nested, state = project(tmp_path)
     initial = result(nested, state, "init", "..")

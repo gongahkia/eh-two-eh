@@ -455,6 +455,14 @@ def human(
                 else f"Working files already match private Save #{result['save']}."
             )
             yield terminal.paint(message, "1;36")
+        case "doctor":
+            yield "Runtime and workspace paths are ready."
+            yield from _identity("Workspace", result["path"], terminal)
+            yield from _identity(
+                "Private state directory", result["state_path"], terminal
+            )
+            for warning in cast(list[str], result["warnings"]):
+                yield from terminal.wrap(_safe(warning))
         case "init" | "attach" | "clone":
             yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):

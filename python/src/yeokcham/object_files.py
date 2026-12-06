@@ -144,7 +144,11 @@ def _check_sqlite_build(version: str, extension: str, library: str) -> None:
         != "ed9dc2218de28a5725a171a18b2ae31c9065486bd54361b6cdf598d36682760a"
         or library != "758544266d5060aff683efcc94ee9abf2625c6ff9d02b70bb6d1296e0ee9128f"
     ):
-        raise StoreError("UnsupportedRuntime", "SQLite binary profile mismatch")
+        raise StoreError(
+            "UnsupportedRuntime",
+            f"Use the approved SQLite 3.54.0 build. Detected SQLite {version} "
+            "with unqualified binary identities. See the installation guide.",
+        )
     c = sqlite3.connect(":memory:", autocommit=True)
     try:
         source = c.execute("select sqlite_source_id()").fetchone()[0]
@@ -168,7 +172,11 @@ def check_runtime(path: Path) -> None:
         or platform.machine() != "x86_64"
     ):
         raise StoreError(
-            "UnsupportedRuntime", "only qualified Linux CPython3.14.8/x86_64 profile"
+            "UnsupportedRuntime",
+            "Use CPython 3.14.8 on Linux x86-64. "
+            f"Detected {platform.python_implementation()} {platform.python_version()} "
+            f"on {platform.system()} {platform.machine()}. "
+            "See the installation guide for the qualified runtime.",
         )
     library = next(
         (

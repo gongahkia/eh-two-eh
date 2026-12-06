@@ -2,7 +2,7 @@
 
 The filesystem commands use Linux x86-64, CPython 3.14.8, and an exact SQLite 3.54.0 build. On the reference Arch Linux host the distribution packages are `python 3.14.8-1` and `sqlite 3.54.0-1`. Use those matching package builds when provisioning a test machine. The guard checks the hashes of both the standard library extension and the loaded SQLite library, its source ID and compile options. The Python package's `>=3.13` floor also covers the content library. [Qualified binary identities](v2/implementation/M2_0_NATIVE_QUALIFICATION.md) · [Runtime checks](../python/src/yeokcham/object_files.py)
 
-The reference kernel was Linux 7.2.15-4-omarchy. Native observation uses Linux filesystem operations including the regular-file-only open flag. Signed exchange and encrypted archives additionally load `libsodium.so.26` and can use a local OpenSSH agent for signing. [Qualification host](v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md)
+The reference kernel was Linux 7.2.15-4-omarchy. Native observation uses Linux filesystem operations including the regular-file-only open flag. Automatic Saves need writable shared memory at `/dev/shm`. Signed exchange and encrypted archives load `libsodium.so.26` and can use a local OpenSSH agent for signing. [Qualification host](v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md)
 
 Mount local Btrfs at `/home` with `noatime` and tmpfs at `/tmp`. Run as an ordinary user. Put each project in a parent directory you own with mode `0700`, physically separate from your state directory. The default state directory is under `~/.local/state`. Use a disposable project for your first run.
 
@@ -12,7 +12,6 @@ From the checkout root, with the matching system Python:
 python3.14 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./python
-python -c 'from pathlib import Path; from yeokcham.object_files import check_runtime; check_runtime(Path.home())'
 yeokcham-v2 --help
 ```
 
@@ -20,7 +19,13 @@ If you have a Yeokcham wheel, you can install it in that virtual
 environment with `python -m pip install --no-index PATH_TO_WHEEL` in place
 of the source installation.
 
-The runtime check verifies the interpreter, SQLite and store filesystem. Follow the [quickstart](v2/QUICKSTART.md) through `init`, `save`, comparison and restore to exercise the native workspace.
+Run `yeokcham-v2 doctor` in the directory you intend to manage, or pass its
+path explicitly. It checks the interpreter, SQLite, workspace parent,
+private state path and mounts without creating a Store. Run it again after
+a system upgrade if the CLI reports an unsupported runtime. It reports
+missing Automatic Save and signing prerequisites separately. Follow the
+[quickstart](v2/QUICKSTART.md) through `init`, `save`, comparison and restore
+to exercise the workspace contents.
 
 ## Development checks
 

@@ -188,7 +188,16 @@ def _worker_signals() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
+def check_worker_runtime() -> None:
+    if not os.access("/dev/shm", os.W_OK | os.X_OK):
+        raise StoreError(
+            "UnsupportedRuntime",
+            "Automatic Saves need writable shared memory at /dev/shm.",
+        )
+
+
 def _pool() -> ProcessPoolExecutor:
+    check_worker_runtime()
     return ProcessPoolExecutor(
         max_workers=2,
         mp_context=multiprocessing.get_context("spawn"),

@@ -18,11 +18,13 @@ from .authority_bundle import EpochId
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import RecordId, RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
-from .object_files import StoreError, checked_path, private_stat
-from .observation import _components, _fd, _stamp
+from .managed_service import check_worker_runtime
+from .object_files import StoreError, check_runtime, checked_path, private_stat
+from .observation import _binding, _components, _fd, _stamp
 from .publication_reference import PublicationReference
 from .reference_incremental_io import open_incremental
 from .save_reference import SaveReference, verify_reference
+from .signing_provider import _sodium
 
 PROFILE = "governed-workflow"
 _DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -280,11 +282,48 @@ def _project_root(root: Path) -> None:
             ) from error
 
 
+def doctor(path: Path) -> dict[str, object]:
+    root = path.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("doctor requires an existing project directory")
+    check_runtime(root)
+    _project_root(root)
+    state = state_root()
+    existing = next(parent for parent in (state, *state.parents) if parent.exists())
+    if state.exists():
+        with _fd(os.open(state, _DIRECTORY)) as directory:
+            private_stat(directory, directory=True)
+    with _native_errors():
+        state_parts = (
+            () if existing == Path("/home") else _components(os.fsencode(existing))
+        )
+        with (
+            _binding(_components(os.fsencode(root)), frozenset()),
+            _binding(state_parts, frozenset()),
+            _fd(os.open("/tmp", _DIRECTORY)) as temporary,
+        ):
+            if linux.filesystem(temporary) != linux.TMPFS:
+                raise StoreError("UnsupportedRuntime", "mount tmpfs at /tmp")
+    warnings = []
+    for check in (check_worker_runtime, _sodium):
+        try:
+            check()
+        except (StoreError, ContentError) as error:
+            warnings.append(str(error).removeprefix(f"{error.code}: "))
+    return {
+        "status": "RuntimeReady",
+        "path": str(root),
+        "state_path": str(state),
+        "warnings": warnings,
+    }
+
+
 def initialize(path: Path) -> tuple[Context, dict[str, object]]:
     root = path.resolve(strict=True)
     if not root.is_dir():
         raise ContentError(Code.INVALID_CONTENT, "init requires an existing directory")
     _project_root(root)
+    check_runtime(root)
     context, token = _reserve_root(root)
     staging = context.store.parent / "stage"
     _private_directory(staging)
