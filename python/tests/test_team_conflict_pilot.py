@@ -422,6 +422,23 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
         status = current.command("status")
         assert status["accepted"]["record"] == tuesday["record"]
         assert status["checkout_base"] == friday["record"]
+        status_lines = invoke(current.work, current.state, "status").stdout.splitlines()
+        for label, receipt in (
+            (b"Checkout and publication base:", friday),
+            (b"Selected shared record for review:", tuesday),
+        ):
+            assert (
+                status_lines[status_lines.index(label) + 1]
+                == receipt["record"].encode()
+            )
+        assert b"Received shared record:" not in status_lines
+        preview_lines = invoke(
+            current.work, current.state, "catch-up"
+        ).stdout.splitlines()
+        selected = preview_lines.index(b"Selected shared record for review:")
+        offered = preview_lines.index(b"Record to select:")
+        assert preview_lines[selected + 1] == tuesday["record"].encode()
+        assert preview_lines[offered + 1] == friday["record"].encode()
         assert (current.work / "schedule.txt").read_bytes() == b"Delivery is Friday.\n"
 
         (current.work / "checklist.txt").write_bytes(

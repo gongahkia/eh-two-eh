@@ -182,7 +182,10 @@ with their exact Save reference and the reference from the new checkout.
 Preview the selected changes and explicitly choose a side for conflicts.
 
 Save your changes and share the paths you want reviewed. The share receipt
-names the accepted record that served as the publication base. Use
+names the accepted record that served as the publication base. If `status`
+shows a separate selected record for shared review, the checkout base is the
+starting version for this checkout and its proposals. An accepting reviewer can use
+`catch-up` to advance shared review. Use
 `receive SOURCE --trust REFERENCE` when you only need to retain the signed
 history or apply a membership update.
 

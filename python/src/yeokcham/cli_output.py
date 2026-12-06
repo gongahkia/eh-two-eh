@@ -184,20 +184,29 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
             yield "Start automatic Saves with yeokcham-v2 auto-saves enable."
     accepted = cast(Fields | None, result["accepted"])
     if accepted:
-        yield from _identity("Accepted shared record", accepted["record"], terminal)
+        selected = accepted["record"]
         base = result.get("checkout_base")
-        if base is not None and base != accepted["record"]:
-            yield from _identity("Publication base for this checkout", base, terminal)
+        if base is not None and base != selected:
+            yield from _identity("Checkout and publication base", base, terminal)
+            yield from _identity(
+                "Selected shared record for review", selected, terminal
+            )
+        else:
+            yield from _identity("Accepted shared record", selected, terminal)
         heads = cast(list[str], accepted["heads"])
         if len(heads) > 1:
             yield from terminal.wrap(
                 "Shared history has multiple accepted heads. See workflow-status."
             )
         elif heads:
-            if heads[0] != accepted["record"]:
+            if heads[0] == base and heads[0] != selected:
+                yield from terminal.wrap(
+                    "Reviewers can run yeokcham-v2 catch-up to select this checkout's base."
+                )
+            elif heads[0] != selected:
                 yield from _identity("Received shared record", heads[0], terminal)
                 yield "Reviewers can run yeokcham-v2 catch-up to select it."
-            if heads[0] != (base or accepted["record"]):
+            if heads[0] != (base or selected):
                 yield from terminal.wrap(
                     "To work on that version, clone its invitation."
                 )
@@ -641,7 +650,9 @@ def human(
             yield from _identity(
                 "Offered shared record", result["offered_record"], terminal
             )
-            yield from _identity("Local accepted record", result["record"], terminal)
+            yield from _identity(
+                "Selected shared record for review", result["record"], terminal
+            )
             yield from _identity("Authority epoch", result["authority_epoch"], terminal)
             if result["offered_record"] != result["record"]:
                 yield from terminal.wrap(
@@ -696,7 +707,7 @@ def human(
                     yield from _identity("Received head", head, terminal)
             elif status == "CatchUpAvailable":
                 yield from _identity(
-                    "Local accepted record", result["record"], terminal
+                    "Selected shared record for review", result["record"], terminal
                 )
                 yield from _identity("Record to select", result["target"], terminal)
                 yield from terminal.wrap(
