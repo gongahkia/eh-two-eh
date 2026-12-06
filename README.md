@@ -37,7 +37,7 @@ yeokcham-v2 restore 0     # preview the restore and retain the displaced work
 
 For the product rationale, scope and measured results, see the [V2 product RFC](docs/v2/D1_PRODUCT_RFC.md), [definition of done](docs/v2/V2_DEFINITION_OF_DONE.md) and [CLI qualification report](docs/v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md).
 
-The Linux qualification verified private team setup and recovery across reboots. Automatic Saves missed the five-second p95 target at the 10,000-file, 100 MiB limit in those runs. A later comparison on the same fixture passed for both trees and retained a faster verification-only traversal. Follow-up trials exercised conflict selection, acceptance retries, distinct signing keys and revocation during offline work. [Recovery qualification](docs/v2/implementation/V2_TEAM_BOOTSTRAP_QUALIFICATION.md) · [Save and conflict results](docs/v2/implementation/V2_AUTOSAVE_AND_CONFLICT_ITERATION.md) · [User scenario coverage](docs/v2/implementation/V2_USER_SCENARIO_COVERAGE.md)
+The Linux qualification verified private team setup and recovery across reboots. At the 10,000-file, 100 MiB limit, the latest Automatic Save implementation met the five-second p95 target in two pinned reference runs. With two compilers sharing those cores it measured 6.34 seconds p95. Follow-up trials exercised conflict selection, acceptance retries, distinct signing keys and revocation during offline work. [Recovery qualification](docs/v2/implementation/V2_TEAM_BOOTSTRAP_QUALIFICATION.md) · [Save and conflict results](docs/v2/implementation/V2_AUTOSAVE_AND_CONFLICT_ITERATION.md) · [User scenario coverage](docs/v2/implementation/V2_USER_SCENARIO_COVERAGE.md)
 
 ## Archived OCaml version
 

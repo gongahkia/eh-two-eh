@@ -210,6 +210,90 @@ fork-based interruption fixtures. Ruff, strict mypy, documentation links,
 workflow checks, and the wheel build also passed.
 
 
+### Reuse verified file content in Automatic Saves
+
+The watcher keeps a bounded, process-local cache for the checked Save and
+attachment. It reads and hashes working file bytes before reusing a content
+identity. It still makes both native passes, checks the binding, syncs objects
+and verifies the complete retained State before committing. Cached frames count
+toward the same observation budget. If a reused frame is missing, the watcher
+can rebuild it by observing the exact frozen State under the original pending
+request. An intervening edit leaves that request pending and keeps the last
+completed Save. Native regressions exercise same-size edits with a restored
+mtime, an executable-bit change, missing chunk repair and the intervening edit.
+[Managed capture regressions](../../../python/tests/test_managed_capture.py)
+
+The 10,000-file, 100 MiB fixture ran on Intel Core i7-1355U performance
+cores 0 and 2 with Linux x86-64 `7.3.6-11-omarchy`, CPython 3.14.8, SQLite
+3.54.0 and local `/home` Btrfs `rw,noatime,compress=zstd:1,ssd,discard=async,space_cache=v2`.
+Each run checked 12 durable States with the independent fixture oracle.
+The optional `--phases` probe collects supervisor and worker timestamps
+and aggregate I/O counts around the normal CLI and worker paths.
+Uninstrumented passes provide the reference measurements for the five-second target.
+[Latency fixture](../../../python/tests/native_qualification/managed_save_latency.py)
+
+The reference series used baseline, candidate, candidate, baseline order.
+The p95 is the slowest of 12 samples in each run.
+
+| Run order | Median | p95 |
+| --- | ---: | ---: |
+| Baseline `9b78125` | 4.130 s | 4.636 s |
+| Candidate `16f0822` | 3.678 s | 4.019 s |
+| Candidate repeat | 3.903 s | 4.631 s |
+| Baseline repeat | 3.901 s | 4.342 s |
+
+The profiled reference runs had p95s of 4.554 s (baseline) and 6.075 s
+(candidate). For separate load runs, two identical GCC 16.2.1 `-O2` rebuild
+loops started after the watcher reported Ready, one per pinned core. The
+loaded baseline measured 5.827 s median and 8.174 s p95. The loaded candidate
+measured 4.383 s median and 6.336 s p95. Both loaded runs exceeded five seconds.
+The first loaded candidate launch stopped during cold initialization and
+recorded no timed edits. The completed repeat used the same compiler workload.
+
+For the one-file edits, exact reconstruction of the baseline fixture accounts
+for 10,002 spooled frames and 105,917,755 bytes per Save. The phase probe
+observed three frames and 450,703 spooled bytes on the warm candidate. Median
+first-scan time was 1.51 seconds on the profiled baseline and 1.04 seconds on
+the profiled candidate. The profiled candidate still had a 6.08-second tail
+sample. That Save spent 2.17 seconds verifying the retained closure and 1.26
+seconds in the second scan. The 10,002 present-object sync calls took a median
+0.12 seconds. That phase accounted for little of the tail, and the optimized
+path uses the existing sync and durability checks.
+
+All 96 durable receipts matched the same 12 independently calculated States.
+The raw elapsed times include debounce.
+
+```csv
+save,baseline_1_s,candidate_1_s,candidate_2_s,baseline_2_s,profiled_baseline_s,profiled_candidate_s,loaded_baseline_s,loaded_candidate_s,verified_state
+1,4.113074473,4.018754834,3.521868504,4.136839615,4.060791569,4.027385241,8.174213258,6.335808146,05e11ad20f69a66563c91b03736debfc097bdbb97e02c8025979d676859ea401
+2,4.130385827,3.680449858,3.723629429,3.870138600,4.167582741,4.338685082,6.708944816,4.710386003,b2ccca654619415694b8516d454566d443a6734f72c38308749bf46df5486e63
+3,4.016286331,3.745319890,3.593258772,4.165792260,4.278043811,4.122826428,6.795950021,4.275950852,ee1aaca343f342794d9731d0834c7642bc5510e99d7f5fb005985b31c6e4452b
+4,4.130459168,3.261955761,4.453366575,3.858929782,4.057768925,4.087487668,5.958104104,4.467861430,c43eaca8e40a05fdb4508244e8c9c264311d3ea40c03adb1a52962d8921fd8c6
+5,4.636306050,3.535637439,4.579828856,3.915486013,4.263707048,4.155771181,5.902635984,4.318620497,ddf3edc56d4a72971b1b0d63a7a7ed76fb9371fd053a83d2ca47085a6792907e
+6,4.456311321,3.808007804,4.630660325,3.881324233,4.554052464,4.473947302,5.370909337,4.230655157,8e932b4ae785f099a27047adbf8655be3e39e5b82db8fa35ef559070d856d5d9
+7,4.511400690,4.005831937,3.942579470,3.864552265,4.182321101,6.075227680,5.752174685,3.983983078,dff6f5e8f7a4cc483c311d0e9840c88aab1fa9b0e8110e4493a9ff82de77f4f9
+8,4.486216790,3.636238234,3.402835882,3.883035439,3.855792547,4.822491399,6.176866149,5.683860833,7f3ccd3b0c25287d39660af0c9aa36f8bb4333185980f093766c9e8e139b3edd
+9,4.023128208,3.896960086,3.576593877,4.254532274,4.178173982,5.103097776,5.740946938,4.933010789,b4d6f68ab49bfbcab7cb15c2ec5d06f231c5e07a515979cc568ff0a0a44fbfd8
+10,3.863853245,3.676373900,3.864132447,3.886817976,3.976342248,4.420861787,5.619639144,4.377118268,9dcbf1e41751cfee2d09feeca5425efd668ae923e301c271b23245c6417d5c10
+11,3.854375530,3.516271266,4.358928552,4.282852520,4.331539442,3.628320568,5.063357027,4.389370839,4e840b84a5f4293777896a4b5c8994870a5a10f9b432743a39a36a7a1f269237
+12,4.213772414,3.272417443,4.229227054,4.341680770,4.411401021,3.554800657,5.244120017,4.202053993,3c78c86e540a10931c1bfdee9374c8316cc2ddf8efc93b29765c5b75e8e917e7
+```
+
+A fresh user initialized a dispatch workspace and used the foreground
+watcher to capture the Dock 7 edit. A generated-file-only edit created no
+additional Save. After a clean stop, the first automatic check on restart
+captured the offline Dock 9 edit. The route map retained the same SHA-256.
+A second user attached that exact Save in another Space. A FIFO blocked
+capture and left the earlier State durable. Removing the FIFO let the same
+watcher capture Dock 11. Both Saves verified, the route map still matched,
+and the original checkout and its unsaved private reminder kept their bytes.
+
+The affected native suite passed 197 tests across observation, managed Saves,
+checkout, restore, backup and peer workflows. All 375 portable tests passed,
+along with Ruff, strict mypy, documentation and workflow checks. A clean Linux
+guest installed the wheel offline and verified the contents of an Automatic
+Save with `history-verify` and `diff 0 1`.
+
 ## Conflict and acceptance trials
 
 Fresh low-reasoning agents used the quickstart, CLI workflow guide and
