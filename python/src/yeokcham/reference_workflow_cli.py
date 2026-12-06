@@ -20,7 +20,7 @@ from .ignore_inspection import ignore_path
 from .local_inspection import compare_observed_states, diff_cursor
 from .public_projection import Selection
 from .publication_reference import PublicationReference, publication_digest
-from .reference_acceptance import ComposedIntent
+from .reference_acceptance import MAX_RESOLVED_BYTES, ComposedIntent
 from .reference_history import accepted_envelope
 from .reference_history_io import read_history, read_history_stream, write_history
 from .reference_https import fetch_artifact
@@ -262,10 +262,31 @@ def configure[P: argparse.ArgumentParser](
             "preview", help="inspect selected revisions before accepting them"
         )
         preview.add_argument(
-            "select", nargs="+", metavar="RECORD", type=RecordId.from_hex
+            "select", nargs="*", metavar="RECORD", type=RecordId.from_hex
+        )
+        preview.add_argument(
+            "--choose",
+            action="append",
+            type=os.fsencode,
+            default=[],
+            metavar="PATH=RECORD",
+            help="take a selected revision at one conflict path",
+        )
+        preview.add_argument(
+            "--resolution",
+            type=Path,
+            metavar="FILE",
+            help="inspect an exact resolution proposal",
         )
         preview.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
-        preview.add_argument("--write-intent", type=Path, metavar="FILE")
+        exports = preview.add_mutually_exclusive_group()
+        exports.add_argument("--write-intent", type=Path, metavar="FILE")
+        exports.add_argument(
+            "--write-proposal",
+            type=Path,
+            metavar="FILE",
+            help="write the exact resolution for an independent reviewer",
+        )
         preview.add_argument(
             "--published",
             action="store_true",
@@ -273,9 +294,7 @@ def configure[P: argparse.ArgumentParser](
         )
         preview.add_argument("--limit", type=int, default=1000)
         preview.add_argument("--after-path-hex", type=diff_cursor, default=())
-        preview.set_defaults(
-            epoch=None, reconcile=False, choose=[], write_proposal=None
-        )
+        preview.set_defaults(epoch=None, reconcile=False)
     trust = commands.add_parser(
         "workflow-pin-authority", help="verify and pin a reference authority bundle"
     )
@@ -409,6 +428,12 @@ def configure[P: argparse.ArgumentParser](
         metavar="PROPOSAL",
         help="review an exact governed join proposal",
     )
+    target.add_argument(
+        "--resolution",
+        type=Path,
+        metavar="PROPOSAL",
+        help="review an exact proposal conflict resolution",
+    )
     review.add_argument("--author", type=_public_key, required=True, help=_AUTHOR_HELP)
     review.add_argument("--serial", type=int, default=0)
     review.add_argument("--parent", action="append", type=RecordId.from_hex, default=[])
@@ -501,7 +526,10 @@ def _export_preview(
 
     write_checked_file(path, write, same)
     result[receipt] = str(path)
-    if args.requested_command == "reconcile" and args.write_proposal is not None:
+    if (
+        args.requested_command in ("preview", "reconcile")
+        and args.write_proposal is not None
+    ):
         result["review_status"] = result["status"]
         result["status"] = "ProposalPrepared"
     return result
@@ -757,12 +785,25 @@ def _reconcile_preview(
     return response
 
 
+def _resolution_file(path: Path) -> ComposedIntent:
+    intent = ComposedIntent.decode_if_composed(_small_file(path, MAX_RESOLVED_BYTES))
+    if intent is None or not intent.choices or intent.review_context is not None:
+        raise ValueError("expected an unsigned proposal resolution")
+    return intent
+
+
 def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, object]:
     selected = tuple(args.select or ())
     reconciliation = None
-    if args.reconcile is None:
-        subject, roster = store.review_material(selected)
-    else:
+    resolution = None
+    if args.resolution is not None:
+        if not isinstance(store, GovernedWorkflowStore):
+            raise ValueError(
+                "proposal conflict review requires the governed-workflow profile"
+            )
+        resolution = _resolution_file(args.resolution)
+        subject, roster, _ = store.resolution_review(resolution)
+    elif args.reconcile is not None:
         if not isinstance(store, GovernedWorkflowStore):
             raise ValueError(
                 "reconciliation review requires the governed-workflow profile"
@@ -773,6 +814,8 @@ def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, o
         if reconciliation is None:
             raise ValueError("expected an exact reconciliation proposal")
         subject, roster, _ = store.reconciliation_review(reconciliation)
+    else:
+        subject, roster = store.review_material(selected)
     statement = ReviewStatement(
         roster.identity,
         args.author,
@@ -795,6 +838,7 @@ def _review(store: ReviewWorkflowStore, args: argparse.Namespace) -> dict[str, o
         signature,
         selected=selected if len(selected) > 1 else None,
         reconciliation=reconciliation,
+        resolution=resolution,
     )
     return {"status": "Recorded", "record": result.hex()}
 
@@ -841,11 +885,36 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             status["target"] = peer.heads[0].hex()
         return status
     if args.command == "workflow-status":
+        resolution = None
+        if args.requested_command == "preview":
+            if args.resolution is not None:
+                if not governed:
+                    raise ValueError(
+                        "proposal conflict resolution requires the governed-workflow profile"
+                    )
+                if (
+                    args.select
+                    or args.author
+                    or args.choose
+                    or args.write_proposal
+                    or args.published
+                ):
+                    raise ValueError(
+                        "--resolution supplies the revisions, choices and author"
+                    )
+                resolution = _resolution_file(args.resolution)
+                args.select = resolution.selected
+            elif not args.select:
+                raise ValueError(
+                    "preview requires exact revision IDs or --resolution FILE"
+                )
         if args.requested_command == "preview" and args.published:
             if (
                 len(args.select) != 1
                 or args.author is not None
                 or args.write_intent is not None
+                or args.choose
+                or args.write_proposal is not None
             ):
                 raise ValueError(
                     "--published needs one revision and takes no signing options"
@@ -886,6 +955,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     "preview needs one pinned authority epoch",
                 )
                 args.epoch = heads[0]
+        if resolution is not None:
+            args.author, args.epoch = resolution.author, resolution.epoch
         if args.write_intent is not None and (
             args.epoch is None or args.author is None
         ):
@@ -893,13 +964,15 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "--write-intent requires a signing author and authority epoch"
             )
         if args.write_proposal is not None and not (
-            args.reconcile
-            and governed
+            governed
+            and (
+                args.reconcile or (args.requested_command == "preview" and args.choose)
+            )
             and args.epoch is not None
             and args.author is not None
         ):
             raise ValueError(
-                "--write-proposal requires a governed reconciliation with an author and epoch"
+                "--write-proposal requires a governed reconciliation or proposal resolution with an author and epoch"
             )
         if args.write_proposal is not None and args.write_intent is not None:
             raise ValueError(
@@ -908,18 +981,55 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         with reader_type.open(args.store, args.repository) as reader:
             if args.reconcile:
                 return _export_preview(args, _reconcile_preview(reader, args))
-            if args.choose:
+            if args.choose and args.requested_command != "preview":
                 raise ValueError("status --choose requires --reconcile")
             if args.select:
                 if (args.epoch is None) != (args.author is None):
                     raise ValueError("signing requires both --epoch and --author")
-                preview, objects = reader.preview_selection_objects(tuple(args.select))
+                requested_choices = []
+                for choice in args.choose:
+                    path, separator, value = choice.rpartition(b"=")
+                    if not separator:
+                        raise ValueError("proposal choices use PATH=RECORD")
+                    requested_choices.append(
+                        (ignore_path(path), RecordId.from_hex(value.decode("ascii")))
+                    )
+                preview, objects = reader.preview_selection_objects(
+                    tuple(args.select),
+                    choices=tuple(requested_choices)
+                    if resolution is None
+                    else resolution.choice_requests(),
+                )
+                if resolution is not None:
+                    require(
+                        preview.parent == resolution.parent
+                        and preview.state == resolution.result
+                        and preview.choices == resolution.choices,
+                        Code.INTEGRITY,
+                        "saved resolution differs from the current exact selection",
+                    )
                 reply: dict[str, object] = {
                     "status": preview.normalized.status,
                     "parent": preview.parent.record.hex(),
                     "parent_state": preview.parent.state.hex(),
                     "selected": [identity.hex() for identity in preview.selected],
                 }
+                if (
+                    args.requested_command == "preview"
+                    and governed
+                    and preview.normalized.status == "Conflicted"
+                ):
+                    reply["resolution_available"] = True
+                if preview.choices:
+                    reply["resolution_choices"] = [
+                        {
+                            "path": os.fsdecode(raw),
+                            "path_hex": raw.hex(),
+                            "record": choice.record.hex(),
+                        }
+                        for choice in preview.choices
+                        for raw in (b"/".join(choice.path),)
+                    ]
                 if args.requested_command == "preview" and not args.json:
                     reply["signing_fingerprints"] = {
                         record.hex(): openssh_fingerprint(key)
@@ -987,6 +1097,40 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                             args.after_path_hex,
                         )
                     context = None
+                    if preview.choices:
+                        if args.author is None:
+                            reply["review_status"] = "ReviewRequired"
+                            return reply
+                        resolved_intent = resolution or ComposedIntent(
+                            preview.parent,
+                            preview.selected,
+                            preview.state,
+                            args.epoch,
+                            args.author,
+                            choices=preview.choices,
+                        )
+                        with GovernedWorkflowStore.open(
+                            args.store, args.repository
+                        ) as store:
+                            subject, _, context = store.resolution_review(
+                                resolved_intent
+                            )
+                        reply["review_intent_hex"] = (
+                            resolved_intent.signing_bytes().hex()
+                        )
+                        reply["review_request"] = subject.request.hex()
+                        if context is None:
+                            reply["review_status"] = "ReviewRequired"
+                            if resolution is None or args.write_intent is not None:
+                                reply["status"] = "ReviewRequired"
+                        else:
+                            reply["review_context"] = context.hex()
+                            reply["signing_bytes_hex"] = (
+                                replace(resolved_intent, review_context=context)
+                                .signing_bytes()
+                                .hex()
+                            )
+                        return _export_preview(args, reply)
                     if reviewed:
                         with store_type.open(args.store, args.repository) as store:
                             assert isinstance(store, ReviewWorkflowStore)

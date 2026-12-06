@@ -21,7 +21,13 @@ from .identities import RecordId, RepositoryId, SnapshotId, StoredObjectId
 from .normalization import Fact, Resolution, Result, normalize
 from .public_projection import changed_scope
 from .reference_acceptance import SignedComposition
-from .reference_composition import LIMITS, baseline_facts, tree_reader, write_tree
+from .reference_composition import (
+    LIMITS,
+    baseline_facts,
+    selection_resolutions,
+    tree_reader,
+    write_tree,
+)
 from .reference_reconcile import (
     MAX_CHOICES,
     HeadChoice,
@@ -619,6 +625,22 @@ class HistoryGraph:
                 ):
                     resolutions = _resolutions(
                         tuple(facts), record.parents, record.signed.intent.choices
+                    )
+                elif (
+                    isinstance(record.signed, SignedComposition)
+                    and record.signed.intent.choices
+                ):
+                    resolved = record.signed.intent
+                    preview = normalize(
+                        facts, record.parents, record.selected, limits=LIMITS
+                    )
+                    choices, resolutions = selection_resolutions(
+                        preview, resolved.parent.record, resolved.choice_requests()
+                    )
+                    require(
+                        choices == resolved.choices,
+                        Code.INTEGRITY,
+                        "accepted proposal choice context differs",
                     )
                 facts.append(
                     Fact(

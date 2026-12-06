@@ -48,7 +48,7 @@ from .review_workflow_store import (
     RequiredReview,
     ReviewWorkflowReader,
     ReviewWorkflowStore,
-    _composed_review_target,
+    _accepted_composition_target,
     _direct_target,
     _insert_policy,
     _policy_row,
@@ -607,10 +607,8 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
             if isinstance(intent, ReconcileIntent):
                 target = _reconciliation_target(intent)
             elif isinstance(intent, ComposedIntent):
-                target = _composed_review_target(
-                    intent.parent,
-                    intent.selected,
-                    intent.result,
+                target = _accepted_composition_target(
+                    intent,
                     tuple(candidates[identity] for identity in item.selected),
                 )
             else:

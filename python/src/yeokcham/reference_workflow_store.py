@@ -67,6 +67,7 @@ from .reference_composition import (
     distinct_topics,
     exact_selection,
     finish_selection,
+    selection_resolutions,
 )
 from .reference_history import (
     AcceptedRecord,
@@ -173,8 +174,13 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                 None if space is None else _checkout_basis(db, store, space),
             )
 
-    def preview_selection(self, selected: tuple[RecordId, ...]) -> SelectionPreview:
-        preview, _ = self.preview_selection_objects(selected)
+    def preview_selection(
+        self,
+        selected: tuple[RecordId, ...],
+        *,
+        choices: tuple[tuple[RawPath, RecordId], ...] = (),
+    ) -> SelectionPreview:
+        preview, _ = self.preview_selection_objects(selected, choices=choices)
         return preview
 
     def published_revision(self, record: RecordId) -> SignedCandidate:
@@ -211,10 +217,15 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
         return intent
 
     def preview_selection_objects(
-        self, selected: tuple[RecordId, ...]
+        self,
+        selected: tuple[RecordId, ...],
+        *,
+        choices: tuple[tuple[RawPath, RecordId], ...] = (),
     ) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
         """Return the verified selection and its transient frames for read-only inspection."""
         store = self._metadata
+        if choices:
+            _require_proposal_resolution(store, selected)
         with store._reader():
             with store._connection() as db:
                 db.execute("BEGIN")
@@ -235,8 +246,12 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
                         ),
                     ), {}
                 parent, candidates, trust = _selection(db, store.repository, selected)
-                history = _selection_history(db, store, parent, candidates)
-            preview, objects = _compose_exact(store, parent, candidates, trust, history)
+                history = _selection_history(
+                    db, store, parent, candidates, resolve=bool(choices)
+                )
+            preview, objects = _compose_exact(
+                store, parent, candidates, trust, history, choices=choices
+            )
             return replace(
                 preview,
                 signing_keys=tuple(
@@ -505,11 +520,13 @@ def _selection_history(
     store: _AttachmentMetadata,
     parent: VerifiedBasis,
     candidates: tuple[SignedCandidate, ...],
+    *,
+    resolve: bool = False,
 ) -> HistoryGraph | None:
     if (
         not store._peer_history
         or len(candidates) < 2
-        or directly_based(parent, candidates)
+        or (not resolve and directly_based(parent, candidates))
         or not distinct_topics(candidates)
     ):
         return None
@@ -531,9 +548,16 @@ def _compose_exact(
     candidates: tuple[SignedCandidate, ...],
     trust: _Trust,
     history: HistoryGraph | None,
+    *,
+    choices: tuple[tuple[RawPath, RecordId], ...] = (),
 ) -> tuple[SelectionPreview, dict[StoredObjectId, bytes]]:
     read = store._files.read
     if history is None:
+        require(
+            not choices,
+            Code.INVALID_CONTENT,
+            "conflict resolution requires competing independent Topics",
+        )
         return compose_selection(parent, candidates, read)
     history.verify_records(trust.bundle, read, incremental=True)
     if store._governed_history:
@@ -549,7 +573,28 @@ def _compose_exact(
     selected = exact_selection(tuple(item.identity for item in candidates))
     baseline = next(fact.tree for fact in facts if fact.identity == parent.record)
     result = normalize(facts, (parent.record,), selected, limits=LIMITS)
-    return finish_selection(parent, selected, baseline, result, facts)
+    exact, resolutions = selection_resolutions(result, parent.record, choices)
+    if resolutions:
+        result = normalize(
+            facts, (parent.record,), selected, limits=LIMITS, resolutions=resolutions
+        )
+    preview, objects = finish_selection(parent, selected, baseline, result, facts)
+    return replace(preview, choices=exact), objects
+
+
+def _require_proposal_resolution(
+    store: _AttachmentMetadata, selected: tuple[RecordId, ...]
+) -> None:
+    require(
+        store._governed_history,
+        Code.UNSUPPORTED,
+        "proposal conflict resolution requires a governed store",
+    )
+    require(
+        len(selected) >= 2,
+        Code.INVALID_CONTENT,
+        "proposal conflict resolution requires multiple selected revisions",
+    )
 
 
 def _record(db: sqlite3.Connection, candidate: SignedCandidate) -> None:
@@ -1580,7 +1625,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
 
     def _prepare_composition_review(
         self,
-        preview: SelectionPreview,
+        intent: ComposedIntent,
         candidates: tuple[SignedCandidate, ...],
         trust: _Trust,
     ) -> _ReviewGuard:
@@ -1703,44 +1748,26 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             return self.accept_receipt(key, signed)
 
     def _qualify_intent(self, intent: AcceptanceIntent | ComposedIntent) -> None:
-        store = self._metadata
-        identities = (
-            intent.selected
-            if isinstance(intent, ComposedIntent)
-            else (intent.selected,)
-        )
-        with store._connection(read_only=False) as db:
-            db.execute("BEGIN")
-            parent, candidates, trust = _selection(db, store.repository, identities)
-            self._require_sole_head(db, parent.record)
-            history = (
-                _selection_history(db, store, parent, candidates)
-                if isinstance(intent, ComposedIntent)
-                else None
-            )
-        if parent != intent.parent:
-            raise StoreError("Stale", "reference branch advanced")
-        trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
-        trust.bundle.admission_key(intent.epoch, intent.author, Permission.ACCEPT)
         if isinstance(intent, ComposedIntent):
-            require(
-                self._supports_composition(),
-                Code.UNSUPPORTED,
-                "composed acceptance profile required",
-            )
-            preview, _ = _compose_exact(store, parent, candidates, trust, history)
-            require(
-                preview.state == intent.result,
-                Code.INTEGRITY,
-                "signing intent differs from the exact ready selection",
-            )
-            guard = self._prepare_composition_review(preview, candidates, trust)
+            candidates, trust, _ = self._qualify_composition(intent)
+            guard = self._prepare_composition_review(intent, candidates, trust)
             require(
                 guard.context == intent.review_context,
                 Code.INTEGRITY,
                 "signing intent differs from the current review context",
             )
             return
+        store = self._metadata
+        with store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            parent, candidates, trust = _selection(
+                db, store.repository, (intent.selected,)
+            )
+            self._require_sole_head(db, parent.record)
+        if parent != intent.parent:
+            raise StoreError("Stale", "reference branch advanced")
+        trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
+        trust.bundle.admission_key(intent.epoch, intent.author, Permission.ACCEPT)
         candidate = candidates[0]
         selected = VerifiedCandidate(
             candidate.identity,
@@ -1832,6 +1859,51 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 db.execute("UPDATE workflow_branch SET current=?", (record.raw,))
             return AcceptanceReceipt(result, replayed=False)
 
+    def _qualify_composition(
+        self, intent: ComposedIntent, signature: bytes | None = None
+    ) -> tuple[tuple[SignedCandidate, ...], _Trust, dict[StoredObjectId, bytes]]:
+        store = self._metadata
+        require(
+            self._supports_composition(),
+            Code.UNSUPPORTED,
+            "this store profile does not admit composed acceptance",
+        )
+        if intent.choices:
+            _require_proposal_resolution(store, intent.selected)
+        with store._connection(read_only=False) as db:
+            db.execute("BEGIN")
+            parent, candidates, trust = _selection(
+                db, store.repository, intent.selected
+            )
+            self._require_sole_head(db, parent.record)
+            if parent != intent.parent:
+                raise StoreError("Stale", "reference branch advanced")
+            history = _selection_history(
+                db, store, parent, candidates, resolve=bool(intent.choices)
+            )
+        trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
+        signer = trust.bundle.admission_key(
+            intent.epoch, intent.author, Permission.ACCEPT
+        )
+        if signature is not None:
+            verify_ed25519(signer, intent.signing_bytes(), signature)
+        preview, objects = _compose_exact(
+            store, parent, candidates, trust, history, choices=intent.choice_requests()
+        )
+        require(
+            preview.state == intent.result,
+            Code.INTEGRITY,
+            "signing intent differs from the exact ready selection"
+            if signature is None
+            else "signed result differs from the exact ready selection",
+        )
+        require(
+            preview.choices == intent.choices,
+            Code.INTEGRITY,
+            "proposal choices differ from the exact ready selection",
+        )
+        return candidates, trust, objects
+
     def _accept_composition(
         self, key: bytes, signed: SignedComposition
     ) -> AcceptanceReceipt:
@@ -1842,6 +1914,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             "this store profile does not admit composed acceptance",
         )
         intent = signed.intent
+        parent = intent.parent
         wire = signed.encode()
         record = RecordId(hashlib.sha256(wire).digest())
         result = VerifiedBasis(
@@ -1853,25 +1926,10 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 if self._replay_acceptance(db, key, wire, result, intent.selected):
                     store._seal()
                     return AcceptanceReceipt(result, replayed=True)
-                parent, candidates, trust = _selection(
-                    db, store.repository, intent.selected
-                )
-                self._require_sole_head(db, parent.record)
-                history = _selection_history(db, store, parent, candidates)
-            if parent != intent.parent:
-                raise StoreError("Stale", "reference branch advanced")
-            trust.bundle.admission_key(intent.epoch, intent.author, Permission.BRANCH)
-            signer = trust.bundle.admission_key(
-                intent.epoch, intent.author, Permission.ACCEPT
+            candidates, trust, objects = self._qualify_composition(
+                intent, signed.signature
             )
-            verify_ed25519(signer, intent.signing_bytes(), signed.signature)
-            preview, objects = _compose_exact(store, parent, candidates, trust, history)
-            require(
-                preview.state is not None and preview.state == intent.result,
-                Code.INTEGRITY,
-                "signed result differs from the exact ready selection",
-            )
-            guard = self._prepare_composition_review(preview, candidates, trust)
+            guard = self._prepare_composition_review(intent, candidates, trust)
             require(
                 guard.context == intent.review_context,
                 Code.INTEGRITY,

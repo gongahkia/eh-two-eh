@@ -1,46 +1,19 @@
 """Canonical authorizations for joining an exact set of accepted heads."""
 
-import hashlib
 from dataclasses import dataclass
 
-from . import codec, content
+from . import codec, content, reference_conflict
 from .authority_bundle import EpochId
 from .composition import Path, valid_path
 from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId, SnapshotId
-from .normalization import Context, OriginKey
 from .reference_composition import LIMITS
 
 _DOMAIN = b"yeokcham/reference/reconcile/v2\0"
 _REVIEWED_DOMAIN = b"yeokcham/reference/reconcile-reviewed/v2\0"
-_CONTEXT = b"yeokcham/reference/reconcile-context/v2\0"
 MAX_RECONCILE_BYTES = 65536
-MAX_CHOICES = 64
-
-
-def context_id(context: Context) -> RecordId:
-    def origin(key: OriginKey) -> list[codec.Value]:
-        return [
-            None if key.record is None else key.record.raw,
-            key.slot,
-            list(key.path),
-        ]
-
-    def paths(entries: tuple[tuple[Path, OriginKey], ...]) -> list[codec.Value]:
-        return [[list(path), origin(key)] for path, key in entries]
-
-    body: list[codec.Value] = [
-        list(context.path),
-        [record.raw for record in context.accepted],
-        [record.raw for record in context.selected],
-        [[record.raw, paths(entries)] for record, entries in context.sources],
-        [
-            [list(path), [origin(key) for key in keys]]
-            for path, keys in context.frontiers
-        ],
-        paths(context.comparisons),
-    ]
-    return RecordId(hashlib.sha256(_CONTEXT + codec.encode(body)).digest())
+MAX_CHOICES = reference_conflict.MAX_CHOICES
+context_id = reference_conflict.context_id
 
 
 @dataclass(frozen=True)

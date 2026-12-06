@@ -2,7 +2,7 @@
 
 import hashlib
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
@@ -17,6 +17,7 @@ from .detached_store import UnknownProfile
 from .errors import Code, ContentError, require
 from .identities import RecordId, RepositoryId, SnapshotId
 from .object_files import StoreError
+from .reference_acceptance import ComposedIntent
 from .reference_composition import SelectionPreview
 from .reference_history_db import head_set
 from .reference_reconcile import ReconcileIntent
@@ -53,6 +54,7 @@ _POLICY = b"yeokcham/reference/workflow-review/v2\0"
 _REQUEST = b"yeokcham/reference/workflow-review-request/v2\0"
 _COMPOSE_REQUEST = b"yeokcham/reference/workflow-composition-review/v2\0"
 _COMPOSE_RESULT = b"yeokcham/reference/workflow-composition-review-result/v2\0"
+_RESOLUTION_REQUEST = b"yeokcham/reference/workflow-proposal-resolution-review/v2\0"
 DecisionRows = tuple[tuple[bytes, bytes, bytes, bytes, bytes, bytes], ...]
 
 
@@ -276,10 +278,13 @@ class _ReviewTarget:
     request: RecordId
     version: RecordId
     authors: tuple[bytes, ...]
+    minimum_approvals: int = 0
 
     def subject(self, policy: RequiredReview) -> ReviewSubject:
         members = dict(policy.roster.devices)
-        if policy.approvals and any(key not in members for key in self.authors):
+        if (policy.approvals or self.minimum_approvals) and any(
+            key not in members for key in self.authors
+        ):
             raise InactiveReviewAuthor
         return ReviewSubject(
             self.request,
@@ -346,6 +351,26 @@ def _composed_review_target(
         request,
         version,
         tuple(candidate.intent.author for candidate in candidates),
+    )
+
+
+def _accepted_composition_target(
+    intent: ComposedIntent, candidates: tuple[SignedCandidate, ...]
+) -> _ReviewTarget:
+    if not intent.choices:
+        return _composed_review_target(
+            intent.parent, intent.selected, intent.result, candidates
+        )
+    wire = replace(intent, review_context=None).signing_bytes()
+    request = RecordId(hashlib.sha256(_RESOLUTION_REQUEST + wire).digest())
+    return _ReviewTarget(
+        intent.parent.repository,
+        request,
+        RecordId(
+            hashlib.sha256(_COMPOSE_RESULT + request.raw + intent.result.raw).digest()
+        ),
+        (intent.author, *(candidate.intent.author for candidate in candidates)),
+        minimum_approvals=1,
     )
 
 
@@ -526,12 +551,21 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
         *,
         selected: tuple[RecordId, ...] | None = None,
         reconciliation: ReconcileIntent | None = None,
+        resolution: ComposedIntent | None = None,
     ) -> RecordId:
         store = self._metadata
         with store._reader():
-            if reconciliation is not None:
-                if selected is not None:
-                    raise ValueError("review requires one target")
+            if (
+                sum(
+                    target is not None
+                    for target in (reconciliation, resolution, selected)
+                )
+                > 1
+            ):
+                raise ValueError("review requires one target")
+            if resolution is not None:
+                current, target, trust = self._resolution_review_inputs(resolution)
+            elif reconciliation is not None:
                 current, target, trust = self._reconciliation_review_inputs(
                     reconciliation
                 )
@@ -552,6 +586,12 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             fact = verify_review_statement(
                 statement, signature, verified_roster=policy.roster, expected=subject
             )
+            if resolution is not None and fact.kind is DecisionKind.APPROVE:
+                require(
+                    fact.principal not in subject.authors,
+                    Code.INVALID_CONTENT,
+                    "resolution approval requires an independent reviewer",
+                )
             if not any(previous[0] == fact.identity.raw for previous in rows):
                 self._assessment(target, policy, trust.bundle, rows, pending=fact)
             with store._transaction("workflow-review") as db:
@@ -566,6 +606,8 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                     and head_set(db, current.record, peer=True) != reconciliation.heads
                 ):
                     raise StoreError("Stale", "reviewed heads changed")
+                if resolution is not None:
+                    self._require_sole_head(db, current.record)
                 result = db.execute(
                     "SELECT wire,signature FROM workflow_review WHERE id=?",
                     (fact.identity.raw,),
@@ -587,6 +629,39 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
                         "InvalidStore", "stored review identity has different bytes"
                     )
             return fact.identity
+
+    def _resolution_review_inputs(
+        self, intent: ComposedIntent
+    ) -> tuple[VerifiedBasis, _ReviewTarget, _Trust]:
+        require(
+            bool(intent.choices) and intent.review_context is None,
+            Code.INVALID_CONTENT,
+            "review requires an unsigned proposal resolution",
+        )
+        candidates, trust, _ = self._qualify_composition(intent)
+        return intent.parent, _accepted_composition_target(intent, candidates), trust
+
+    def resolution_review(
+        self, intent: ComposedIntent
+    ) -> tuple[ReviewSubject, ReviewRoster, RecordId | None]:
+        store = self._metadata
+        with store._reader():
+            current, target, trust = self._resolution_review_inputs(intent)
+            with store._connection(read_only=False) as db:
+                db.execute("BEGIN")
+                _check_generation(db, trust.generation)
+                if _accepted(db, store.repository) != current:
+                    raise StoreError("Stale", "resolution parent advanced")
+                self._require_sole_head(db, current.record)
+                policy = self._policy(db, trust)
+                subject = target.subject(policy)
+                rows = self._decisions(db, subject)
+                context = (
+                    self._review_guard(policy, rows, _version(db)).context
+                    if self._assessment(target, policy, trust.bundle, rows)
+                    else None
+                )
+        return subject, policy.roster, context
 
     def _reconciliation_review_inputs(
         self, intent: ReconcileIntent
@@ -659,7 +734,7 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
             decisions.append(pending)
         return assess_reviews(
             current=current,
-            required_counts=(policy.approvals,),
+            required_counts=(max(policy.approvals, target.minimum_approvals),),
             members=frozenset(principal for _, principal in policy.roster.devices),
             decisions=tuple(decisions),
         ).eligible
@@ -671,11 +746,13 @@ class ReviewWorkflowStore(ArchiveWorkflowStore):
 
     def _prepare_composition_review(
         self,
-        preview: SelectionPreview,
+        intent: ComposedIntent,
         candidates: tuple[SignedCandidate, ...],
         trust: _Trust,
     ) -> _ReviewGuard:
-        return self._required_review(_composed_target(preview, candidates), trust)
+        return self._required_review(
+            _accepted_composition_target(intent, candidates), trust
+        )
 
     def _required_review(self, target: _ReviewTarget, trust: _Trust) -> _ReviewGuard:
         with self._metadata._connection(read_only=False) as db:

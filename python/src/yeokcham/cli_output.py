@@ -587,7 +587,11 @@ def human(
             )
             merge_limit = cast(Fields, result.get("merge_limit", {}))
             if selection_conflict:
-                yield "Selected revisions conflict and cannot be accepted together."
+                yield (
+                    "Selected revisions have unresolved conflicts."
+                    if result.get("resolution_available")
+                    else "Selected revisions conflict and cannot be accepted together."
+                )
             elif merge_limit:
                 limit_path = os.fsdecode(
                     b"/".join(
@@ -601,6 +605,10 @@ def human(
                 yield from terminal.wrap(
                     f"Automatic merging checks up to {merge_limit['limit']} per path."
                 )
+            elif result["status"] == "ProposalPrepared" and result.get(
+                "resolution_choices"
+            ):
+                yield "Resolution proposal prepared."
             elif (
                 result["status"] == "ReviewRequired"
                 or result.get("review_status") == "ReviewRequired"
@@ -655,6 +663,9 @@ def human(
                         label = "Proposed line" if field == "selected" else "Line"
                         yield from terminal.wrap(f"{label} in {path_label}  {proposed}")
             sources = cast(list[list[str]], result.get("conflict_sources", []))
+            for choice in _rows(result.get("resolution_choices", [])):
+                yield from terminal.wrap("Chosen revision for " + _safe(choice["path"]))
+                yield from _identity("Revision", choice["record"], terminal)
             for index, conflict in enumerate(
                 cast(list[list[str] | Fields], result.get("conflicts", []))
             ):
@@ -676,6 +687,8 @@ def human(
                     else "Run yeokcham-v2 preview RECORD for each revision to compare its changes."
                 )
                 yield from terminal.wrap(guidance)
+                if result.get("resolution_available"):
+                    yield "Repeat preview with --choose PATH=RECORD for each conflict you want to resolve."
                 yield from terminal.wrap(
                     "Select compatible revisions or share a revised proposal."
                 )
@@ -696,6 +709,14 @@ def human(
                 )
                 if result.get("reconciliation"):
                     yield "Have a different team member run yeokcham-v2 review approve --reconcile FILE with their signing key."
+                elif result.get("resolution_choices"):
+                    yield "Have an independent reviewer inspect with preview --resolution FILE and approve with review approve --resolution FILE."
+            elif (
+                result.get("resolution_choices")
+                and not result.get("review_request")
+                and not selection_conflict
+            ):
+                yield "Add --author KEY --write-proposal FILE to prepare the resolution for review."
             if result.get("signing_bytes_hex") and not result.get("intent_file"):
                 yield "Use --write-intent FILE to keep this exact preview for acceptance."
         case "team":

@@ -9,9 +9,10 @@ from .candidate_reference import BasisKind, SignedCandidate, VerifiedBasis
 from .composition import Node, Path, Tree
 from .errors import Code, require
 from .identities import RecordId, SnapshotId, StoredObjectId
-from .normalization import Fact, Result, normalize
+from .normalization import Fact, Resolution, Result, normalize
 from .normalization_budget import Limits
 from .public_projection import _assemble
+from .reference_conflict import MAX_CHOICES, ProposalChoice, context_id
 
 LIMITS = Limits()
 
@@ -25,6 +26,7 @@ class SelectionPreview:
     changes: tuple[Path, ...] = ()
     signing_keys: tuple[tuple[RecordId, bytes], ...] = ()
     conflict_lines: tuple[tuple[RecordId, Path, str], ...] = ()
+    choices: tuple[ProposalChoice, ...] = ()
 
 
 def exact_selection(selected: tuple[RecordId, ...]) -> tuple[RecordId, ...]:
@@ -188,6 +190,39 @@ def finish_selection(
         if base.get(path) != final.get(path)
     )
     return SelectionPreview(parent, selected, result, state, changed), objects
+
+
+def selection_resolutions(
+    result: Result,
+    parent: RecordId,
+    choices: tuple[tuple[Path, RecordId], ...],
+) -> tuple[tuple[ProposalChoice, ...], tuple[Resolution, ...]]:
+    require(
+        len(choices) <= MAX_CHOICES
+        and len({path for path, _ in choices}) == len(choices),
+        Code.INVALID_CONTENT,
+        "duplicate or over-budget proposal choices",
+    )
+    contexts = {context.path: context for context in result.conflicts}
+    exact = []
+    resolutions = []
+    for path, record in sorted(choices):
+        context = contexts.get(path)
+        require(
+            context is not None and record in context.selected,
+            Code.INVALID_CONTENT,
+            "choice must name an exact conflict path and a selected proposal",
+        )
+        assert context is not None
+        sources = dict(context.sources)
+        require(
+            sources[record] != sources[parent],
+            Code.INVALID_CONTENT,
+            "chosen proposal has no variant at the conflict path",
+        )
+        exact.append(ProposalChoice(path, record, context_id(context)))
+        resolutions.append(Resolution(context, choose=record))
+    return tuple(exact), tuple(resolutions)
 
 
 def _short_conflict_lines(

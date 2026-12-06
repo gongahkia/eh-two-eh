@@ -469,19 +469,40 @@ context. If any of these changed, inspect a fresh preview and use a new filename
 If selected revisions conflict, the preview lists the affected paths and
 the related revisions. Short, single-line text alternatives appear beside
 the revisions that propose them. Preview the records individually to
-compare their changes. Review and accept one revision or a compatible
-subset. Automatic merging examines up to six competing changes per path.
-A wider selection names the path that needs a smaller selection. Independent
-changes on other paths can still be reviewed together. If you need edits
-from multiple competing versions of the same file, combine the intended edits
-in a checkout of the current accepted base, save privately, and share the
-result as a new revision for review.
+compare their changes. Automatic merging examines up to six competing
+changes per path. A wider selection names the path that needs a smaller
+selection.
 Acceptance advances the accepted shared history and leaves the reviewer's
 working files and private Saves in place. Run `checkout RECORD DIRECTORY`
 from a managed checkout to open an accepted record already verified in that
 Store. To give another Store the accepted version, run `invite` from the
 accepting workspace and give the recipient the offer and trust reference
 to use with `clone`.
+
+### Resolve conflicts between signed proposals
+
+Run `preview FIRST SECOND` to find the conflicting paths and related revisions.
+Repeat `--choose PATH=RECORD` for each conflict, using the full ID of the signed
+revision whose version should appear at that path. A directory conflict takes
+the chosen subtree. The preview combines the other compatible changes from
+the selected revisions.
+
+```sh
+yeokcham-v2 preview "$FIRST" "$SECOND" --choose "schedule.txt=$FIRST" \
+  --author "$ACCEPTOR" --write-proposal ../resolution.proposal
+yeokcham-v2 preview --resolution ../resolution.proposal
+yeokcham-v2 review approve --resolution ../resolution.proposal \
+  --author "$INDEPENDENT_REVIEWER" --signer-socket "$REVIEW_SOCKET"
+yeokcham-v2 preview --resolution ../resolution.proposal --write-intent ../resolution.intent
+yeokcham-v2 accept ../resolution.intent --signer-socket "$ACCEPT_SOCKET" --key resolve-schedule
+```
+
+The approval covers the exact revisions, choices and resolved result. At least
+one independent reviewer must approve. The resolution author and the source
+authors cannot count toward this requirement. If the parent or your choices
+change, prepare and review a new resolution. To combine competing edits within
+the same file, save the combined content privately and share it as a new
+revision for review.
 
 ### Correct an accepted change
 
