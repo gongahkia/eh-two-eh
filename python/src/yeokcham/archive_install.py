@@ -27,7 +27,7 @@ from .identities import (
 )
 from .object_files import check_runtime, checked_path
 from .observation import _binding, _components, _fd, _recheck_binding
-from .private_store import CaptureResult, _arguments
+from .private_store import CaptureResult, _arguments, _key
 from .reference_history import (
     HistoryControl,
     HistoryGraph,
@@ -451,21 +451,26 @@ def install_archive_history(
                     store.register_workspace(space.workspace)
                 for item in history.requests:
                     _install_drafts(store, drafts.pop(item.before, []))
-                    if item.result is None:
-                        with store._writer(item.before.workspace):
-                            store._publish(item.snapshot, objects.get)
+                    _key(item.key)
+                    with store._writer(item.before.workspace):
+                        if item.result is None:
+                            store._publish(
+                                item.snapshot, objects.get, reuse_existing=True
+                            )
                             with store._transaction("pending") as db:
                                 store._insert_pending(
                                     db, item.before, item.key, item.snapshot
                                 )
-                        continue
-                    result = store.append_capture(
-                        item.before.workspace,
-                        item.snapshot,
-                        objects.get,
-                        expected=item.before,
-                        key=item.key,
-                    )
+                            continue
+                        result = store._append_capture_locked(
+                            item.before.workspace,
+                            item.snapshot,
+                            objects.get,
+                            expected=item.before,
+                            key=item.key,
+                            # Adjacent Saves often share most of their immutable frames.
+                            reuse_existing=True,
+                        )
                     require(
                         result == item.result,
                         Code.INTEGRITY,
