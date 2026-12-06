@@ -527,6 +527,74 @@ Save 0 of each restored checkout, checked an early-to-late route change,
 and identified the excluded Save from the archive receipt. The local
 lookup now reports an absent Save separately from a mismatched State.
 
+## Live status, interrupted recovery and forward correction
+
+Four alternating samples per version compared the same working tree and
+private State on the qualified host. Live `status` still scans the tree and
+rechecks the native binding. It now computes the comparison without writing
+the observed objects to a temporary spool. Working `diff` retains the frames
+for displaying changes. `status --recorded` explicitly leaves the files
+unchecked.
+
+| Live comparison fixture | Baseline median elapsed | Updated median elapsed |
+| --- | ---: | ---: |
+| Warm 27-file, 1.50 MiB collaboration checkout | 5.91 s | 3.06 s |
+| Warm 10,000-file, 100 MiB private checkout | 7.83 s | 6.49 s |
+
+Host load varied during these runs. Process CPU medians also fell from
+5.82 to 2.99 seconds and from 7.71 to 6.25 seconds respectively. All
+samples reported clean working files at the same fixture-specific State.
+These timings measure foreground `status`. Automatic Save latency has a
+separate qualification.
+
+A cold guest clone used one TLS connection for all 107 requests. Its
+baseline took 17.57 seconds and opened a connection for every request.
+The updated clone took 14.80 seconds on the same 98-file invitation. Receipt
+of the next invitation fell from 6.36 to 5.11 seconds in the paired run.
+Warm checkout took about 25 seconds in each version. In the interrupted
+trial, the retry fetched the partial object again and reused the completed
+object. A blind recipient verified a change from Dock 2 to Dock 7 and kept
+an unsaved reminder in the original checkout. A fresh reader distinguished
+the checkout and publication base from the older local review selection using
+the updated `status` and confirmed the target with the `catch-up` preview.
+[Transfer test](../../../python/tests/test_reference_peer.py)
+
+The guest installing the 1,000-Save archive lost power after reporting
+request 500. After a new kernel boot, repeating the same command reused
+504 staged requests and completed verification in 200 seconds. All 1,000
+original Save references matched, and four milestone checkouts matched their
+independent Git manifests. While that installation was still in progress,
+a separate local state recovered Save 499 in 9 seconds and verified its
+checkout in 12 seconds total. A blind backup operator also recovered an
+exact private Save in a fresh Store and verified that the unsaved note stayed
+in the original checkout. Backup commands now accept an OpenSSH `.pub` file
+directly as the trusted receipt key.
+[Recovery workflow](../CLI_WORKFLOWS.md#recover-on-a-fresh-device) ·
+[Interrupted recovery test](../../../python/tests/test_cli_backup.py)
+
+The enabled systemd user unit started after two real kernel reboots in a
+separate qualified guest. On the first boot it verified the original volume
+and workspace and captured the exact offline edit as Save 1. The second
+reboot and a same-boot service restart kept the same Save history. The guest
+started a delegated systemd user manager as a boot service. A desktop login
+session still needs an independent pilot.
+[Rebind tests](../../../python/tests/test_managed_rebind.py)
+
+The forward-correction trial opened the verified accepted records before
+the mistake, after the mistake, and after a teammate's follow-up. `carry`
+merged a disjoint edit on the same file and stopped for an overlapping
+delivery edit. A fresh reviewed publication corrected the files. A new
+clone verified the corrected content and the original published patch, and
+the original acceptance and review proofs remained byte-identical.
+A blind drafter prepared the correction for the signing operator. The final
+recipient saw the restored opening, the teammate's ending and handoff,
+and the corrected delivery time with the warehouse confirmation retained.
+The drafter initially supplied an exact Save reference to `share`. The
+command now accepts that reference, and an independent replay with the
+same request key returned the same publication reference byte for byte.
+[Correction workflow](../CLI_WORKFLOWS.md#correct-an-accepted-change) ·
+[Correction test](../../../python/tests/test_team_correction.py)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
