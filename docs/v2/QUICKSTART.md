@@ -64,7 +64,9 @@ To hand off work, give the next person or agent the **Reference** printed by
 `yeokcham-v2 diff REFERENCE` to compare it with its exact starting point,
 then `yeokcham-v2 attach ../next --from REFERENCE` to work in a separate
 directory. The new Space starts from the Save you handed off. Any later
-work in your directory stays there. For another device, use the
+work in your directory stays there. To move a private Save to a device you
+own, follow [private exchange across offline devices](CLI_WORKFLOWS.md#continue-private-work-across-two-offline-devices).
+To share selected changes with a teammate, follow the
 [two-peer setup, sharing and review walkthrough](CLI_WORKFLOWS.md#set-up-the-first-two-peers).
 
 Use `--json` for versioned results and exact references in scripts. Keep

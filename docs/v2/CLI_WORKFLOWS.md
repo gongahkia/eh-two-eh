@@ -124,6 +124,14 @@ after restoring the recipient Store's SQLite history from a backup. The
 restored Save retains its original reference and signer. Replay the original
 transfer to restore the separately held signed origin statement.
 
+If a private command reports an invalid path or cannot find the Store, check
+`XDG_STATE_HOME` in that device's shell. Use the same state directory that
+was active at `init`. The default is `~/.local/state` when the variable is
+unset. A custom state directory needs an absolute path under `/home` on
+the qualified filesystem. Enter its canonical path with every `..`
+component and symlink resolved. For an existing custom state directory,
+`realpath -e /home/USER/STATE` prints the canonical path to use.
+
 ### Carry selected private edits onto a newer version
 
 Save the private edits and keep the exact **Reference** from `save` or
