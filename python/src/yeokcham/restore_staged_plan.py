@@ -51,6 +51,10 @@ class StagedPlanId(Identity):
     pass
 
 
+class StalePreimage(ContentError):
+    pass
+
+
 @dataclass(frozen=True)
 class StageInputs:
     operation: RestoreOperation
@@ -402,7 +406,7 @@ def build_plan(
     historical: StagedRestore | None = None,
 ) -> StagedRestore:
     if live.snapshot != inputs.checkpoint.working:
-        raise ContentError(
+        raise StalePreimage(
             Code.INVALID_CONTENT, "working State changed since retention"
         )
     if staged.snapshot != stage_snapshot(paths):
@@ -417,7 +421,7 @@ def build_plan(
             historical.observation, compact=inputs.compact_observation
         )
         if proof[:6] != previous[:6] or proof[9:] != previous[9:]:
-            raise ContentError(
+            raise StalePreimage(
                 Code.INTEGRITY, "live preimage identity or attributes changed"
             )
         proof[6:9] = previous[6:9]

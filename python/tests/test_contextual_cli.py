@@ -353,6 +353,120 @@ def test_stale_restore_confirmation_offers_a_fresh_preview(tmp_path):
     )
 
 
+def test_scoped_restore_preserves_unsaved_files_and_replays(tmp_path):
+    work, nested, state = project(tmp_path)
+    binary = nested / "program"
+    binary.write_bytes(b"\x00\xfforiginal")
+    binary.chmod(0o700)
+    link = nested / "link"
+    link.symlink_to("program")
+    original = result(work, state, "init")
+    binary.unlink()
+    link.unlink()
+    link.write_bytes(b"ordinary file")
+    current = result(work, state, "save")
+    story = work / "story"
+    unrelated = work / "new"
+    story.write_bytes(b"unsaved edit")
+    unrelated.write_bytes(b"unsaved new file")
+    story_stat, unrelated_stat = story.stat(), unrelated.stat()
+
+    preview_args = ("restore", "0", "--path", "nested/program", "--path", "nested/link")
+    old = result(nested, state, *preview_args, "--key", "scoped-old")
+    assert old["target_state"] == original["state"]
+    assert old["paths"] == ["nested/link", "nested/program"]
+    assert old["actions"] == [
+        {"path": "nested/link", "kind": "exchange"},
+        {"path": "nested/program", "kind": "install"},
+    ]
+    assert old == result(nested, state, *preview_args, "--key", "scoped-old")
+    wrong = invoke(
+        nested,
+        state,
+        "restore",
+        "0",
+        "--path",
+        "story",
+        "--key",
+        "scoped-old",
+        "--json",
+        code=1,
+    )
+    assert json.loads(wrong.stderr)["code"] == "RequestMismatch"
+    assert not binary.exists() and not link.is_symlink()
+
+    link.write_bytes(b"later unrecorded edit")
+    stale = invoke(
+        nested,
+        state,
+        "restore",
+        "--key",
+        "scoped-old",
+        "--confirm",
+        old["confirm"],
+        code=1,
+    )
+    assert b"--path nested/link --path nested/program" in stale.stderr
+    assert not binary.exists() and link.read_bytes() == b"later unrecorded edit"
+    assert result(work, state, "history")["cursor"] == current["save"]
+
+    fresh = result(nested, state, *preview_args, "--key", "scoped-new")
+    assert fresh["confirm"] != old["confirm"]
+    confirmation = ("restore", "--key", "scoped-new", "--confirm", fresh["confirm"])
+    done = result(nested, state, *confirmation)
+    assert done["status"] == "Done" and done["result_state"] == fresh["result_state"]
+    assert binary.read_bytes() == b"\x00\xfforiginal" and binary.stat().st_mode & 0o100
+    assert os.readlink(link) == "program"
+    assert story.read_bytes() == b"unsaved edit" and story.stat() == story_stat
+    assert (
+        unrelated.read_bytes() == b"unsaved new file"
+        and unrelated.stat() == unrelated_stat
+    )
+    assert result(work, state, "history")["cursor"] == current["save"]
+    changes = result(work, state, "diff")["changes"]
+    assert {row["path"] for row in changes} == {
+        "new",
+        "story",
+        "nested/link",
+        "nested/program",
+    }
+    result(work, state, "save")
+    assert result(nested, state, *confirmation) == done
+
+    entire = result(work, state, "restore", "0", "--key", "full-after-scoped")
+    final = result(
+        work,
+        state,
+        "restore",
+        "--key",
+        "full-after-scoped",
+        "--confirm",
+        entire["confirm"],
+    )
+    assert final["status"] == "Done" and result(work, state, "history")["cursor"] == 0
+
+
+def test_scoped_restore_rejects_unsafe_selection(tmp_path):
+    work, nested, state = project(tmp_path)
+    (nested / "old").write_bytes(b"before")
+    result(work, state, "init")
+    (nested / "old").unlink()
+    nested.rmdir()
+    nested.symlink_to(work)
+    for arguments, message in (
+        (("--path", "../story"), b"relative byte path"),
+        (("--path", ".yeokcham-v2/attachment.cbor"), b"outside reserved"),
+        (("--path", "story", "--path", "story"), b"overlap or repeat"),
+        (("--path", "nested/old"), b"existing working directory"),
+        (("--path", "nested"), b"file or symlink in the historical Save"),
+        (("--path", "gone"), b"file or symlink in the historical Save"),
+    ):
+        error = invoke(work, state, "restore", "0", *arguments, "--json", code=1)
+        assert message in error.stderr
+    assert os.readlink(nested) == str(work)
+    assert (work / "story").read_bytes() == b"first\n"
+
+
 def test_exact_handoff_after_sender_dies_with_later_work(tmp_path):
     import select
 

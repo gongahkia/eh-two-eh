@@ -85,6 +85,7 @@ def _read_committed(
             raise StoreError("InvalidStore", "Committed operation lacks its result")
         return None
     intent = op.plan.intent
+    selected, selected_state = intent.committed_cursor
     reserved = context.prepared.reserved_sequence
     if (
         materialized is None
@@ -95,8 +96,8 @@ def _read_committed(
             materialized.digest,
             intent.workspace.raw,
             op.plan.key,
-            intent.target.sequence,
-            intent.target_state.raw,
+            selected.sequence,
+            selected_state.raw,
             reserved,
             intent.version + 1,
         )
@@ -109,7 +110,7 @@ def _read_committed(
         raise StoreError(
             "InvalidStore", "restore result lacks the original switch event"
         )
-    target = metadata._capture(db, intent.target)
+    target = metadata._capture(db, selected)
     safety = None
     if reserved is not None:
         safety = metadata._capture(db, CaptureId(intent.workspace, reserved))
@@ -246,6 +247,7 @@ class RestoreCommittedStore(RestoreMaterializedStore):
 
             assert proof is not None
             intent = current.plan.intent
+            selected, selected_state = intent.committed_cursor
             outcome = _event(context, OperationAction.COMMIT, OperationPhase.COMMITTED)
             if intent.version == MAX_SEQUENCE:
                 raise StoreError("Exhausted", "Space version exhausted")
@@ -269,8 +271,8 @@ class RestoreCommittedStore(RestoreMaterializedStore):
                             proof.digest,
                             space.raw,
                             key,
-                            intent.target.sequence,
-                            intent.target_state.raw,
+                            selected.sequence,
+                            selected_state.raw,
                             context.prepared.reserved_sequence,
                             intent.version + 1,
                         ),

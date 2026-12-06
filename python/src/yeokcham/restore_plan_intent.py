@@ -11,6 +11,7 @@ from .identities import CaptureId, Identity, RepositoryId, SnapshotId, Workspace
 MAX_INTENT_BYTES = 512
 _DOMAIN = b"yeokcham/restore-plan-intent/v1\0"
 _REBOUND_DOMAIN = b"yeokcham/restore-plan-intent/v2\0"
+_SELECTED_DOMAIN = b"yeokcham/restore-plan-intent/v3\0"
 _TAG = 13
 _VERSION = 1
 _MAX_VERSION = 2**63 - 1
@@ -48,6 +49,7 @@ class RestorePlanIntent:
     target: CaptureId
     target_state: SnapshotId
     rebind: bytes | None = None
+    selection: bytes | None = None
 
     def __post_init__(self) -> None:
         require(
@@ -74,20 +76,38 @@ class RestorePlanIntent:
             _counter(self.next_sequence, _MAX_SEQUENCE)
         if self.rebind is not None:
             _raw(self.rebind, 32)
+        if self.selection is not None:
+            _raw(self.selection, 32)
 
     @property
     def workspace(self) -> WorkspaceId:
         return self.source.workspace
 
     @property
+    def committed_cursor(self) -> tuple[CaptureId, SnapshotId]:
+        if self.selection is not None:
+            return self.source, self.source_state
+        return self.target, self.target_state
+
+    @property
     def identity(self) -> RestorePlanIntentId:
-        domain = _DOMAIN if self.rebind is None else _REBOUND_DOMAIN
+        domain = {
+            1: _DOMAIN,
+            2: _REBOUND_DOMAIN,
+            3: _SELECTED_DOMAIN,
+        }[self._wire_version]
         return RestorePlanIntentId(hashlib.sha256(domain + self.encode()).digest())
+
+    @property
+    def _wire_version(self) -> int:
+        if self.selection is not None:
+            return 3
+        return _VERSION if self.rebind is None else 2
 
     def encode(self) -> bytes:
         value: list[codec.Value] = [
             _TAG,
-            _VERSION if self.rebind is None else 2,
+            self._wire_version,
             self.repository.raw,
             self.workspace.raw,
             self.attachment_claim,
@@ -100,14 +120,16 @@ class RestorePlanIntent:
             self.target.sequence,
             self.target_state.raw,
         ]
-        if self.rebind is not None:
+        if self._wire_version >= 2:
             value.append(self.rebind)
+        if self.selection is not None:
+            value.append(self.selection)
         return codec.encode(value)
 
     @classmethod
     def decode(cls, raw: bytes) -> Self:
-        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=15, max_depth=2)
-        if type(value) is not list or len(value) not in (13, 14):
+        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=16, max_depth=2)
+        if type(value) is not list or len(value) not in (13, 14, 15):
             raise ContentError(Code.INVALID_ENCODING, "restore intent array shape")
         (
             tag,
@@ -128,7 +150,7 @@ class RestorePlanIntent:
             type(tag) is int
             and tag == _TAG
             and type(version) is int
-            and version == (_VERSION if len(value) == 13 else 2),
+            and version == len(value) - 12,
             Code.UNSUPPORTED,
             "restore intent kind or version",
         )
@@ -146,7 +168,10 @@ class RestorePlanIntent:
             else _counter(next_sequence, _MAX_SEQUENCE),
             target=CaptureId(workspace, _counter(target, _MAX_SEQUENCE)),
             target_state=SnapshotId(_raw(target_state, 32)),
-            rebind=None if len(value) == 13 else _raw(value[13], 32),
+            rebind=None
+            if len(value) == 13 or value[13] is None
+            else _raw(value[13], 32),
+            selection=None if len(value) < 15 else _raw(value[14], 32),
         )
         require(intent.encode() == raw, Code.NONCANONICAL, "restore intent bytes")
         return intent

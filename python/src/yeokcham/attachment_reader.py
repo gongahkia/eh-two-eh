@@ -10,7 +10,13 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from . import _attachment_linux, attachment_schema, content, detached_schema
+from . import (
+    _attachment_linux,
+    attachment_schema,
+    content,
+    detached_schema,
+    restore_selection_schema,
+)
 from ._attachment_linux import Placement
 from .attachment_control import AttachmentClaim, AttachmentSeal
 from .detached_store import (
@@ -123,7 +129,9 @@ class _AttachmentMetadata(DetachedStore):
         return rows == self._expected_schema()
 
     def _check_profile(self, db: sqlite3.Connection) -> None:
-        if not self._known_schema(tuple(schema_rows(db))):
+        if not self._known_schema(
+            restore_selection_schema.base_schema(tuple(schema_rows(db)))
+        ):
             raise StoreError("InvalidStore", "unrecognized attachment metadata schema")
         if db.execute("SELECT * FROM repository").fetchall() != [
             (1, self.repository.raw, self.profile)

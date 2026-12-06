@@ -291,7 +291,12 @@ def _render_changes(result: Fields, terminal: Terminal) -> Iterator[str]:
 
 def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
     target = f"Save #{result['target']}"
-    yield terminal.paint(f"Restore {target} preview", "1;36")
+    title = (
+        f"Restore selected files from {target}"
+        if result.get("paths")
+        else f"Restore {target} preview"
+    )
+    yield terminal.paint(title, "1;36")
     if result["actions"]:
         for row in _rows(result["actions"]):
             path = _safe(row["path"])
@@ -450,7 +455,10 @@ def human(
         case "restore-plan":
             yield from _restore_preview(result, space, terminal)
         case "restore-status":
-            yield f"Restore to Save #{result['target_save']} · {result['status']}"
+            if result.get("paths"):
+                yield f"Restore selected files from Save #{result['target_save']} · {result['status']}"
+            else:
+                yield f"Restore to Save #{result['target_save']} · {result['status']}"
             yield from _identity("Target snapshot", result["target_state"], terminal)
             yield from _identity(
                 f"Snapshot at private Save #{result['source_save']} before restore",
@@ -527,6 +535,11 @@ def human(
                     str(result["key_hex"]),
                 ]
             )
+        case "restore" if result.get("paths") and result["status"] == "Done":
+            yield terminal.paint(
+                f"Restored selected files from Save #{result['target_save']}.", "1;36"
+            )
+            yield f"Private Save #{result['source_save']} remains current."
         case "save":
             message = (
                 f"Saved privately as #{result['save']}."

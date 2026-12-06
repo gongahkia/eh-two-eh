@@ -306,6 +306,14 @@ def _parser(
         key=True,
     )
     preview.add_argument("--save", required=True, type=int)
+    preview.add_argument(
+        "--path",
+        dest="restore_paths",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="select a Space-relative file or symlink (repeat to select multiple paths)",
+    )
     restore = command(
         "restore",
         "preview or confirm an exact restore"
@@ -316,6 +324,14 @@ def _parser(
     )
     if not explicit:
         restore.add_argument("save", metavar="SAVE", nargs="?", type=int)
+        restore.add_argument(
+            "--path",
+            dest="restore_paths",
+            action="append",
+            default=[],
+            metavar="FILE",
+            help="select a Space-relative file or symlink (repeat to select multiple paths)",
+        )
     restore.add_argument("--confirm", required=explicit, type=StagedPlanId.from_hex)
     command("restore-status", "inspect a restore by its original key", key=True)
 
@@ -574,6 +590,7 @@ def _restore_plan(
     key: bytes,
     target: CaptureId,
     *,
+    paths: tuple[tuple[bytes, ...], ...] = (),
     detailed: bool = False,
 ) -> JsonLine:
     prior = reader.inspect_plan(space, key)
@@ -585,7 +602,7 @@ def _restore_plan(
             or attachment.seal is None
         ):
             raise StoreError("RecoveryRequired", "restore needs an active attachment")
-        store.record_plan(
+        prior = store.record_plan(
             expected=reader.workspace(space),
             attachment=AttachmentReceipt(
                 attachment.claim.identity, attachment.seal.identity
@@ -593,10 +610,12 @@ def _restore_plan(
             target=target,
             target_state=_capture_state(reader, target),
             key=key,
+            paths=paths,
         )
-    elif prior.intent.target != target:
+    elif (prior.intent.target, prior.paths) != (target, tuple(sorted(paths))):
         raise StoreError(
-            "RequestMismatch", "original restore key targets a different Save"
+            "RequestMismatch",
+            "original restore key targets a different Save or path selection",
         )
     operation = store.start_operation(space, key=key)
     checkpoint = hashlib.sha256(b"yeokcham-v2/restore-checkpoint\0" + key).digest()
@@ -628,6 +647,8 @@ def _restore_plan(
             for action in (decode_action(staged, operation.identity, ordinal),)
         ],
     }
+    if paths:
+        result["paths"] = [os.fsdecode(b"/".join(path)) for path in sorted(paths)]
     if detailed:
         retained = reader.inspect_retention(space, key, staged.capture_key)
         if retained is None:
@@ -638,9 +659,11 @@ def _restore_plan(
             {
                 "key_hex": key.hex(),
                 "retained_working_state": retained.working.hex(),
-                "target_state": retained.target.hex(),
+                "target_state": prior.intent.target_state.hex(),
             }
         )
+        if paths:
+            result["result_state"] = retained.target.hex()
     return result
 
 
@@ -665,6 +688,10 @@ def _restore_status(
         "source_save": intent.source.sequence,
         "source_state": intent.source_state.hex(),
     }
+    if operation.plan.paths:
+        status["paths"] = [
+            os.fsdecode(b"/".join(path)) for path in operation.plan.paths
+        ]
     staged = reader.inspect_staged(intent.workspace, operation.plan.key)
     if staged is not None:
         retained = reader.inspect_retention(
@@ -676,6 +703,8 @@ def _restore_status(
             )
         status["plan"] = staged.identity.hex()
         status["retained_working_state"] = retained.working.hex()
+        if operation.plan.paths:
+            status["result_state"] = retained.target.hex()
     return status
 
 
@@ -1135,6 +1164,9 @@ def _write(
                 space,
                 key,
                 CaptureId(space, args.save),
+                paths=tuple(
+                    ignore_path(os.fsencode(path)) for path in args.restore_paths
+                ),
                 detailed=args.detailed,
             )
         case "restore":
@@ -1416,6 +1448,8 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
             parser.error("give an exact Save to preview or --confirm PLAN to apply")
         if args.confirm is not None and args.key is None:
             parser.error("--confirm requires the original --key or --key-hex")
+        if args.confirm is not None and args.restore_paths:
+            parser.error("--path requires a Save preview")
         if args.confirm is None:
             args.command = "restore-plan"
     return args
@@ -1612,10 +1646,16 @@ def main(argv: list[str] | None = None) -> int:
         message = str(failure)
         if isinstance(failure, RestorePreviewStale) and not (explicit or versioned):
             target = failure.target
+            from shlex import quote
+
+            paths = "".join(
+                f" --path {quote(os.fsdecode(b'/'.join(path)))}"
+                for path in failure.paths
+            )
             message = (
                 "The workspace changed after this restore preview. "
                 f"Run 'yeokcham-v2 restore {target.sequence} "
-                f"--space {target.workspace.hex()}' for a fresh preview."
+                f"--space {target.workspace.hex()}{paths}' for a fresh preview."
             )
         elif isinstance(failure, StoreError) and not (explicit or versioned):
             message = message.removeprefix(f"{code}: ")

@@ -33,6 +33,16 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   a preview and keep saving. If it becomes stale, run `restore SAVE` again
   to get a fresh preview and request key. Inspect an
   interrupted operation with `restore-status` and its original key.
+- `restore SAVE --path FILE` previews restoring a file or symlink from that
+  exact Save. Repeat `--path` to select up to 128 files. Use paths relative to
+  the Space root, even from a child directory. Each selected file must exist in
+  the historical Save, and its parent directories must exist in the working
+  tree. Managed metadata and ignore files are outside this scope. Follow the
+  same confirmation flow. The current Save stays selected, and the result
+  appears in the working diff alongside any unrelated unsaved changes. If
+  working files change after the preview, run it again with the same paths and
+  a fresh key. The first scoped preview upgrades the local Store schema, so
+  use a Yeokcham version with scoped restore support to open that Store.
 - An exact reference has the form `yc2:REPOSITORY:SPACE:SAVE:STATE`.
   From any directory with access to that local repository, use `diff REF`
   to compare it with its starting point and `attach DESTINATION --from REF`

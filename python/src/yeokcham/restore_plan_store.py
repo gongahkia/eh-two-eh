@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Self
 
 from . import _attachment_linux as native
-from . import restore_plan_schema
+from . import restore_plan_schema, restore_selection_schema
 from .attachment_control import AttachmentClaimId, AttachmentSealId
 from .attachment_reader import (
     AttachmentEvidence,
@@ -19,14 +19,17 @@ from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
+from .observation import RawPath
 from .private_store import CaptureResult, Resolver, _key, _workspace_id
 from .restore_plan_intent import RestorePlanIntent, RestorePlanIntentId
+from .restore_selection import decode_selection, selection_identity, selection_wire
 
 
 @dataclass(frozen=True)
 class RecordedRestorePlanIntent:
     key: bytes
     intent: RestorePlanIntent
+    paths: tuple[RawPath, ...] = ()
 
     @property
     def identity(self) -> RestorePlanIntentId:
@@ -76,6 +79,7 @@ def _lookup(
     ).fetchone()
     if row is None:
         return None
+    paths: tuple[RawPath, ...] = ()
     try:
         intent = RestorePlanIntent.decode(row[-1])
         if (
@@ -98,11 +102,21 @@ def _lookup(
             or metadata._capture(db, intent.target).snapshot != intent.target_state
         ):
             raise StoreError("InvalidStore", "restore intent ownership changed")
+        if intent.selection is not None:
+            selection = db.execute(
+                "SELECT paths FROM restore_selection WHERE intent=?", (row[0],)
+            ).fetchone()
+            if (
+                selection is None
+                or selection_identity(key, selection[0]) != intent.selection
+            ):
+                raise StoreError("InvalidStore", "restore selection binding changed")
+            paths = decode_selection(selection[0])
     except ContentError as error:
         raise StoreError(
             "InvalidStore", f"invalid stored restore intent: {error}"
         ) from error
-    return RecordedRestorePlanIntent(key, intent)
+    return RecordedRestorePlanIntent(key, intent, paths)
 
 
 def _current_intent(
@@ -112,6 +126,7 @@ def _current_intent(
     attachment: AttachmentReceipt,
     target: CaptureId,
     target_state: SnapshotId,
+    selection: bytes | None,
 ) -> tuple[RestorePlanIntent, AttachmentEvidence]:
     space = expected.workspace
     if metadata._state(db, space) != expected:
@@ -151,6 +166,7 @@ def _current_intent(
         target=target,
         target_state=target_state,
         rebind=rebind,
+        selection=selection,
     ), evidence
 
 
@@ -219,9 +235,14 @@ class RestorePlanStore(AttachmentWriter):
         target: CaptureId,
         target_state: SnapshotId,
         key: bytes,
+        paths: tuple[RawPath, ...] = (),
     ) -> RecordedRestorePlanIntent:
         """Record the exact inputs for later planning and replay them by original key."""
         _key(key)
+        raw_selection = selection_wire(paths) if paths else None
+        selection = (
+            None if raw_selection is None else selection_identity(key, raw_selection)
+        )
         if (
             type(expected) is not SpaceState
             or type(attachment) is not AttachmentReceipt
@@ -244,7 +265,13 @@ class RestorePlanStore(AttachmentWriter):
                 retained = _lookup(metadata, db, space, key)
                 if retained is None:
                     intent, evidence = _current_intent(
-                        metadata, db, expected, attachment, target, target_state
+                        metadata,
+                        db,
+                        expected,
+                        attachment,
+                        target,
+                        target_state,
+                        selection,
                     )
                     if db.execute(
                         "SELECT 1 FROM restore_plan_intent WHERE id=?",
@@ -256,7 +283,12 @@ class RestorePlanStore(AttachmentWriter):
                         )
             if retained is not None:
                 self._verify_replay(
-                    retained.intent, expected, attachment, target, target_state
+                    retained.intent,
+                    expected,
+                    attachment,
+                    target,
+                    target_state,
+                    selection,
                 )
                 with metadata._files.locked(
                     "metadata-access", exclusive=True, read_only=True
@@ -279,21 +311,28 @@ class RestorePlanStore(AttachmentWriter):
             projection = _projection(intent)
             with metadata._transaction("restore-plan") as db:
                 if _current_intent(
-                    metadata, db, expected, attachment, target, target_state
+                    metadata, db, expected, attachment, target, target_state, selection
                 ) != (intent, evidence):
                     raise StoreError(
                         "Stale", "restore intent inputs changed before COMMIT"
                     )
+                if raw_selection is not None:
+                    restore_selection_schema.install(db)
                 db.execute(
                     "INSERT INTO restore_plan_intent VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (projection[0], space.raw, key, *projection[1:]),
                 )
+                if raw_selection is not None:
+                    db.execute(
+                        "INSERT INTO restore_selection VALUES(?,?)",
+                        (projection[0], raw_selection),
+                    )
                 metadata._record_restore_binding(
                     db, space, intent.identity.raw, intent.rebind
                 )
             with metadata._connection() as db:
                 result = _lookup(metadata, db, space, key)
-            if result != RecordedRestorePlanIntent(key, intent):
+            if result != RecordedRestorePlanIntent(key, intent, tuple(sorted(paths))):
                 raise StoreError(
                     "RecoveryRequired", "durable restore intent could not be confirmed"
                 )
@@ -306,6 +345,7 @@ class RestorePlanStore(AttachmentWriter):
         attachment: AttachmentReceipt,
         target: CaptureId,
         target_state: SnapshotId,
+        selection: bytes | None,
     ) -> None:
         if (
             (intent.version, intent.source, intent.next_sequence)
@@ -313,6 +353,7 @@ class RestorePlanStore(AttachmentWriter):
             or (intent.attachment_claim, intent.attachment_seal)
             != (attachment.claim.raw, attachment.seal.raw)
             or (intent.target, intent.target_state) != (target, target_state)
+            or intent.selection != selection
         ):
             raise StoreError(
                 "RequestMismatch", "original restore request inputs changed"

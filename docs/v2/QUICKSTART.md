@@ -37,6 +37,13 @@ yeokcham-v2 restore 0                      # preview and preserve working State
 Read the paths in the restore preview, then run the confirmation command it
 prints if you want to apply it. You can leave the preview and keep editing
 and saving. If the workspace changes, run the preview again before restoring.
+
+To recover only particular files, preview `yeokcham-v2 restore 0 --path note.txt`
+and run the confirmation command it prints. Repeat `--path` to select more
+files. Paths are relative to the project root. A scoped restore copies the
+selected historical files into the working directory and leaves the current
+Save and other working changes in place.
+
 `status`, `history`, `diff`, and `restore` also work from a child
 directory. Use `--space ID` to explicitly choose another Space in the same
 repository. See `space-list` for IDs. On a systemd user session, run `yeokcham-v2 auto-saves enable` once in the project. It starts the supervisor now and at future logins for all registered Spaces in this repository. Check it with `yeokcham-v2 auto-saves status` and stop it with `yeokcham-v2 auto-saves disable`. Keep the CLI installation at its current path, or rerun enable after reinstalling.

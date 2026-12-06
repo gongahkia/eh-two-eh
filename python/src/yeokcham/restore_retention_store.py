@@ -12,7 +12,7 @@ from typing import Self
 from . import content, restore_retention_schema
 from .attached_observation import observe_attached
 from .errors import Code, ContentError
-from .identities import RepositoryId, SnapshotId, WorkspaceId
+from .identities import RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
 from .object_files import StoreError
 from .observation import ObservationRefused, RawPath
 from .private_store import _key, _workspace_id
@@ -28,6 +28,7 @@ from .restore_operation_store import (
     _OperationWriterMetadata,
 )
 from .restore_preview import _same_entry
+from .restore_selection import compose_restore
 
 
 class RetainedRole(StrEnum):
@@ -74,10 +75,11 @@ def _checkpoint(
             type(serial) is int
             and 0 <= serial <= operation.progress.serial
             and baseline == intent.source_state.raw
-            and target == intent.target_state.raw
+            and (bool(operation.plan.paths) or target == intent.target_state.raw)
         ):
             raise ValueError("retention scope differs from its original Plan")
-        snapshot = SnapshotId(working)
+        target_snapshot = SnapshotId(target)
+        working_snapshot = SnapshotId(working)
     except (ValueError, TypeError) as error:
         raise StoreError(
             "InvalidStore", "invalid restore retention checkpoint"
@@ -87,8 +89,8 @@ def _checkpoint(
         capture_key,
         serial,
         intent.source_state,
-        intent.target_state,
-        snapshot,
+        target_snapshot,
+        working_snapshot,
     )
 
 
@@ -269,13 +271,14 @@ class RestoreRetentionStore(RestoreOperationStore):
 
             baseline = operation.plan.intent.source_state
             target = operation.plan.intent.target_state
+            paths = operation.plan.paths
             metadata._verify(baseline)
             if target != baseline:
                 metadata._verify(target)
             assert evidence.seal is not None
             rules = (
                 retained_rules(target, metadata._files.read)
-                if metadata._fixed_restore_ignore
+                if metadata._fixed_restore_ignore and not paths
                 else None
             )
             observe = partial(
@@ -287,10 +290,15 @@ class RestoreRetentionStore(RestoreOperationStore):
             )
             with ExitStack() as scans:
                 observed = scans.enter_context(
-                    observe(fixed_rules=rules, discover_rules=rules is not None)
+                    observe(
+                        fixed_rules=rules,
+                        discover_rules=rules is not None,
+                        use_ignore_rules=bool(paths) and metadata._fixed_restore_ignore,
+                    )
                 )
                 if (
                     metadata._fixed_restore_ignore
+                    and not paths
                     and rules is None
                     and isinstance(observed, ObservationRefused)
                     and observed.code == "IgnoreUnsupported"
@@ -329,6 +337,18 @@ class RestoreRetentionStore(RestoreOperationStore):
                         if error.code is not Code.INTEGRITY:
                             raise
                         raise StoreError("RecoveryRequired", str(error)) from error
+                if paths:
+
+                    def resolve(identity: StoredObjectId) -> bytes | None:
+                        return observed.resolve(identity) or metadata._files.read(
+                            identity
+                        )
+
+                    target, trees = compose_restore(working, target, resolve, paths)
+                    metadata._publish(
+                        target,
+                        lambda identity: trees.get(identity) or resolve(identity),
+                    )
                 metadata._publish(working, observed.resolve)
 
             with metadata._transaction("restore-retention") as db:

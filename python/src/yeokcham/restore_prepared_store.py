@@ -51,6 +51,7 @@ from .restore_retention_store import (
     _RetentionReaderMetadata,
     _RetentionWriterMetadata,
 )
+from .restore_selection import compose_restore
 from .restore_stage import (
     ActionPath,
     PrivateStage,
@@ -64,6 +65,7 @@ from .restore_staged_plan import (
     StagedPlanId,
     StagedRestore,
     StageInputs,
+    StalePreimage,
     build_plan,
     check_observation_budget,
     decode_plan,
@@ -80,8 +82,9 @@ class PreparedRestore:
 
 
 class RestorePreviewStale(StoreError):
-    def __init__(self, target: CaptureId) -> None:
+    def __init__(self, target: CaptureId, paths: tuple[RawPath, ...] = ()) -> None:
         self.target = target
+        self.paths = paths
         super().__init__("Stale", "Space preimage changed")
 
 
@@ -240,7 +243,7 @@ def _require_pending(
     ):
         raise StoreError("Stale", "restore operation needs the current pending serial")
     if not _same_preimage(operation, state):
-        raise RestorePreviewStale(operation.plan.intent.target)
+        raise RestorePreviewStale(operation.plan.intent.target, operation.plan.paths)
 
 
 def _expected_serial(value: int) -> None:
@@ -251,6 +254,15 @@ def _expected_serial(value: int) -> None:
 def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
     checkpoint = inputs.checkpoint
     resolve = metadata._files.read
+    plan = inputs.operation.plan
+    if plan.paths:
+        exact, _ = compose_restore(
+            checkpoint.working, plan.intent.target_state, resolve, plan.paths
+        )
+        if exact != checkpoint.target:
+            raise StoreError(
+                "InvalidStore", "scoped restore result differs from the selected files"
+            )
     working = load_state(checkpoint.working, resolve, limits=inputs.limits)
     target = load_state(
         checkpoint.target,
@@ -787,7 +799,14 @@ class RestorePreparedStore(RestoreRetentionStore):
                 raise StoreError(
                     "Exhausted", "restore sequence, version or serial exhausted"
                 )
-            _verify(metadata, inputs, staged, publish=True)
+            try:
+                _verify(metadata, inputs, staged, publish=True)
+            except StalePreimage as error:
+                if not op.plan.paths:
+                    raise
+                raise RestorePreviewStale(
+                    op.plan.intent.target, op.plan.paths
+                ) from error
             progress = OperationProgress(
                 expected_serial + 1, OperationAction.PREPARE, OperationPhase.PREPARED
             )
