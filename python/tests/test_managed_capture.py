@@ -254,7 +254,10 @@ def test_managed_save_reuses_content_only_for_matching_bytes(space, monkeypatch)
     assert tree[(b"retained",)].mode is content.Mode.EXECUTABLE
 
 
-def test_managed_save_rebuilds_a_missing_cached_chunk_under_the_same_request(space):
+@pytest.mark.parametrize("edit_during_retry", [False, True])
+def test_managed_save_rebuilds_a_missing_cached_chunk_under_the_same_request(
+    space, edit_during_retry
+):
     store, path, work, _ = space
     store.register_managed(SPACE)
     kept = bytes(range(251)) * 1200
@@ -273,8 +276,28 @@ def test_managed_save_rebuilds_a_missing_cached_chunk_under_the_same_request(spa
     missing = path / "objects" / chunk.hex()
     missing.unlink()
 
-    (work / "uncached").write_bytes(b"second")
-    repaired = store.reconcile_managed(SPACE)
+    edited = work / "uncached"
+    edited.write_bytes(b"second")
+    observations = 0
+
+    def source_changed(_):
+        nonlocal observations
+        observations += 1
+        if edit_during_retry and observations == 1:
+            edited.write_bytes(b"third")
+
+    repaired = store.reconcile_managed(SPACE, on_observed=source_changed)
+    assert observations == 2
+    if edit_during_retry:
+        assert repaired.last_capture == captured.last_capture
+        assert (
+            repaired.failure is not None and repaired.failure[0] == "RecoveryRequired"
+        )
+        assert repaired.pending_key is not None
+        assert executor.rows(path, "SELECT count(*) FROM save") == [(1,)]
+        assert edited.read_bytes() == b"third"
+        edited.write_bytes(b"second")
+        repaired = store.reconcile_managed(SPACE)
     assert repaired.failure is None and repaired.last_capture is not None
     assert repaired.last_capture.parent == captured.last_capture.identity
     assert executor.rows(path, "SELECT count(*) FROM save_request") == [(2,)]
