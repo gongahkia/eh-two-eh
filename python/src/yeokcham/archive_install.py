@@ -1,14 +1,17 @@
 """Install verified private Saves and an optional governed checkpoint."""
 
+import fcntl
+import hashlib
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
-from . import governed_workflow_schema
+from . import codec, governed_workflow_schema
 from .archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId
 from .archive_image import archive_image
 from .archive_receipt import ArchiveCompletion, recover_archive_objects
@@ -25,7 +28,7 @@ from .identities import (
     StoredObjectId,
     WorkspaceId,
 )
-from .object_files import check_runtime, checked_path
+from .object_files import StoreError, check_runtime, checked_path, private_stat
 from .observation import _binding, _components, _fd, _recheck_binding
 from .private_store import CaptureResult, _arguments, _key
 from .reference_history import (
@@ -340,6 +343,92 @@ def _read_image(
         return _history(db, expected, objects)
 
 
+def _stage_name(
+    leaf: bytes,
+    completion: ArchiveCompletion,
+    receipt_key: bytes,
+    managed: bool,
+    peer: ArchivedPeerHistory | None,
+) -> str:
+    pins: codec.Value = (
+        None
+        if peer is None
+        else [peer.root, peer.record.raw, peer.epoch.raw, peer.policy.raw]
+    )
+    encoded = codec.encode(
+        [1, leaf, completion.signing_bytes(), receipt_key, managed, pins]
+    )
+    return ".yeokcham-archive-resume-" + hashlib.sha256(encoded).hexdigest()
+
+
+def _resume_request(store: DetachedStore, item: _SaveRequest) -> bool:
+    """Match a durable receipt before skipping any work in a resumed stage."""
+    with store._connection() as db:
+        found = store._request(db, item.before.workspace, item.key)
+    if found is None:
+        return False
+    require(
+        (found.snapshot, found.expected_version, found.parent)
+        == (item.snapshot, item.before.version, item.before.cursor)
+        and (found.result is None or found.result == item.result),
+        Code.INTEGRITY,
+        "staged Save request differs from the archive",
+    )
+    # A pending receipt for a completed archived Save must still finish the write.
+    return found.result == item.result
+
+
+def _install_requests(
+    store: DetachedStore,
+    history: _History,
+    objects: dict[StoredObjectId, bytes],
+    *,
+    resume: bool,
+    progress: Callable[[str], None] | None,
+) -> None:
+    drafts: dict[SpaceState, list[_ArchivedDraft]] = {}
+    for draft in history.drafts:
+        drafts.setdefault(draft.before, []).append(draft)
+    for space in history.states:
+        store.register_workspace(space.workspace)
+    total = len(history.requests)
+    reused = 0
+    for index, item in enumerate(history.requests, 1):
+        _install_drafts(store, drafts.pop(item.before, []))
+        _key(item.key)
+        with store._writer(item.before.workspace):
+            if resume and _resume_request(store, item):
+                reused += 1
+            elif item.result is None:
+                store._publish(item.snapshot, objects.get, reuse_existing=True)
+                with store._transaction("pending") as db:
+                    require(
+                        store._state(db, item.before.workspace) == item.before,
+                        Code.INTEGRITY,
+                        "staged pending Save preimage differs from the archive",
+                    )
+                    store._insert_pending(db, item.before, item.key, item.snapshot)
+            else:
+                result = store._append_capture_locked(
+                    item.before.workspace,
+                    item.snapshot,
+                    objects.get,
+                    expected=item.before,
+                    key=item.key,
+                    reuse_existing=True,
+                )
+                require(
+                    result == item.result,
+                    Code.INTEGRITY,
+                    "installed Save receipt differs",
+                )
+        if progress is not None and (index == 1 or index % 25 == 0 or index == total):
+            progress(f"Processed {index}/{total} Save requests ({reused} reused).")
+    for space in history.states:
+        _install_drafts(store, drafts.pop(space, []))
+    require(not drafts, Code.INTEGRITY, "archived draft preimage was not recovered")
+
+
 def install_archive_history(
     destination: Path,
     *,
@@ -353,11 +442,14 @@ def install_archive_history(
     read: Callable[[CiphertextId], bytes | None],
     peer: ArchivedPeerHistory | None = None,
     managed: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     """Recover private Saves, optionally alongside the same governed checkpoint."""
     destination = checked_path(destination)
     check_runtime(destination)
     repository = expected_completion.scope.repository
+    if progress is not None:
+        progress("Verifying the encrypted archive and its history.")
     _, objects, image = recover_archive_objects(
         expected_completion=expected_completion,
         trusted_receipt_key=trusted_receipt_key,
@@ -407,12 +499,12 @@ def install_archive_history(
                 yield reader._metadata
 
     @contextmanager
-    def initialize(path: Path) -> Iterator[DetachedStore]:
+    def open_stage(path: Path) -> Iterator[DetachedStore]:
         if peer is None and not managed:
-            with DetachedStore.initialize(path, repository) as store:
+            with DetachedStore.open(path, repository) as store:
                 yield store
         else:
-            with GovernedWorkflowStore.initialize(path, repository) as store:
+            with GovernedWorkflowStore.open(path, repository) as store:
                 if peer is not None:
                     store.receive_incremental(
                         peer.header,
@@ -424,6 +516,14 @@ def install_archive_history(
                     )
                 yield store._metadata
 
+    def verify_installed(chain: tuple[int, ...]) -> None:
+        if progress is not None:
+            progress("Verifying the installed history.")
+        with open_installed() as installed:
+            verify(installed)
+        _recheck_binding(chain, bind)
+        os.fsync(chain[-1])
+
     with bind() as chain:
         parent = chain[-1]
         leaf = os.fsencode(destination.name)
@@ -432,57 +532,67 @@ def install_archive_history(
         except FileNotFoundError:
             pass
         else:
-            with open_installed() as installed:
-                verify(installed)
-            _recheck_binding(chain, bind)
-            os.fsync(parent)
+            verify_installed(chain)
             return
 
-        temp = f".yeokcham-archive-{os.urandom(16).hex()}"
-        os.mkdir(temp, 0o700, dir_fd=parent)
+        temp = _stage_name(
+            leaf, expected_completion, trusted_receipt_key, managed, peer
+        )
+        with suppress(FileExistsError):
+            os.mkdir(temp, 0o700, dir_fd=parent)
+            os.fsync(parent)
         _recheck_binding(chain, bind)
         with _fd(os.open(temp, linux.DIRECTORY, dir_fd=parent)) as stage:
+            private_stat(stage, directory=True)
+            try:
+                fcntl.flock(stage, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise StoreError(
+                    "Busy", "archive recovery is already running for these pins"
+                ) from error
+            require(
+                os.path.samestat(
+                    os.fstat(stage), os.stat(temp, dir_fd=parent, follow_symlinks=False)
+                ),
+                Code.INTEGRITY,
+                "archive staging directory was replaced",
+            )
             path = destination.parent / temp / "history"
-            with initialize(path) as store:
-                drafts: dict[SpaceState, list[_ArchivedDraft]] = {}
-                for draft in history.drafts:
-                    drafts.setdefault(draft.before, []).append(draft)
-                for space in history.states:
-                    store.register_workspace(space.workspace)
-                for item in history.requests:
-                    _install_drafts(store, drafts.pop(item.before, []))
-                    _key(item.key)
-                    with store._writer(item.before.workspace):
-                        if item.result is None:
-                            store._publish(
-                                item.snapshot, objects.get, reuse_existing=True
-                            )
-                            with store._transaction("pending") as db:
-                                store._insert_pending(
-                                    db, item.before, item.key, item.snapshot
-                                )
-                            continue
-                        result = store._append_capture_locked(
-                            item.before.workspace,
-                            item.snapshot,
-                            objects.get,
-                            expected=item.before,
-                            key=item.key,
-                            # Adjacent Saves often share most of their immutable frames.
-                            reuse_existing=True,
-                        )
-                    require(
-                        result == item.result,
-                        Code.INTEGRITY,
-                        "installed Save receipt differs",
+            try:
+                os.stat("history", dir_fd=stage, follow_symlinks=False)
+            except FileNotFoundError:
+                resume = False
+                # A power cut during initialization must never leave an admitted stage.
+                with TemporaryDirectory(prefix=".init-", dir=path.parent) as scratch:
+                    empty = Path(scratch) / "history"
+                    store_type = (
+                        DetachedStore
+                        if peer is None and not managed
+                        else GovernedWorkflowStore
                     )
-                for space in history.states:
-                    _install_drafts(store, drafts.pop(space, []))
-                require(
-                    not drafts,
-                    Code.INTEGRITY,
-                    "archived draft preimage was not recovered",
+                    with store_type.initialize(empty, repository):
+                        pass
+                    with _fd(os.open(scratch, linux.DIRECTORY)) as source:
+                        linux._checked(
+                            linux._LIBC.renameat2(
+                                source, b"history", stage, b"history", _RENAME_NOREPLACE
+                            )
+                        )
+                    os.fsync(stage)
+            else:
+                resume = True
+            if progress is not None:
+                progress(
+                    "Resuming staged history."
+                    if resume
+                    else "Installing private history."
                 )
+            with open_stage(path) as store:
+                _install_requests(
+                    store, history, objects, resume=resume, progress=progress
+                )
+                if progress is not None:
+                    progress("Verifying staged history before making it available.")
                 verify(store)
                 binding = os.fstat(store._files.root)
             _recheck_binding(chain, bind)
@@ -499,9 +609,7 @@ def install_archive_history(
             )
             os.fsync(parent)
             os.fsync(stage)
-        _recheck_binding(chain, bind)
-        with open_installed() as installed:
-            verify(installed)
-        with suppress(OSError):
-            os.rmdir(temp, dir_fd=parent)
-            os.fsync(parent)
+            verify_installed(chain)
+            with suppress(OSError):
+                os.rmdir(temp, dir_fd=parent)
+                os.fsync(parent)

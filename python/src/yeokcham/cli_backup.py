@@ -4,6 +4,7 @@ import argparse
 import errno
 import hashlib
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -120,6 +121,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     recover.add_argument("--operation", type=RestoreOperationId.from_hex)
     recover.add_argument("--state", type=SnapshotId.from_hex)
     recover.add_argument("--save", type=SaveReference.parse, metavar="REFERENCE")
+    recover.add_argument(
+        "--progress", action="store_true", help="show recovery progress on stderr"
+    )
     purge.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
     purge.add_argument("--archive-key", type=os.fsencode, required=True)
     purge.add_argument(
@@ -375,6 +379,12 @@ def _recover(
     artifact: ArchiveArtifact,
     key: Path,
 ) -> dict[str, object]:
+    def report(message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
+
+    progress = report if args.progress else None
+    if progress is not None:
+        progress("Checking the archive receipt and recovery key.")
     completion = artifact.completion
     args.repository = completion.scope.repository
     recovery, _, history = _readback(
@@ -411,6 +421,8 @@ def _recover(
     cli_context._private_directory(cli_context.state_root())
     cli_context._private_directory(context.store.parent)
     if selective:
+        if progress is not None:
+            progress("Verifying the selected State.")
         if args.save is not None:
             source = args.save
             require(
@@ -429,6 +441,8 @@ def _recover(
                 operation=args.operation, snapshot=args.state, **recover_input
             )
             selection = args.operation.raw + rescued.state.raw
+        if progress is not None:
+            progress("Installing the selected State.")
         if not context.store.exists():
             cli_context._initialize_store(context)
         operation = b"yeokcham/cli/rescued-state/v1\0" + selection
@@ -456,10 +470,16 @@ def _recover(
                 header, fetch, args.root, args.record, args.epoch, args.policy
             )
             install_archive_history(
-                context.store, managed=True, peer=pins, **recover_input
+                context.store,
+                managed=True,
+                peer=pins,
+                progress=progress,
+                **recover_input,
             )
     else:
-        install_archive_history(context.store, managed=True, **recover_input)
+        install_archive_history(
+            context.store, managed=True, progress=progress, **recover_input
+        )
     return {
         "status": "Recovered history",
         "manifest": completion.manifest.hex(),

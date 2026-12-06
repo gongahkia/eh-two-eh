@@ -464,16 +464,24 @@ in separate directories. Recover using the independently recorded pins.
 
 ```sh
 yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
-  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --progress
 yeokcham-v2 attach NEW_DIRECTORY --from RECOVERED_REFERENCE
 ```
+
+If power loss or an interruption stops recovery, repeat the same command
+with the same pins and local state directory. Yeokcham checks the archive
+again, reuses completed requests from the private staging directory, and
+makes the recovered history available after verification. `--progress`
+prints progress to stderr, including the number of reused requests.
 
 To recover one exact Save, pass its original reference as
 `backup recover --save REFERENCE` with the same archive and pins. Use the
 reference printed under **Recovered Save** when running `attach`. The new
 checkout starts at Save 0 in its own Space, regardless of the original Save
 number. Check **Starting point** in the attach output against the recovered
-reference. The two references end in the same State ID.
+reference. The two references end in the same State ID. For immediate
+access while a whole-history install is unfinished, use a separate private
+`XDG_STATE_HOME` for the selective recovery and the resulting checkout.
 
 Whole-history installation covers the linear private Save projection and
 the original covered requests. If the archive has shared history, supply the

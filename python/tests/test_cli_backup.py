@@ -220,7 +220,50 @@ main(sys.argv[1:])
     )
     assert json.loads(absent_key.stderr)["code"] == "Unavailable"
     assert b"original file" in absent_key.stderr and not fresh.exists()
-    recovered = result(tmp_path, fresh, "backup", "recover", str(archive), *options)
+    recover = ("backup", "recover", str(archive), *options)
+    cut = """
+import os, signal, sys
+from yeokcham.cli import main
+from yeokcham.detached_store import DetachedStore
+original = DetachedStore._event
+commits = 0
+def interrupted(self, event):
+    global commits
+    original(self, event)
+    if event == "completion-committed":
+        commits += 1
+    if commits == 1 and event == "completion-before-commit":
+        os.kill(os.getpid(), signal.SIGKILL)
+DetachedStore._event = interrupted
+raise SystemExit(main(sys.argv[1:]))
+"""
+    worker = subprocess.run(
+        [sys.executable, "-B", "-c", cut, *recover, "--progress", "--json"],
+        cwd=tmp_path,
+        env={**os.environ, "XDG_STATE_HOME": str(fresh)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert worker.returncode == -signal.SIGKILL, worker.stderr
+    assert b"Processed 1/2 Save requests (0 reused)." in worker.stderr
+    repository = saved["reference"].split(":")[1]
+    stores = fresh / "yeokcham-v2" / "repositories" / repository
+    stages = tuple(stores.glob(".yeokcham-archive-resume-*"))
+    assert len(stages) == 1 and tuple(stores.iterdir()) == stages
+
+    selective = result(
+        tmp_path, tmp_path / "one-save", *recover, "--save", saved["reference"]
+    )
+    assert selective["reference"].endswith(saved["state"])
+    assert tuple(stores.iterdir()) == stages
+
+    completed = invoke(tmp_path, fresh, *recover, "--progress", "--json")
+    assert b"Resuming staged history." in completed.stderr
+    assert b"Processed 2/2 Save requests (1 reused)." in completed.stderr
+    recovered = json.loads(completed.stdout)["result"]
+    assert not tuple(stores.glob(".yeokcham-archive-resume-*"))
     assert saved["reference"] in recovered["saves"] and len(recovered["saves"]) == 2
     assert (
         result(tmp_path, fresh, "backup", "recover", str(archive), *options)
