@@ -298,10 +298,17 @@ def doctor(path: Path) -> dict[str, object]:
             () if existing == Path("/home") else _components(os.fsencode(existing))
         )
         with (
-            _binding(_components(os.fsencode(root)), frozenset()),
+            _binding(_components(os.fsencode(root.parent)), frozenset()) as parent,
+            _fd(
+                linux.open_at(parent[-1], os.fsencode(root.name), _DIRECTORY)
+            ) as project,
             _binding(state_parts, frozenset()),
             _fd(os.open("/tmp", _DIRECTORY)) as temporary,
         ):
+            if os.fstat(project).st_dev != os.fstat(parent[-1]).st_dev:
+                raise StoreError(
+                    "UnsupportedRuntime", "workspace crosses a Btrfs subvolume"
+                )
             if linux.filesystem(temporary) != linux.TMPFS:
                 raise StoreError("UnsupportedRuntime", "mount tmpfs at /tmp")
     warnings = []

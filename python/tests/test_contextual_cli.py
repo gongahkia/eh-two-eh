@@ -60,6 +60,10 @@ def test_doctor_checks_paths_without_initializing_a_store(tmp_path):
     error = invoke(work, state, "doctor", "--json", code=1)
     assert json.loads(error.stderr)["code"] == "InvalidStore"
     assert b"0700" in error.stderr and not state.exists()
+    work.parent.chmod(0o700)
+    initial = result(work, state, "init")
+    assert result(work, state, "doctor") == checked
+    assert result(work, state, "history")["saves"][0]["state"] == initial["state"]
 
 
 def test_everyday_commands_and_exact_confirmation_from_child(tmp_path):
