@@ -79,7 +79,7 @@ def check_attached(work, attached):
         assert found.read_bytes() == original.read_bytes(), found
 
 
-def measure(base, files, sources, repetitions, profiles, setup_timeout):
+def measure(base, files, sources, repetitions, profiles, setup_timeout, operations):
     projects = base / "projects"
     projects.mkdir(mode=0o700)
     work = projects / "work"
@@ -102,15 +102,17 @@ def measure(base, files, sources, repetitions, profiles, setup_timeout):
     modified = expected((row(b"f00000", EDIT), *rows[1:]))
     initial, _, _ = run(work, versions["baseline"], "init", timeout=setup_timeout)
     assert initial["state"] == original
-    trials = (
-        ("recorded", ("status", "--recorded"), False),
-        ("status", ("status",), False),
-        ("diff-clean", ("diff",), False),
-        ("diff-edit", ("diff",), True),
-        ("attach", ("attach", "checkout", "--from", initial["reference"]), False),
-    )
+    trials = {
+        "recorded": (("status", "--recorded"), False),
+        "status": (("status",), False),
+        "diff-clean": (("diff",), False),
+        "diff-edit": (("diff",), True),
+        "attach": (("attach", "checkout", "--from", initial["reference"]), False),
+        "history": (("history", "--limit", "50"), False),
+    }
     samples = {}
-    for operation, command, changed in trials:
+    for operation in operations:
+        command, changed = trials[operation]
         target = work / "f00000"
         target.write_bytes(EDIT if changed else b"Dock 2\n")
         for repetition in range(repetitions + (profiles is not None)):
@@ -132,9 +134,16 @@ def measure(base, files, sources, repetitions, profiles, setup_timeout):
                 )
                 if operation in ("status", "recorded"):
                     assert result["cursor"] == {"save": 0, "state": original}
+                    assert result["working_check"] == (
+                        "recorded" if operation == "recorded" else "live"
+                    )
                     assert result["working_state"] == (
                         "unknown" if operation == "recorded" else "clean"
                     )
+                elif operation == "history":
+                    assert result["saves"] == [
+                        {"save": 0, "parent": None, "state": original}
+                    ]
                 elif operation.startswith("diff"):
                     assert result["from"]["state"] == original
                     assert result["to"]["state"] == (modified if changed else original)
@@ -187,6 +196,13 @@ def main():
         "--files", type=int, default=FILES, choices=range(1, FILES + 1), metavar="N"
     )
     parser.add_argument("--repetitions", type=int, default=4)
+    default_operations = ("recorded", "status", "diff-clean", "diff-edit", "attach")
+    parser.add_argument(
+        "--operation",
+        action="append",
+        choices=(*default_operations, "history"),
+        help="measure only this command, repeat to select multiple commands",
+    )
     parser.add_argument("--setup-timeout", type=int, default=600, metavar="SECONDS")
     parser.add_argument(
         "--profiles", type=Path, help="existing directory for cProfile files"
@@ -228,6 +244,7 @@ def main():
             arguments.repetitions,
             arguments.profiles,
             arguments.setup_timeout,
+            arguments.operation or default_operations,
         )
 
 

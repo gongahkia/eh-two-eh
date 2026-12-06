@@ -79,6 +79,7 @@ The host load average was 6.98 and CPU 5 was 43% idle in the preceding
 two-second interval. The warm metadata target of p95 at or below 100 ms
 was missed in this sample. A quiet-host p95 remains unverified.
 [Original foreground target](../D2_PYTHON_ARCHITECTURE_RFC.md#17-nonfunctional-goals-and-fair-evaluation)
+· [Fresh CLI startup follow-up](V2_CLI_READ_STARTUP_QUALIFICATION.md)
 
 An early 10,000-file baseline reached live status and both diff variants but
 the probe compared complete Unix modes after attach. Attach intentionally
