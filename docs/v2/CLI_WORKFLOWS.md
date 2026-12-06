@@ -98,9 +98,14 @@ repository or Space.
 ## Resume a workspace after reboot
 
 On the qualified Btrfs profile, `init` records the filesystem and subvolume
-that own the workspace. If `status` reports that the workspace needs a
-rebind after a reboot or remount, inspect it, preview the new binding and
-confirm that exact preview before continuing.
+that own the workspace. At the first automatic check after a reboot, Automatic
+Saves verifies the enrolled volume, workspace directory and attachment marker
+before it resumes. A paused Space stays paused. A restore that owns the Space
+keeps Automatic Saves blocked until the restore is resolved.
+
+If `status` reports that the workspace needs a rebind, such as after a mount
+change in the same boot, inspect it, preview the new binding and confirm that
+exact preview before continuing.
 
 ```sh
 yeokcham-v2 rebind-status

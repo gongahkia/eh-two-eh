@@ -176,7 +176,95 @@ def test_rebind_across_mount_namespace(tmp_path):
     assert result.returncode == 0, (result.stdout, result.stderr)
 
 
-def test_pending_restore_blocks_a_rebind_plan(tmp_path):
+def _change_boot(monkeypatch):
+    original = native.boot_id()
+    successor = bytes([original[0] ^ 1]) + original[1:]
+    monkeypatch.setattr(native, "boot_id", lambda: successor)
+    return successor
+
+
+def test_automatic_save_resumes_after_boot_with_one_durable_rebind(
+    tmp_path, monkeypatch
+):
+    with attached(tmp_path, store_type=ReboundRestoreStore) as (store, path, work, _):
+        store.enroll_rebind(SPACE)
+        member = work / "file"
+        member.write_bytes(b"before reboot")
+        store.register_managed(SPACE)
+        assert store.reconcile_managed(SPACE).last_capture.identity.sequence == 0
+        member.write_bytes(b"after reboot")
+        boot = _change_boot(monkeypatch)
+
+        for boundary in ("before-commit", "committed"):
+
+            def interrupt(event, boundary=boundary):
+                if event == f"rebind-activation-{boundary}":
+                    raise OSError("interrupted rebind")
+
+            with monkeypatch.context() as fault:
+                fault.setattr(store._metadata, "fault", interrupt)
+                if boundary == "before-commit":
+                    assert store.reconcile_managed(SPACE).failure[0] == "StorageIO"
+                else:
+                    with pytest.raises(StoreError, match="UncertainCommit"):
+                        store.reconcile_managed(SPACE)
+            with ReboundRestoreReader.open(path, REPO) as reader:
+                active = reader.inspect_rebind(SPACE).active
+                assert (active is not None) == (boundary == "committed")
+                assert len(reader.history(SPACE)) == 1
+
+        status = store.reconcile_managed(SPACE)
+        assert status.failure is None
+        latest = status.last_capture.identity
+        assert latest.sequence == 1
+        assert store.reconcile_managed(SPACE).last_capture.identity == latest
+        with ReboundRestoreReader.open(path, REPO) as reader:
+            placement = reader.inspect_rebind(SPACE)
+            assert placement.active == active
+            assert active.generation == 1 and active.scope[0] == boot
+            assert placement.placement is native.Placement.DESTINATION
+            tree = reader.read_snapshot(latest, max_file_bytes=100)
+            assert tree[(b"file",)].data == b"after reboot"
+
+
+@pytest.mark.parametrize("refusal", ["no enrollment", "marker", "volume", "paused"])
+def test_automatic_reboot_requires_exact_enrolled_placement(
+    tmp_path, monkeypatch, refusal
+):
+    with attached(tmp_path, store_type=ManagedRebindStore) as (store, path, work, _):
+        if refusal != "no enrollment":
+            store.enroll_rebind(SPACE)
+        member = work / "file"
+        member.write_bytes(b"before reboot")
+        store.register_managed(SPACE)
+        assert store.reconcile_managed(SPACE).last_capture.identity.sequence == 0
+        if refusal == "paused":
+            store.pause_managed(SPACE, True)
+        elif refusal == "marker":
+            marker = work / ".yeokcham-v2" / "attachment.cbor"
+            original = work.parent / "original-marker"
+            marker.rename(original)
+            marker.write_bytes(original.read_bytes())
+            marker.chmod(0o400)
+        elif refusal == "volume":
+            monkeypatch.setattr(
+                native, "stable_volume", lambda *fds: (b"f" * 16, b"s" * 16)
+            )
+
+        member.write_bytes(b"after reboot")
+        _change_boot(monkeypatch)
+        status = store.reconcile_managed(SPACE)
+        assert status.last_capture.identity.sequence == 0
+        if refusal == "paused":
+            assert status.paused and status.failure is None
+        else:
+            assert status.failure[0] == "RecoveryRequired"
+        with ManagedRebindReader.open(path, REPO) as reader:
+            assert reader.inspect_rebind(SPACE).active is None
+            assert len(reader.history(SPACE)) == 1
+
+
+def test_pending_restore_blocks_a_rebind_plan(tmp_path, monkeypatch):
     with attached(tmp_path, store_type=ManagedRebindStore) as (
         store,
         path,
@@ -192,6 +280,12 @@ def test_pending_restore_blocks_a_rebind_plan(tmp_path):
         operation.prepare()
         with pytest.raises(StoreError, match="Prepared restore"):
             store.plan_rebind(SPACE, b"pending")
+        store.register_managed(SPACE)
+        _change_boot(monkeypatch)
+        status = store.reconcile_managed(SPACE)
+        assert status.failure[0] == "Busy"
+        with ManagedRebindReader.open(path, REPO) as reader:
+            assert reader.inspect_rebind(SPACE).active is None
         assert (work / "file").read_bytes() == b"current"
 
 
@@ -213,9 +307,7 @@ def test_changed_boot_identity_requires_new_confirmation_for_explicit_save(
             fault.setattr(store._metadata, "fault", interrupt)
             with pytest.raises(StoreError, match="UncertainCommit"):
                 store.save_attached(SPACE, b"later")
-        boot = native.boot_id()
-        other = bytes([boot[0] ^ 1]) + boot[1:]
-        monkeypatch.setattr(native, "boot_id", lambda: other)
+        _change_boot(monkeypatch)
 
         with pytest.raises(StoreError, match="attachment boot changed"):
             store.save_attached(SPACE, b"later")

@@ -18,6 +18,7 @@ from .identities import Identity, RepositoryId, WorkspaceId
 from .managed_capture import (
     ManagedCaptureReader,
     ManagedCaptureStore,
+    _capture_inputs,
     _ManagedReaderMetadata,
     _ManagedWriterMetadata,
 )
@@ -30,6 +31,7 @@ from .restore_staged_plan import StageInputs
 Scope = tuple[bytes, bytes, int, int]
 Volume = tuple[bytes, bytes]
 _DOMAIN = b"yeokcham/managed-rebind-plan/v1\0"
+_BOOT_KEY = b"yeokcham/boot-rebind/v1\0"
 
 
 class RebindPlanId(Identity):
@@ -235,6 +237,21 @@ def _lookup(
     return result
 
 
+def _record_plan(
+    db: sqlite3.Connection, space: WorkspaceId, key: bytes, plan: RebindPlan
+) -> None:
+    db.execute(
+        "INSERT INTO rebind_plan VALUES(?,?,?,?,?)",
+        (
+            plan.identity.raw,
+            space.raw,
+            key,
+            plan.generation,
+            codec.encode(list(plan.scope)),
+        ),
+    )
+
+
 def _latest(
     db: sqlite3.Connection, evidence: AttachmentEvidence, volume: Volume
 ) -> RebindPlan | None:
@@ -265,10 +282,7 @@ def _enroll_adoption(
         return
     key = b"yeokcham/adoption-rebind/v1\0" + claim.identity.raw
     plan = _plan(evidence, key, 1, scope, volume)
-    db.execute(
-        "INSERT INTO rebind_plan VALUES(?,?,?,?,?)",
-        (plan.identity.raw, claim.workspace.raw, key, 1, codec.encode(list(scope))),
-    )
+    _record_plan(db, claim.workspace, key, plan)
     db.execute(
         "INSERT INTO rebind_activation VALUES(?,?,?)",
         (claim.workspace.raw, 1, plan.identity.raw),
@@ -396,16 +410,7 @@ class ManagedRebindStore(ManagedCaptureStore):
                 volume,
             )
             with metadata._transaction("rebind-plan") as db:
-                db.execute(
-                    "INSERT INTO rebind_plan VALUES(?,?,?,?,?)",
-                    (
-                        plan.identity.raw,
-                        space.raw,
-                        key,
-                        plan.generation,
-                        codec.encode(list(scope)),
-                    ),
-                )
+                _record_plan(db, space, key, plan)
             return plan
 
     def confirm_rebind(
@@ -444,6 +449,38 @@ class ManagedRebindStore(ManagedCaptureStore):
         self, db: sqlite3.Connection, space: WorkspaceId
     ) -> AttachmentEvidence | None:
         return _capture_binding(db, super()._capture_attachment(db, space))
+
+    def _refresh_managed_attachment(
+        self, attachment: AttachmentEvidence | None
+    ) -> AttachmentEvidence | None:
+        if attachment is None or attachment.seal is None:
+            return attachment
+        with _native_errors():
+            boot = native.boot_id()
+        if attachment.seal.root.boot == boot:
+            return attachment
+
+        # Reconciliation holds the workspace lock and has checked for a restore owner.
+        metadata = self._metadata
+        space = attachment.claim.workspace
+        key = _BOOT_KEY + boot
+        with _capture_inputs(metadata) as db:
+            evidence, volume, prior, current = self._read_rebind(db, space, key)
+        scope, actual = self._placement(evidence)
+        if scope[0] != boot or actual != volume:
+            raise StoreError("RecoveryRequired", "reboot needs the enrolled volume")
+        generation = 1 if current is None else current.generation + 1
+        plan = _plan(evidence, key, generation, scope, volume)
+        if prior is not None and prior != plan:
+            raise StoreError("RecoveryRequired", "reboot rebind preview changed")
+        with metadata._transaction("rebind-activation") as db:
+            if prior is None:
+                _record_plan(db, space, key, plan)
+            db.execute(
+                "INSERT INTO rebind_activation VALUES(?,?,?)",
+                (space.raw, generation, plan.identity.raw),
+            )
+        return _project(evidence, scope)
 
 
 def _capture_binding(

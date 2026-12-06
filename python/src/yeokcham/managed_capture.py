@@ -137,6 +137,11 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
     ) -> AttachmentEvidence | None:
         return self._metadata._claim_evidence(db, space)
 
+    def _refresh_managed_attachment(
+        self, attachment: AttachmentEvidence | None
+    ) -> AttachmentEvidence | None:
+        return attachment
+
     @contextmanager
     def _observe_capture(
         self, attachment: AttachmentEvidence | None
@@ -383,6 +388,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                     pending = None if key is None else metadata._request(db, space, key)
                     metadata._require_unowned(db, space)
                     attachment = self._capture_attachment(db, space)
+                attachment = self._refresh_managed_attachment(attachment)
                 resumed = self._resume_managed(expected, key, pending)
                 if resumed is not None:
                     self._record_observation(space, capture=resumed)
