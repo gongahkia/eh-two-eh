@@ -2,6 +2,7 @@
 
 import hashlib
 import tracemalloc
+from itertools import accumulate
 
 import pytest
 from conftest import MANIFEST
@@ -482,3 +483,17 @@ def test_reference_feed_boundaries(name, feed, corpus):
         offset += len(chunk)
         ends.append(offset)
     assert ends == case["chunk_ends"]
+
+
+def test_chunk_cuts_between_minimum_and_maximum_across_feeds():
+    data = hashlib.shake_256(b"seeded checkout mixed binary").digest(401231)
+    _, _, ct, _ = api()
+    chunks = ct.chunk_bytes(data[i : i + 11999] for i in range(0, len(data), 11999))
+    assert list(accumulate(map(len, chunks))) == [
+        39975,
+        150796,
+        256442,
+        281611,
+        389582,
+        401231,
+    ]

@@ -27,6 +27,7 @@ from .ignore_rules import (
 
 RawPath = tuple[bytes, ...]
 FixedRules = dict[RawPath, bytes]
+_ExpectedContents = dict[RawPath, tuple[ContentId, bytes]]
 NativeIdentity = tuple[int, int]
 Resolver = Callable[[StoredObjectId], bytes | None]
 _Bind = Callable[[], AbstractContextManager[tuple[int, ...]]]
@@ -420,6 +421,7 @@ class _Scan:
         fixed_rules: FixedRules | None = None,
         alternate_rules: FixedRules | None = None,
         discover_rules: bool = False,
+        expected_contents: _ExpectedContents | None = None,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -432,6 +434,7 @@ class _Scan:
         self.fixed_rules = fixed_rules
         self.alternate_rules = alternate_rules
         self.discover_rules = discover_rules
+        self.expected_contents = expected_contents
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -684,12 +687,13 @@ class _Scan:
 
         digest = hashlib.sha256()
         cid: ContentId | None = None
+        encode = not recheck and self.expected_contents is None
         if stat.S_ISLNK(start.mode):
             target = os.readlink(b"", dir_fd=pin)
             if len(target) != start.size:
                 raise _Refusal("Unstable", path, "symlink length changed")
             digest.update(target)
-            if not recheck:
+            if encode:
                 cid = content.write_content(
                     [target], self.detached.put, expected_size=len(target)
                 )
@@ -708,7 +712,7 @@ class _Scan:
                         digest.update(block)
                         yield block
 
-                if recheck:
+                if not encode:
                     for _ in feeds():
                         pass
                 else:
@@ -745,6 +749,11 @@ class _Scan:
                 raise _Refusal("Unstable", path, "source bytes or native key changed")
             return None
         self.evidence[path] = ObservedEntry(path, start, actual, key)
+        if self.expected_contents is not None:
+            expected = self.expected_contents.get(path)
+            if expected is None or expected[1] != actual:
+                raise _Refusal(Code.INTEGRITY, path, "seeded attachment bytes differ")
+            cid = expected[0]
         assert cid is not None
         return content.File(name, mode, cid)
 
@@ -777,9 +786,14 @@ def _observe_bound(
     discover_rules: bool = False,
     _verify_detached: bool = True,
     _retain_frames: bool = True,
+    _expected_contents: _ExpectedContents | None = None,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     if _verify_detached and not _retain_frames:
         raise ValueError("detached verification requires retained frames")
+    if _expected_contents is not None and (
+        _retain_frames or use_ignore_rules or not copy_ignore_bytes
+    ):
+        raise ValueError("expected content check needs a complete unretained scan")
     attempts = 0
     with ExitStack() as spool_lifetime:
         try:
@@ -805,6 +819,7 @@ def _observe_bound(
                             fixed_rules,
                             alternate_rules,
                             discover_rules,
+                            _expected_contents,
                         )
                         try:
                             with _operation(()):

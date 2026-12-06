@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
@@ -36,9 +36,12 @@ from .attachment_reader import (
 )
 from .detached_store import DB, DetachedStore, SpaceState, _configured
 from .errors import Code, ContentError
-from .identities import RepositoryId, SnapshotId, TreeId, WorkspaceId
+from .identities import ContentId, RepositoryId, SnapshotId, TreeId, WorkspaceId
 from .object_files import StoreError, private_stat
 from .private_store import _key, _rollback_after_error
+
+if TYPE_CHECKING:
+    from .restore_stage import StageState
 
 _RENAME_NOREPLACE = 1
 
@@ -381,6 +384,7 @@ def _verify_seed(
     leaf: bytes,
     boot: bytes,
     seal: AttachmentSeal,
+    contents: obs._ExpectedContents,
     *,
     sync: bool,
 ) -> None:
@@ -408,11 +412,17 @@ def _verify_seed(
         root_metadata=native._META,
         native_key=key,
         copy_ignore_bytes=True,
-        # The closure of the initial State was verified before materialization.
-        # Both native passes still have to produce and confirm that exact State.
+        # The verified target supplies a Content ID only for matching file bytes.
+        # Both native passes reconstruct or confirm the exact installed State.
         _verify_detached=False,
         _retain_frames=False,
+        _expected_contents=contents,
     ) as observed:
+        if (
+            isinstance(observed, obs.ObservationRefused)
+            and observed.code is Code.INTEGRITY
+        ):
+            raise StoreError("RecoveryRequired", "seeded attachment State differs")
         verified = surveyed(observed)
         if verified.snapshot != claim.initial_state:
             raise StoreError("RecoveryRequired", "seeded attachment State differs")
@@ -469,19 +479,13 @@ def _stage_image(
     metadata: _WritableMetadata,
     claim: AttachmentClaim,
     protected: frozenset[obs.NativeIdentity],
+    target: "StageState | None",
+    contents: obs._ExpectedContents,
 ) -> AttachmentSeal:
-    from .restore_stage import _write_entry, load_copy_out_state
+    from .restore_stage import _write_entry
 
     empty = not claim.seeded
-    target = (
-        None
-        if empty
-        else load_copy_out_state(
-            claim.initial_state,
-            metadata._files.read,
-            limits=metadata._capture_export_limits,
-        )
-    )
+    assert empty == (target is None)
     stage_name = claim.token.hex().encode("ascii")
     # Fence this private staging tree before it contains any project bytes.
     with _placement_lock(), _parents(claim, protected) as (parent, staging, boot):
@@ -510,7 +514,9 @@ def _stage_image(
                 for path in target.children.get((), ()):
                     _write_entry(root, path[-1], target, path)
                 os.fsync(root)
-            _verify_seed(metadata, claim, staging, stage_name, boot, seal, sync=False)
+            _verify_seed(
+                metadata, claim, staging, stage_name, boot, seal, contents, sync=False
+            )
     return seal
 
 
@@ -518,6 +524,7 @@ def _publish_staged(
     metadata: _WritableMetadata,
     evidence: AttachmentEvidence,
     protected: frozenset[obs.NativeIdentity],
+    contents: obs._ExpectedContents,
 ) -> None:
     claim, seal = evidence.claim, evidence.seal
     assert seal is not None
@@ -530,7 +537,9 @@ def _publish_staged(
         _require_absent(parent, claim.leaf)
         empty = not claim.seeded
         if not empty:
-            _verify_seed(metadata, claim, staging, stage_name, boot, seal, sync=False)
+            _verify_seed(
+                metadata, claim, staging, stage_name, boot, seal, contents, sync=False
+            )
         with _exact_image(staging, stage_name, boot, seal, empty=empty):
             # RENAME_NOREPLACE arbitrates the destination slot across stores.
             linux._checked(
@@ -546,6 +555,7 @@ def _verify_installed(
     metadata: _WritableMetadata,
     evidence: AttachmentEvidence,
     protected: frozenset[obs.NativeIdentity],
+    contents: obs._ExpectedContents,
     *,
     sync: bool,
 ) -> None:
@@ -555,7 +565,9 @@ def _verify_installed(
         _require_absent(staging, claim.token.hex().encode("ascii"))
         empty = not claim.seeded
         if not empty and evidence.phase is RecordedPhase.SEALED:
-            _verify_seed(metadata, claim, parent, claim.leaf, boot, seal, sync=sync)
+            _verify_seed(
+                metadata, claim, parent, claim.leaf, boot, seal, contents, sync=sync
+            )
         with _exact_image(parent, claim.leaf, boot, seal, empty=empty) as native_files:
             if sync:
                 for fd in (*native_files, staging, parent):
@@ -750,19 +762,37 @@ class AttachmentWriter:
             return resume_adoption(metadata, evidence)
         protected = metadata._protected_directories()
         _store_overlap(metadata.path, claim.parent, claim.staging)
-        metadata._verify(claim.initial_state)
+        target = None
+        contents: obs._ExpectedContents = {}
+        if claim.seeded and evidence.phase is not RecordedPhase.ACTIVATION:
+            from .restore_stage import load_copy_out_state
+
+            target = load_copy_out_state(
+                claim.initial_state,
+                metadata._files.read,
+                limits=metadata._capture_export_limits,
+            )
+            for path, entry in target.entries.items():
+                if isinstance(entry.reference, ContentId):
+                    assert entry.data is not None
+                    contents[path] = (
+                        entry.reference,
+                        hashlib.sha256(entry.data).digest(),
+                    )
+        else:
+            metadata._verify(claim.initial_state)
         if evidence.seal is None:
             evidence = metadata.record_seal(
-                evidence, _stage_image(metadata, claim, protected)
+                evidence, _stage_image(metadata, claim, protected, target, contents)
             )
         # A sealed private stage does not claim its destination. Serialize
         # only the placement step and recheck the destination inside it.
         with _placement_lock():
-            _publish_staged(metadata, evidence, protected)
-        _verify_installed(metadata, evidence, protected, sync=True)
-        _verify_installed(metadata, evidence, protected, sync=False)
+            _publish_staged(metadata, evidence, protected, contents)
+        _verify_installed(metadata, evidence, protected, contents, sync=True)
+        _verify_installed(metadata, evidence, protected, contents, sync=False)
         result = metadata.activate(evidence)
-        _verify_installed(metadata, evidence, protected, sync=False)
+        _verify_installed(metadata, evidence, protected, contents, sync=False)
         return result
 
     def adopt(

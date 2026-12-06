@@ -27,25 +27,35 @@ TABLE = tuple(_table)
 
 
 def chunk_bytes(feeds: Iterable[bytes]) -> Iterator[bytes]:
-    window = bytearray(64)
-    position = 0
-    rolling = 0
+    minimum, maximum = 16384, 131072
     buffer = bytearray()
+    scanned = rolling = 0
     for feed in feeds:
         if type(feed) is not bytes:
             raise TypeError("stream feeds must be bytes")
-        for byte in feed:
-            slot = position % 64
-            rolling = ((rolling << 1) | (rolling >> 63)) & MASK
-            rolling ^= TABLE[byte]
-            if position >= 64:
-                rolling ^= TABLE[window[slot]]
-            window[slot] = byte
-            position += 1
-            buffer.append(byte)
-            if len(buffer) == 131072 or (len(buffer) >= 16384 and rolling & 65535 == 0):
-                yield bytes(buffer)
-                buffer.clear()
+        offset = 0
+        while offset < len(feed):
+            count = min(maximum - len(buffer), len(feed) - offset)
+            buffer.extend(feed[offset : offset + count])
+            offset += count
+            while len(buffer) >= minimum:
+                if scanned == 0:
+                    # At the first eligible cut the 64-byte hash window is
+                    # wholly inside this chunk. Earlier bytes have rolled out.
+                    for byte in buffer[minimum - 64 : minimum]:
+                        rolling = ((rolling << 1) | (rolling >> 63)) & MASK
+                        rolling ^= TABLE[byte]
+                    scanned = minimum
+                available = len(buffer)
+                while scanned < available and rolling & 65535:
+                    rolling = ((rolling << 1) | (rolling >> 63)) & MASK
+                    rolling ^= TABLE[buffer[scanned]] ^ TABLE[buffer[scanned - 64]]
+                    scanned += 1
+                if scanned < maximum and rolling & 65535:
+                    break
+                yield bytes(buffer[:scanned])
+                del buffer[:scanned]
+                scanned = rolling = 0
     if buffer:
         yield bytes(buffer)
 

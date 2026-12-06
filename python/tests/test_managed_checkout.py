@@ -117,6 +117,10 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
         cli(store, "save", SPACE.hex(), "--key", "early", rc=1)["code"]
         == "RecoveryRequired"
     )
+    (live / "regular").write_bytes(b"altered data")
+    assert cli(store, *args, rc=1)["code"] == "RecoveryRequired"
+    assert (live / "regular").read_bytes() == b"altered data"
+    (live / "regular").write_bytes(b"cloned bytes")
     receipt = cli(store, *args)
     assert receipt["status"] == "Attached" and cli(store, *args) == receipt
     assert cli(store, "history", SPACE.hex())["saves"] == [
