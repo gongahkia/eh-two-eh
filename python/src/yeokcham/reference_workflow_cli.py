@@ -44,6 +44,7 @@ from .review_workflow_store import (
     ReviewWorkflowReader,
     ReviewWorkflowStore,
 )
+from .save_reference import SaveReference, verify_retained_reference
 from .signing_provider import ExternalEd25519Signer
 from .ssh_agent_signer import (
     OPENSSH_ED25519_PREFIX,
@@ -213,7 +214,12 @@ def configure[P: argparse.ArgumentParser](
         share = commands.add_parser(
             "share", help="publish selected paths from one private Save"
         )
-        share.add_argument("save", type=int, metavar="SAVE")
+        share.add_argument(
+            "save",
+            type=_share_source,
+            metavar="SAVE",
+            help="private Save number or exact yc2 reference in the selected Space",
+        )
         share.add_argument("paths", nargs="*", type=os.fsencode, metavar="PATH")
         share.add_argument(
             "--delete", action="append", default=[], type=os.fsencode, metavar="PATH"
@@ -463,6 +469,15 @@ def _public_key(value: str) -> bytes:
     if len(raw) != len(prefix) + 32 or not raw.startswith(prefix):
         raise ValueError("invalid OpenSSH Ed25519 public key")
     return raw[len(prefix) :]
+
+
+def _share_source(value: str) -> int | SaveReference:
+    try:
+        return SaveReference.parse(value) if value.startswith("yc2:") else int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "expected a Save number or an exact yc2 reference"
+        ) from error
 
 
 def _export_preview(
@@ -1134,12 +1149,21 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 )
             if args.prepare and args.offer is not None:
                 raise ValueError("write the offer when signing with publish")
+            source = args.save
+            if isinstance(source, SaveReference):
+                require(
+                    source.capture.workspace == args.space,
+                    Code.INVALID_CONTENT,
+                    "exact Save belongs to another Space. Use its checkout or pass --space.",
+                )
+                verify_retained_reference(store._metadata, source)
+                capture = source.capture
+            else:
+                capture = CaptureId(args.space, source)
             choices = tuple(
                 Selection(ignore_path(path)) for path in args.paths
             ) + tuple(Selection(ignore_path(path), delete=True) for path in args.delete)
-            prepared = store.reserve_share(
-                CaptureId(args.space, args.save), args.key, choices, args.author
-            )
+            prepared = store.reserve_share(capture, args.key, choices, args.author)
             if args.prepare:
                 reference = PublicationReference(
                     args.repository,

@@ -436,7 +436,8 @@ checkout of the current record. Original working files and unsaved private
 edits stay in their checkouts.
 
 Save any manual edits and share only the corrected paths, with a fresh
-request key. Use `--delete PATH` for a file added by mistake that the
+request key. Pass the correction's Save number or exact `yc2` reference to
+`share`. Use `--delete PATH` for a file added by mistake that the
 correction removes. The reviewer previews the correction against the
 current accepted record and approves the new revision before accepting it.
 

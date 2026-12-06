@@ -170,9 +170,22 @@ def test_correct_accepted_change_after_teammate_builds_on_it(tmp_path):
         )
         corrector = Peer(correction, author.state, *publisher)
         correction_offer = tmp_path / "corrected"
+        saved = corrector.command("save")
+        mistyped = saved["reference"].rsplit(":", 1)[0] + ":" + latest["state"]
+        refused = corrector.refuse(
+            "share",
+            mistyped,
+            "story",
+            "--author",
+            corrector.key,
+            "--prepare",
+            "--key",
+            "correct-mistake",
+        )
+        assert json.loads(refused.stderr)["code"] == "IntegrityFailure"
         publication = corrector.command(
             "share",
-            str(corrector.command("save")["save"]),
+            saved["reference"],
             "story",
             "delivery",
             "--delete",

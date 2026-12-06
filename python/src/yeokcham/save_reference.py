@@ -102,9 +102,13 @@ def references(
 
 
 def verify_reference(reader: "CopyOutRecoveryReader", reference: SaveReference) -> None:
-    if reader._metadata.repository != reference.repository:
+    verify_retained_reference(reader._metadata, reference)
+
+
+def verify_retained_reference(store: "DetachedStore", reference: SaveReference) -> None:
+    if store.repository != reference.repository:
         raise StoreError("IdentityMismatch", "Save reference names another repository")
-    rows = reader.history(
+    rows = store.history(
         reference.capture.workspace, after=reference.capture.sequence - 1, limit=1
     )
     if not rows or rows[0].identity != reference.capture:
