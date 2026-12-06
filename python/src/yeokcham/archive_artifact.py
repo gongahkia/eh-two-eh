@@ -130,9 +130,44 @@ def write_archive(
     signer: ExternalEd25519Signer,
 ) -> None:
     """Write a complete immutable artifact before binding a source receipt to it."""
+
+    def manifest(seal: Callable[[ArchiveBlobKind, bytes], bytes]) -> bytes:
+        index = seal(ArchiveBlobKind.INDEX, store.read_archive_image(request))
+        frames = store.read_archive_objects(request)
+        inventory: list[codec.Value] = [
+            [identity.raw, seal(ArchiveBlobKind.OBJECT, frames[identity])]
+            for identity in sorted(frames, key=lambda item: item.raw)
+        ]
+        return codec.encode(
+            [
+                2,
+                prepared.history.metadata_digest.raw,
+                index,
+                [
+                    [row.capture.workspace.raw, row.capture.sequence, row.state.raw]
+                    for row in prepared.history.saves
+                ],
+                inventory,
+            ]
+        )
+
+    write_archive_artifact(
+        destination, prepared.scope, prepared.generation, recovery_key, signer, manifest
+    )
+
+
+def write_archive_artifact(
+    destination: Path,
+    scope: ArchiveScope,
+    generation: int,
+    recovery_key: bytes,
+    signer: ExternalEd25519Signer,
+    manifest: Callable[[Callable[[ArchiveBlobKind, bytes], bytes]], bytes],
+) -> None:
+    """Publish one encrypted carrier; callers verify the final destination."""
     destination = checked_path(destination)
     if not destination.name:
-        raise ValueError("backup requires a directory name")
+        raise ValueError("archive requires a directory name")
     with _fd(os.open(destination.parent, _DIR)) as parent:
         try:
             os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
@@ -142,7 +177,7 @@ def write_archive(
             os.fsync(parent)
             return
         epoch_key = os.urandom(32)
-        recovery_scope = replace(prepared.scope, kind=ArchiveBlobKind.RECOVERY_KEY)
+        recovery_scope = replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY)
         wrapped = wrap_epoch_key(recovery_scope, recovery_key, epoch_key)
         with (
             TemporaryDirectory(
@@ -157,45 +192,16 @@ def write_archive(
 
                     def seal(kind: ArchiveBlobKind, raw: bytes) -> bytes:
                         encrypted = seal_archive_blob(
-                            replace(prepared.scope, kind=kind), epoch_key, raw
+                            replace(scope, kind=kind), epoch_key, raw
                         )
                         identity = hashlib.sha256(encrypted).digest()
                         _write_file(blobs, identity.hex(), encrypted)
                         return identity
 
-                    index = seal(
-                        ArchiveBlobKind.INDEX, store.read_archive_image(request)
-                    )
-                    frames = store.read_archive_objects(request)
-                    inventory: list[codec.Value] = [
-                        [
-                            identity.raw,
-                            seal(ArchiveBlobKind.OBJECT, frames[identity]),
-                        ]
-                        for identity in sorted(frames, key=lambda item: item.raw)
-                    ]
-                    manifest = seal(
-                        ArchiveBlobKind.MANIFEST,
-                        codec.encode(
-                            [
-                                2,
-                                prepared.history.metadata_digest.raw,
-                                index,
-                                [
-                                    [
-                                        row.capture.workspace.raw,
-                                        row.capture.sequence,
-                                        row.state.raw,
-                                    ]
-                                    for row in prepared.history.saves
-                                ],
-                                inventory,
-                            ]
-                        ),
-                    )
+                    encrypted_manifest = seal(ArchiveBlobKind.MANIFEST, manifest(seal))
                     os.fsync(blobs)
                 completion = ArchiveCompletion(
-                    prepared.scope, prepared.generation, CiphertextId(manifest)
+                    scope, generation, CiphertextId(encrypted_manifest)
                 )
                 signature = signer.sign_exact(completion.signing_bytes())
                 _write_file(

@@ -884,6 +884,20 @@ def human(
                 else ()
             ):
                 yield from _identity("Reference", saved, terminal)
+        case "private":
+            yield _safe(result["status"])
+            for key, label in (
+                ("transfer", "Transfer"),
+                ("recipient", "Recipient repository"),
+                ("manifest", "Manifest"),
+                ("receipt_key", "Sender receipt key"),
+                ("origin", "Original Save"),
+                ("origin_parent", "Original parent Save number"),
+            ):
+                if result.get(key) is not None:
+                    yield from _identity(label, result[key], terminal)
+            if result.get("signed_origin_verified") is False:
+                yield "Signed origin statement unavailable. Replay the original transfer to restore it."
         case _:
             for label, value in result.items():
                 if value is not None:

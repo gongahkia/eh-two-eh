@@ -75,6 +75,55 @@ Repeating a label for the same Save is safe. Choose a new name for another Save.
 Keep the printed reference with your recovery materials to identify the same
 Save on another device.
 
+### Continue private work across two offline devices
+
+Use this workflow for two checkouts you own. Run `private id` from the
+receiving checkout and copy its **Recipient repository**. Each device can
+have its own repository, history and signing key. Use a local SSH agent with
+the sending device's Ed25519 key and keep its independently verified public
+key available on the receiving device.
+
+From the sending checkout, copy the exact Save reference from `save`,
+`history` or a label. Choose a new transfer directory outside the workspace
+and a separate new key file under an existing mode-0700 directory you own.
+
+```sh
+yeokcham-v2 private export "$MY_SAVE" "$TRANSFER" \
+  --recipient "$RECIPIENT_REPOSITORY" --recovery-key "$RECOVERY_KEY" \
+  --receipt-key "$SENDER_PUBLIC_KEY" --signer-socket "$SSH_AUTH_SOCK"
+```
+
+The transfer contains encrypted copies of the selected Save's files and its
+origin statement. Keep the recovery key on separate media or deliver it
+through a separate trusted channel. Record the printed **Manifest** and
+confirm it independently of the transfer directory. Copy the transfer and
+the separately held key to the receiving device. Keep the recovery key file
+at mode 0600 within its private directory. From the receiving checkout, run the
+following command with the confirmed manifest and the sender's independently
+trusted public key. Use the file paths on the receiving device.
+
+```sh
+yeokcham-v2 private receive "$TRANSFER" --manifest "$MANIFEST" \
+  --recovery-key "$RECOVERY_KEY" --receipt-key "$SENDER_PUBLIC_KEY"
+yeokcham-v2 private origin "$RECEIVED_SAVE"
+yeokcham-v2 attach ../from-other-device --from "$RECEIVED_SAVE"
+```
+
+Copy the new **Reference** printed by `private receive` into `RECEIVED_SAVE`.
+The receiving Store retains the Save in a separate Space. Both existing
+checkouts stay where you left them, including unsaved working edits. Use
+`private origin` to check the signed original reference and its parent Save
+number, and `attach` to continue the received work in a separate checkout.
+Replaying a transfer returns the same local reference. Repeat in the other
+direction or export another exact Save to exchange more work. Each transfer
+installs one selected Save. Its origin identifies the source history, which
+remains available on the sending device.
+
+Keep the original transfer materials if you need to reverify its signature
+after restoring the recipient Store's SQLite history from a backup. The
+restored Save retains its original reference and signer. Replay the original
+transfer to restore the separately held signed origin statement.
+
 ### Carry selected private edits onto a newer version
 
 Save the private edits and keep the exact **Reference** from `save` or

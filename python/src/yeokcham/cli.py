@@ -10,7 +10,14 @@ import sys
 from pathlib import Path
 from threading import Event
 
-from . import cli_autosaves, cli_backup, cli_context, cli_output, reference_workflow_cli
+from . import (
+    cli_autosaves,
+    cli_backup,
+    cli_context,
+    cli_output,
+    cli_private,
+    reference_workflow_cli,
+)
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -218,6 +225,10 @@ def _parser(
             "backup", help="protect or recover private history"
         )
         cli_backup.configure(backup)
+        private = commands.add_parser(
+            "private", help="exchange an exact private Save between your devices"
+        )
+        cli_private.configure(private)
     command("save", "save the attached working directory", key=True, auto_key=True)
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
@@ -453,6 +464,7 @@ def _parser(
             "checkout",
             "clone",
             "backup",
+            "private",
             "service-run",
             "auto-saves",
             "team",
@@ -1582,6 +1594,8 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
         return cli_autosaves.manage(args.store, args.repository, args.action)
     if args.command == "backup":
         return cli_backup.run(args)
+    if args.command == "private":
+        return cli_private.run(args)
     if args.command in (
         "share",
         "publish",
