@@ -113,6 +113,7 @@ Write = Literal[
     "archive-prepare",
     "archive-upload",
     "archive-complete",
+    "archive-install",
     "workflow-policy",
     "workflow-review",
 ]

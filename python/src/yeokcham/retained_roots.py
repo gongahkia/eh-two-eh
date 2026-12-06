@@ -61,6 +61,7 @@ def retained_roots(
         """
     if profile in _ARCHIVE_PROFILES:
         query += """
+            UNION SELECT 'working',snapshot FROM save
             UNION SELECT 'target',snapshot FROM workflow_basis
             UNION SELECT 'target',snapshot FROM workflow_candidate
             UNION SELECT 'target',snapshot FROM workflow_outbox

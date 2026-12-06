@@ -42,11 +42,18 @@ def archive_image(
                 "archive is not a qualified SQLite image",
             )
             found = db.execute("SELECT singleton,id,profile FROM repository").fetchall()
+            rows = tuple(schema_rows(db))
             require(
                 len(found) == 1
                 and found[0][:2] == (1, repo.raw)
                 and found[0][2] in _PROFILES
-                and tuple(schema_rows(db)) == _PROFILES[found[0][2]](),
+                and (
+                    rows == _PROFILES[found[0][2]]()
+                    or (
+                        found[0][2] == governed_workflow_schema.PROFILE
+                        and rows == governed_workflow_schema.portable_schema()
+                    )
+                ),
                 Code.UNSUPPORTED,
                 "archive SQLite profile or repository differs",
             )

@@ -99,6 +99,17 @@ class _Metadata(_ReviewMetadata):
     _expected_schema = staticmethod(schema.expected_schema)
     _install_schema = staticmethod(schema.install)
 
+    def _known_schema(self, rows: tuple[tuple[str, str, str, str], ...]) -> bool:
+        return rows == schema.expected_schema() or rows == schema.portable_schema()
+
+
+class _ArchiveInstallMetadata(_Metadata):
+    @staticmethod
+    def _install_schema(
+        connection: sqlite3.Connection, *, ddl: str = schema.PORTABLE_DDL
+    ) -> None:
+        schema.install(connection, ddl=ddl)
+
 
 class _ReaderMetadata(_ReviewReaderMetadata):
     _seeded_attachment = True
@@ -107,6 +118,9 @@ class _ReaderMetadata(_ReviewReaderMetadata):
     profile = schema.PROFILE
     _marker_prefix = schema.MARKER
     _expected_schema = staticmethod(schema.expected_schema)
+
+    def _known_schema(self, rows: tuple[tuple[str, str, str, str], ...]) -> bool:
+        return rows == schema.expected_schema() or rows == schema.portable_schema()
 
 
 def _policies(db: sqlite3.Connection) -> tuple[tuple[bytes, bytes], ...]:
@@ -146,6 +160,10 @@ class GovernedWorkflowStore(ReviewWorkflowStore):
         cls, path: Path, repository: RepositoryId, *, timeout: float = 1
     ) -> Self:
         return cls(_Metadata.initialize(path, repository, timeout=timeout))
+
+    @classmethod
+    def initialize_archive_stage(cls, path: Path, repository: RepositoryId) -> Self:
+        return cls(_ArchiveInstallMetadata.initialize(path, repository))
 
     @classmethod
     def open(cls, path: Path, repository: RepositoryId, *, timeout: float = 1) -> Self:

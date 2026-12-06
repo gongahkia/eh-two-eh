@@ -479,7 +479,9 @@ def _inventory(
         history,
         artifact.read,
     )
-    layout = inspect_archive_layout(metadata, repo, history, set(readback.objects))
+    layout = inspect_archive_layout(
+        metadata, repo, history, set(readback.objects), completion.manifest
+    )
     cursors = {space.workspace: space.cursor for space in layout.spaces}
     require(
         args.space is None or args.space in cursors,
@@ -642,7 +644,7 @@ def _recover(
             pins = ArchivedPeerHistory(
                 header, fetch, args.root, args.record, args.epoch, args.policy
             )
-            install_archive_history(
+            spaces = install_archive_history(
                 context.store,
                 managed=True,
                 peer=pins,
@@ -650,16 +652,18 @@ def _recover(
                 **recover_input,
             )
     else:
-        install_archive_history(
+        spaces = install_archive_history(
             context.store, managed=True, progress=progress, **recover_input
         )
+    originals = {
+        row.capture: str(SaveReference(args.repository, row.capture, row.state))
+        for row in history.saves
+    }
     return {
         "status": "Recovered history",
         "manifest": completion.manifest.hex(),
-        "saves": [
-            str(SaveReference(args.repository, row.capture, row.state))
-            for row in history.saves
-        ],
+        "saves": list(originals.values()),
+        "current": [originals[row.cursor] for row in spaces if row.cursor is not None],
     }
 
 

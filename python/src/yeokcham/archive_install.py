@@ -19,6 +19,7 @@ from .archive_coverage import (
     verify_archived_saves,
 )
 from .archive_image import archive_image
+from .archive_portable import PortableHistory, install_portable_history, project_history
 from .archive_receipt import ArchiveCompletion, recover_archive_objects
 from .attachment_writer import _RENAME_NOREPLACE
 from .authority_bundle import AuthorityBundle, EpochId
@@ -351,6 +352,7 @@ def inspect_archive_layout(
     repo: RepositoryId,
     history: ArchiveHistory,
     objects: set[StoredObjectId],
+    manifest: CiphertextId,
 ) -> ArchivedLayout:
     """Describe the authenticated image without verifying or installing object files."""
     with archive_image(metadata, repo) as (db, profile):
@@ -365,12 +367,32 @@ def inspect_archive_layout(
                 Code.UNSUPPORTED,
                 "shared history is in an older archive profile",
             )
-            _history(db, history, objects)
+            _installation_history(db, profile, history, objects, manifest)
         except ContentError as error:
             if error.code is not Code.UNSUPPORTED:
                 raise
             limitation = str(error)
         return ArchivedLayout(spaces, shared, limitation)
+
+
+def _installation_history(
+    db: sqlite3.Connection,
+    profile: str,
+    history: ArchiveHistory,
+    objects: set[StoredObjectId] | None,
+    manifest: CiphertextId | None,
+) -> _History | PortableHistory:
+    try:
+        return _history(db, history, objects)
+    except ContentError as error:
+        if (
+            error.code != Code.UNSUPPORTED
+            or profile != governed_workflow_schema.PROFILE
+            or manifest is None
+            or objects is None
+        ):
+            raise
+    return project_history(db, history, manifest, objects)
 
 
 def _read_image(
@@ -381,7 +403,8 @@ def _read_image(
     objects: set[StoredObjectId] | None = None,
     *,
     require_peers: bool = False,
-) -> _History:
+    manifest: CiphertextId | None = None,
+) -> _History | PortableHistory:
     with archive_image(raw, repo) as (db, profile):
         _check_active_restore(db)
         if peer is not None:
@@ -398,7 +421,7 @@ def _read_image(
                 "shared archive requires its independently pinned peer checkpoint. "
                 "Use backup inventory to inspect this archive and list exact Saves.",
             )
-        return _history(db, expected, objects)
+        return _installation_history(db, profile, expected, objects, manifest)
 
 
 def _stage_name(
@@ -501,7 +524,7 @@ def install_archive_history(
     peer: ArchivedPeerHistory | None = None,
     managed: bool = False,
     progress: Callable[[str], None] | None = None,
-) -> None:
+) -> tuple[SpaceState, ...]:
     """Recover private Saves, optionally alongside the same governed checkpoint."""
     destination = checked_path(destination)
     check_runtime(destination)
@@ -520,27 +543,57 @@ def install_archive_history(
     )
     inventory = set(objects)
     history = _read_image(
-        image, repository, expected, peer, inventory, require_peers=managed
+        image,
+        repository,
+        expected,
+        peer,
+        inventory,
+        require_peers=managed,
+        manifest=expected_completion.manifest if managed else None,
+    )
+    states = (
+        history.cursors() if isinstance(history, PortableHistory) else history.states
     )
 
     def verify(store: DetachedStore) -> None:
         with store._reader():
             verified = None
             with store._connection() as db:
-                require(
-                    _history(db, expected, inventory) == history,
-                    Code.INTEGRITY,
-                    "installed archive history differs",
-                )
-                for draft in history.drafts:
-                    store._draft(db, draft.before.workspace, draft.key)
+                if isinstance(history, PortableHistory):
+                    require(
+                        db.execute(
+                            "SELECT 1 FROM sqlite_schema WHERE name='archive_install'"
+                        ).fetchone() is not None,
+                        Code.INTEGRITY,
+                        "existing Store was not installed from this archive",
+                    )
+                    require(
+                        db.execute("SELECT manifest FROM archive_install").fetchall()
+                        == [(history.manifest.raw,)]
+                        and project_history(db, expected, history.manifest, inventory)
+                        == history,
+                        Code.INTEGRITY,
+                        "installed portable history differs",
+                    )
+                    for _, space, key, *_ in history.drafts:
+                        store._draft(db, WorkspaceId(space), key)
+                    roots = history.roots()
+                else:
+                    require(
+                        _history(db, expected, inventory) == history,
+                        Code.INTEGRITY,
+                        "installed archive history differs",
+                    )
+                    for draft in history.drafts:
+                        store._draft(db, draft.before.workspace, draft.key)
+                    roots = {item.snapshot for item in history.requests}
                 if peer is not None:
                     verified = _verify_peer(db, repository, peer)
             if verified is not None:
                 graph, trust = verified
                 verify_incremental_content(graph, store._files.read, lambda *_: None)
                 graph.verify_records(trust, store._files.read, incremental=True)
-            for root in {item.snapshot for item in history.requests}:
+            for root in roots:
                 store._verify(root)
             store._files.check_binding()
 
@@ -591,7 +644,7 @@ def install_archive_history(
             pass
         else:
             verify_installed(chain)
-            return
+            return states
 
         temp = _stage_name(
             leaf, expected_completion, trusted_receipt_key, managed, peer
@@ -623,12 +676,16 @@ def install_archive_history(
                 # A power cut during initialization must never leave an admitted stage.
                 with TemporaryDirectory(prefix=".init-", dir=path.parent) as scratch:
                     empty = Path(scratch) / "history"
-                    store_type = (
-                        DetachedStore
-                        if peer is None and not managed
-                        else GovernedWorkflowStore
-                    )
-                    with store_type.initialize(empty, repository):
+                    initialize: Callable[
+                        [Path, RepositoryId], AbstractContextManager[object]
+                    ]
+                    if isinstance(history, PortableHistory):
+                        initialize = GovernedWorkflowStore.initialize_archive_stage
+                    elif peer is None and not managed:
+                        initialize = DetachedStore.initialize
+                    else:
+                        initialize = GovernedWorkflowStore.initialize
+                    with initialize(empty, repository):
                         pass
                     with _fd(os.open(scratch, linux.DIRECTORY)) as source:
                         linux._checked(
@@ -646,9 +703,12 @@ def install_archive_history(
                     else "Installing private history."
                 )
             with open_stage(path) as store:
-                _install_requests(
-                    store, history, objects, resume=resume, progress=progress
-                )
+                if isinstance(history, PortableHistory):
+                    install_portable_history(store, history, objects)
+                else:
+                    _install_requests(
+                        store, history, objects, resume=resume, progress=progress
+                    )
                 if progress is not None:
                     progress("Verifying staged history before making it available.")
                 verify(store)
@@ -671,3 +731,4 @@ def install_archive_history(
             with suppress(OSError):
                 os.rmdir(temp, dir_fd=parent)
                 os.fsync(parent)
+    return states

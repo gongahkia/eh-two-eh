@@ -33,6 +33,33 @@ BEGIN SELECT RAISE(ABORT,'cloned record needs an exact review receipt'); END;
 )
 
 
+# An archived restore Save keeps its manifest and original operation identity
+# as provenance, without carrying a native restore or attachment into the Store.
+PORTABLE_DDL = (
+    DDL.replace(
+        "    safety_role TEXT CHECK(safety_role IN ('safety','recovery')),",
+        "    safety_role TEXT CHECK(safety_role IN ('safety','recovery')),\n"
+        "    archive_origin BLOB CHECK(length(archive_origin)=48),",
+        1,
+    ).replace(
+        "(keep_operation IS NOT NULL)+(safety_operation IS NOT NULL)=1)",
+        "(keep_operation IS NOT NULL)+(safety_operation IS NOT NULL)"
+        "+(archive_origin IS NOT NULL)=1)",
+        1,
+    )
+    + """
+CREATE TABLE archive_install(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    manifest BLOB NOT NULL CHECK(length(manifest)=32)
+) STRICT;
+CREATE TRIGGER archive_install_no_update BEFORE UPDATE ON archive_install
+BEGIN SELECT RAISE(ABORT,'immutable archive installation'); END;
+CREATE TRIGGER archive_install_no_delete BEFORE DELETE ON archive_install
+BEGIN SELECT RAISE(ABORT,'retained archive installation'); END;
+"""
+)
+
+
 def install(connection: sqlite3.Connection, *, ddl: str = DDL) -> None:
     review_composed_schema.install(connection, ddl=ddl)
 
@@ -41,4 +68,11 @@ def install(connection: sqlite3.Connection, *, ddl: str = DDL) -> None:
 def expected_schema() -> tuple[tuple[str, str, str, str], ...]:
     with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
         install(db)
+        return tuple(schema_rows(db))
+
+
+@cache
+def portable_schema() -> tuple[tuple[str, str, str, str], ...]:
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+        install(db, ddl=PORTABLE_DDL)
         return tuple(schema_rows(db))

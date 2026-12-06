@@ -119,8 +119,11 @@ class _AttachmentMetadata(DetachedStore):
             raise StoreError("InvalidStore", "unsupported attachment metadata header")
         return image
 
+    def _known_schema(self, rows: tuple[tuple[str, str, str, str], ...]) -> bool:
+        return rows == self._expected_schema()
+
     def _check_profile(self, db: sqlite3.Connection) -> None:
-        if tuple(schema_rows(db)) != self._expected_schema():
+        if not self._known_schema(tuple(schema_rows(db))):
             raise StoreError("InvalidStore", "unrecognized attachment metadata schema")
         if db.execute("SELECT * FROM repository").fetchall() != [
             (1, self.repository.raw, self.profile)

@@ -639,18 +639,23 @@ reference. The two references end in the same State ID. For immediate
 access while a whole-history install is unfinished, use a separate private
 `XDG_STATE_HOME` for the selective recovery and the resulting checkout.
 
-Whole-history installation covers the linear private Save projection and
-the original covered requests. The inventory reports whether the archived
-metadata supports whole-history installation. If it lists a shared record
-and supports whole-history recovery, supply the exact incremental peer bundle
+Whole-history recovery preserves the original Save references, parent history,
+and current Save in each Space, including history created by a completed restore.
+The receipt lists the Saves that were current at the time of backup. Use one of
+those references with `attach` to continue in a new directory, or use the inventory
+to choose an earlier Save. The recovery installs history in fresh state and creates
+filesystem bindings only when you attach a checkout.
+
+If the inventory lists a shared record, supply the exact incremental peer bundle
 with `--peer-checkpoint` and its independently supplied clone trust reference
 with `--trust-file` or `--trust`. Use `--root`, `--epoch`, `--record`, and
 `--policy` if you hold the pins separately. Installation checks those
-pins against the archived governed history. A nonlinear local cursor or an
-active native restore requires selective recovery instead of whole-history
-installation. Run selective recovery for each exact Save you need. You can
-recover Saves from different Spaces into one fresh Store and attach them in
-separate checkouts. Native continuations remain bound to their original volume.
+pins against the archived governed history. If the inventory says selective
+recovery is required, use `backup recover --save` for each exact Save you need.
+An archive taken during an active native restore is one such case. You can recover
+Saves from different Spaces into one fresh Store and attach them in separate
+checkouts. Use the original volume and the interrupted restore workflow to
+resume a native operation.
 
 After a Done restore, stop processes writing in the workspace and verify
 that the exact stage is in a completed backup. The following command

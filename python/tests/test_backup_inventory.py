@@ -1,11 +1,16 @@
 """Recover exact private Saves on a replacement device after a real restore."""
 
 import json
+import os
+import signal
+import subprocess
+import sys
 from contextlib import ExitStack
 
 from test_cli_backup import create_options, recovery_options
 from test_contextual_cli import invoke, project, result
 from test_team_conflict_pilot import Peer, accept, identity, share
+from yeokcham.governed_workflow_store import GovernedWorkflowReader
 from yeokcham.save_reference import SaveReference
 
 
@@ -29,6 +34,12 @@ def seed_archive(directory):
     assert (
         restored["status"] == "Done"
         and story.read_bytes() == b"Dispatch through Gate A.\n"
+    )
+    story.write_bytes(b"Dispatch through Gate D this morning.\n")
+    result(work, state, "save", "--key", "gate-d")
+    plan = result(work, state, "restore", "0", "--key", "rewind-again")
+    result(
+        work, state, "restore", "--key", "rewind-again", "--confirm", plan["confirm"]
     )
     (work / "working-only").write_bytes(b"Current unrecorded shift note.\n")
 
@@ -129,7 +140,7 @@ def test_inventory_and_exact_recovery_of_a_governed_archive_after_restore(tmp_pa
     assert not fresh.exists()
     assert inventory["space_count"] == 2 and inventory["object_data_verified"] is False
     assert inventory["shared_record"] == accepted["record"]
-    assert "linear" in inventory["whole_history_limit"]
+    assert inventory["whole_history_limit"] is None
     by_reference = {row["reference"]: row for row in inventory["saves"]}
     assert by_reference[original["reference"]]["archived_current"]
     assert by_reference[alternative["reference"]]["archived_current"]
@@ -163,7 +174,7 @@ def test_inventory_and_exact_recovery_of_a_governed_archive_after_restore(tmp_pa
         < filtered["save_count"]
     )
     human = invoke(tmp_path, fresh, *command).stdout
-    assert b"Use selective recovery" in human
+    assert b"Whole-history recovery needs the matching --peer-checkpoint" in human
     assert b"Recovery reads and verifies the archived file contents." in human
     assert by_reference[milestone["reference"]]["reference"].encode() in human
     assert not fresh.exists()
@@ -181,30 +192,98 @@ def test_inventory_and_exact_recovery_of_a_governed_archive_after_restore(tmp_pa
     )
     trust = tmp_path / "checkpoint.trust"
     trust.write_text(invitation["clone_trust"] + "\n")
-    nonlinear = invoke(
-        tmp_path,
-        fresh,
+    full = (
         *recover,
         "--peer-checkpoint",
         checkpoint,
         "--trust-file",
         trust,
-        "--json",
-        code=1,
     )
-    failure = json.loads(nonlinear.stderr)
-    assert failure["code"] == "UnsupportedFormat" and "linear" in failure["error"]
-    assert not list(fresh.rglob("FORMAT"))
+    cut = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import os, signal, sys
+from yeokcham import archive_install, cli
+
+install = archive_install.install_portable_history
+
+def interrupt(*args):
+    install(*args)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+archive_install.install_portable_history = interrupt
+raise SystemExit(cli.main(sys.argv[1:]))
+""",
+            *full,
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "XDG_STATE_HOME": str(fresh)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert cut.returncode == -signal.SIGKILL, cut.stderr
+    staged = list(fresh.rglob("FORMAT"))
+    assert len(staged) == 1 and staged[0].parent.name == "history"
+    recovered = result(tmp_path, fresh, *full)
+    assert recovered["status"] == "Recovered history"
+    assert recovered["saves"] == list(by_reference)
+    assert set(recovered["current"]) == {
+        original["reference"],
+        alternative["reference"],
+    }
+    assert result(tmp_path, fresh, *full) == recovered
+
+    repo = SaveReference.parse(original["reference"]).repository
+    old_store = state / "yeokcham-v2/repositories" / repo.hex() / "store"
+    recovered_store = fresh / "yeokcham-v2/repositories" / repo.hex() / "store"
+    with (
+        GovernedWorkflowReader.open(old_store, repo) as before,
+        GovernedWorkflowReader.open(recovered_store, repo) as after,
+    ):
+        for saved in original, alternative:
+            space = SaveReference.parse(saved["reference"]).capture.workspace
+            assert after.workspace(space) == before.workspace(space)
+            assert after.history(space) == before.history(space)
+            assert after.inspect_claim(space) is None
+        with after._metadata._connection() as db:
+            assert db.execute("SELECT count(*) FROM restore_operation").fetchone() == (
+                0,
+            )
+            assert db.execute("SELECT count(*) FROM attachment_active").fetchone() == (
+                0,
+            )
+
+    # The same spelling as the old path works, with a new native binding.
+    replacement = tmp_path / "replacement-projects" / source.name
+    replacement.parent.mkdir(mode=0o700)
+    continued = result(
+        tmp_path,
+        fresh,
+        "attach",
+        replacement,
+        "--from",
+        original["reference"],
+    )
+    assert continued["state"] == original["state"]
+    assert (replacement / "story").read_bytes() == b"Dispatch through Gate A.\n"
+    (replacement / "story").write_bytes(b"Continue at Gate A on the new machine.\n")
+    assert result(replacement, fresh, "save")["save"] == 1
+    selective = tmp_path / "selective-state"
 
     for saved, expected in (
         (milestone, b"Dispatch through Gate B.\n"),
         (alternative, b"Use Gate C for the night shift.\n"),
     ):
-        recovered = result(tmp_path, fresh, *recover, "--save", saved["reference"])
+        recovered = result(tmp_path, selective, *recover, "--save", saved["reference"])
         space = SaveReference.parse(saved["reference"]).capture.workspace.hex()
         destination = source.with_name(f"recovered-{space}")
         continued = result(
-            tmp_path, fresh, "attach", destination, "--from", recovered["reference"]
+            tmp_path, selective, "attach", destination, "--from", recovered["reference"]
         )
         assert continued["state"] == saved["state"]
         assert (destination / "story").read_bytes() == expected

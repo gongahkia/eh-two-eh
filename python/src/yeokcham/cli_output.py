@@ -86,7 +86,7 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
             "trust reference. Use --trust-file, --trust or the four individual peer pins."
         )
     else:
-        yield "The metadata supports replaying linear private history."
+        yield "The metadata supports recovering the retained private history."
     saves = _rows(result["saves"])
     if not saves:
         yield "No more Saves in this selection."
@@ -823,6 +823,16 @@ def human(
             yield from _identity("User service", result["service"], terminal)
         case "backup" if result["status"] == "ArchiveInventory":
             yield from _archive_inventory(result, terminal)
+        case "backup" if result["status"] == "Recovered history":
+            yield f"Recovered {len(cast(list[str], result['saves']))} private Saves."
+            for reference in cast(list[str], result["current"]):
+                yield from _identity("Current at backup", reference, terminal)
+            yield from terminal.wrap(
+                "Open a recovered Save with yeokcham-v2 attach DIRECTORY --from REFERENCE."
+            )
+            yield from terminal.wrap(
+                "Run backup inventory with the same archive and pins to find earlier Saves."
+            )
         case "backup" if result["status"] == "BackupStatus":
             if "available_bytes" in result:
                 free = cast(int, result["available_bytes"])
