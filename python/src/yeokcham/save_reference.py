@@ -107,9 +107,7 @@ def verify_reference(reader: "CopyOutRecoveryReader", reference: SaveReference) 
     rows = reader.history(
         reference.capture.workspace, after=reference.capture.sequence - 1, limit=1
     )
-    if (
-        not rows
-        or rows[0].identity != reference.capture
-        or rows[0].snapshot != reference.state
-    ):
+    if not rows or rows[0].identity != reference.capture:
+        raise ContentError(Code.UNAVAILABLE, "exact Save is absent from this Store")
+    if rows[0].snapshot != reference.state:
         raise ContentError(Code.INTEGRITY, "reference differs from the retained Save")

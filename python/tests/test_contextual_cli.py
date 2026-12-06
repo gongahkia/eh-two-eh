@@ -342,6 +342,10 @@ signal.pause()
     different = source.rsplit(":", 1)[0] + ":" + "00" * 32
     refused = invoke(tmp_path, state, "diff", different, "--json", code=1)
     assert json.loads(refused.stderr)["code"] == "IntegrityFailure"
+    repository, space, _, snapshot = source.removeprefix("yc2:").split(":")
+    missing = f"yc2:{repository}:{space}:2:{snapshot}"
+    absent = invoke(tmp_path, state, "diff", missing, "--json", code=1)
+    assert json.loads(absent.stderr)["code"] == "Unavailable"
 
 
 def test_init_enrolls_the_workspace_without_creating_a_successor(tmp_path):
