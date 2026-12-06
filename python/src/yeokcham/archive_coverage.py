@@ -1,6 +1,7 @@
 """Verify an authenticated archive inventory against exact local history."""
 
 import hashlib
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -101,23 +102,27 @@ def _objects(data: codec.Value) -> dict[StoredObjectId, CiphertextId]:
     return result
 
 
+def verify_archived_saves(db: sqlite3.Connection, history: ArchiveHistory) -> None:
+    rows = db.execute(
+        "SELECT space,seq,snapshot FROM save ORDER BY space,seq LIMIT ?",
+        (_MAX_SAVES + 1,),
+    ).fetchall()
+    require(
+        rows
+        == [
+            (s.capture.workspace.raw, s.capture.sequence, s.state.raw)
+            for s in history.saves
+        ],
+        Code.INTEGRITY,
+        "managed archive Saves differ from the completed image",
+    )
+
+
 def _managed_roots(
     image: bytes, repository: RepositoryId, history: ArchiveHistory
 ) -> tuple[SnapshotId | ContentId, ...]:
     with archive_image(image, repository) as (db, profile):
-        rows = db.execute(
-            "SELECT space,seq,snapshot FROM save ORDER BY space,seq LIMIT ?",
-            (_MAX_SAVES + 1,),
-        ).fetchall()
-        require(
-            rows
-            == [
-                (s.capture.workspace.raw, s.capture.sequence, s.state.raw)
-                for s in history.saves
-            ],
-            Code.INTEGRITY,
-            "managed archive Saves differ from the completed image",
-        )
+        verify_archived_saves(db, history)
         return retained_roots(db, profile)
 
 
@@ -212,6 +217,48 @@ def _read_manifest(
     return version, history, CiphertextId(_identity(metadata_ref)), _objects(objects)
 
 
+def _open_ciphertext(
+    scope: ArchiveScope,
+    key: bytes,
+    kind: ArchiveBlobKind,
+    identity: CiphertextId,
+    read: Callable[[CiphertextId], bytes | None],
+) -> bytes:
+    envelope = read(identity)
+    if envelope is None:
+        raise ContentError(
+            Code.UNAVAILABLE, f"missing exact archive ciphertext ({kind.name.lower()})"
+        )
+    require(type(envelope) is bytes, Code.INVALID_CONTENT, "invalid archive ciphertext")
+    require(
+        len(envelope) <= 8 * 1024 * 1024 + 512,
+        Code.RESOURCE_LIMIT,
+        "archive ciphertext byte limit",
+    )
+    require(
+        hashlib.sha256(envelope).digest() == identity.raw,
+        Code.INTEGRITY,
+        "archive ciphertext identity differs",
+    )
+    return open_archive_blob(replace(scope, kind=kind), key, envelope)
+
+
+def read_archive_metadata(
+    scope: ArchiveScope,
+    key: bytes,
+    identity: CiphertextId,
+    history: ArchiveHistory,
+    read: Callable[[CiphertextId], bytes | None],
+) -> bytes:
+    metadata = _open_ciphertext(scope, key, ArchiveBlobKind.INDEX, identity, read)
+    require(
+        hashlib.sha256(metadata).digest() == history.metadata_digest.raw,
+        Code.INTEGRITY,
+        "archive metadata differs from completed backup",
+    )
+    return metadata
+
+
 def _verified_objects(
     *,
     scope: ArchiveScope,
@@ -236,35 +283,15 @@ def _verified_objects(
         history == expected, Code.INTEGRITY, "archive history differs from exact backup"
     )
 
-    def opened(kind: ArchiveBlobKind, identity: CiphertextId) -> bytes:
-        envelope = read(identity)
-        if envelope is None:
-            raise ContentError(Code.UNAVAILABLE, "missing exact archive ciphertext")
-        require(
-            type(envelope) is bytes, Code.INVALID_CONTENT, "invalid archive ciphertext"
-        )
-        require(
-            len(envelope) <= 8 * 1024 * 1024 + 512,
-            Code.RESOURCE_LIMIT,
-            "archive ciphertext byte limit",
-        )
-        require(
-            hashlib.sha256(envelope).digest() == identity.raw,
-            Code.INTEGRITY,
-            "archive ciphertext identity differs",
-        )
-        return open_archive_blob(replace(scope, kind=kind), key, envelope)
-
-    metadata = opened(ArchiveBlobKind.INDEX, metadata_ref)
-    require(
-        hashlib.sha256(metadata).digest() == history.metadata_digest.raw,
-        Code.INTEGRITY,
-        "archive metadata differs from completed backup",
-    )
+    metadata = read_archive_metadata(scope, key, metadata_ref, history, read)
 
     def fetch(identity: StoredObjectId) -> bytes | None:
         ref = inventory.get(identity)
-        return None if ref is None else opened(ArchiveBlobKind.OBJECT, ref)
+        return (
+            None
+            if ref is None
+            else _open_ciphertext(scope, key, ArchiveBlobKind.OBJECT, ref, read)
+        )
 
     roots: tuple[SnapshotId | ContentId, ...] = (
         tuple(dict.fromkeys(save.state for save in history.saves))

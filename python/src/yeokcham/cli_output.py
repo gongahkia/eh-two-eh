@@ -67,6 +67,45 @@ def _rows(value: object) -> list[Fields]:
     return cast(list[Fields], value)
 
 
+def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
+    yield "Archive receipt, manifest and metadata verified."
+    yield "Recovery reads and verifies the archived file contents."
+    yield from _identity("Manifest", result["manifest"], terminal)
+    yield f"{result['save_count']} private Saves across {result['space_count']} Spaces."
+    if result["shared_record"] is not None:
+        yield from _identity(
+            "Archived shared record", result["shared_record"], terminal
+        )
+    if result["whole_history_limit"]:
+        reason = _safe(result["whole_history_limit"])
+        yield "Use selective recovery for this archive."
+        yield from terminal.wrap(reason[:1].upper() + reason[1:] + ".")
+    elif result["shared_record"] is not None:
+        yield from terminal.wrap(
+            "Whole-history recovery needs the matching --peer-checkpoint and an independent "
+            "trust reference. Use --trust-file, --trust or the four individual peer pins."
+        )
+    else:
+        yield "The metadata supports replaying linear private history."
+    saves = _rows(result["saves"])
+    if not saves:
+        yield "No more Saves in this selection."
+    space = None
+    for row in saves:
+        if space != row["space"]:
+            space = row["space"]
+            yield from _identity("Space", space, terminal)
+        current = " (current at backup)" if row["archived_current"] else ""
+        yield f"Private Save #{row['save']}{current}"
+        yield from _identity("Exact Save reference", row["reference"], terminal)
+    if result["next_after"] is not None:
+        yield from _identity("Next page (--after)", result["next_after"], terminal)
+    if saves:
+        yield from terminal.wrap(
+            "To recover one Save, run backup recover with the same pins and --save REFERENCE."
+        )
+
+
 def _inbox_action(item: Fields, terminal: Terminal) -> Iterator[str]:
     paths = cast(list[str], item["selected_paths"])
     if paths:
@@ -782,6 +821,8 @@ def human(
             yield f"Automatic Saves: {_safe(result['status'])} ({_safe(result['detail'])})"
             yield "Start at login: " + ("enabled" if result["enabled"] else "disabled")
             yield from _identity("User service", result["service"], terminal)
+        case "backup" if result["status"] == "ArchiveInventory":
+            yield from _archive_inventory(result, terminal)
         case "backup" if result["status"] == "BackupStatus":
             if "available_bytes" in result:
                 free = cast(int, result["available_bytes"])

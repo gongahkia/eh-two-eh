@@ -12,13 +12,18 @@ from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
 from . import codec, governed_workflow_schema
-from .archive_coverage import ArchivedSave, ArchiveHistory, CiphertextId
+from .archive_coverage import (
+    ArchivedSave,
+    ArchiveHistory,
+    CiphertextId,
+    verify_archived_saves,
+)
 from .archive_image import archive_image
 from .archive_receipt import ArchiveCompletion, recover_archive_objects
 from .attachment_writer import _RENAME_NOREPLACE
 from .authority_bundle import AuthorityBundle, EpochId
 from .detached_store import DetachedStore, SpaceState
-from .errors import Code, require
+from .errors import Code, ContentError, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import (
     CaptureId,
@@ -51,6 +56,13 @@ class ArchivedPeerHistory:
     record: RecordId
     epoch: EpochId
     policy: RecordId
+
+
+@dataclass(frozen=True)
+class ArchivedLayout:
+    spaces: tuple[SpaceState, ...]
+    shared_record: RecordId | None
+    whole_history_limit: str | None
 
 
 @dataclass(frozen=True)
@@ -132,6 +144,24 @@ def _install_drafts(store: DetachedStore, drafts: list[_ArchivedDraft]) -> None:
             store.close_draft(saved.before.workspace, saved.key)
 
 
+def _spaces(db: sqlite3.Connection) -> tuple[SpaceState, ...]:
+    rows = db.execute(
+        "SELECT id,version,cursor,next_seq FROM space ORDER BY id LIMIT 4097"
+    ).fetchall()
+    require(len(rows) <= 4096, Code.RESOURCE_LIMIT, "archive Space count")
+    spaces = []
+    for raw, version, cursor, next_seq in rows:
+        space = WorkspaceId(raw)
+        state = SpaceState(
+            space,
+            version,
+            None if cursor is None else CaptureId(space, cursor),
+            next_seq,
+        )
+        spaces.append(state)
+    return tuple(spaces)
+
+
 def _history(
     db: sqlite3.Connection,
     expected: ArchiveHistory,
@@ -142,14 +172,10 @@ def _history(
     saves = []
     save_rows = []
     covered = {item.state for item in expected.saves}
-    rows = db.execute(
-        "SELECT id,version,cursor,next_seq FROM space ORDER BY id LIMIT 4097"
-    ).fetchall()
-    require(len(rows) <= 4096, Code.RESOURCE_LIMIT, "archive Space count")
     count = db.execute("SELECT count(*) FROM save_request").fetchone()[0]
     require(count <= 16384, Code.RESOURCE_LIMIT, "archive Save request count")
-    for raw, version, cursor, next_seq in rows:
-        space = WorkspaceId(raw)
+    for archived in _spaces(db):
+        space = archived.workspace
         state = SpaceState(space, 0, None, 0)
         current = None
         for (
@@ -167,7 +193,7 @@ def _history(
             SELECT key,digest,expected_version,parent,snapshot,state,changed,result_seq,result_version
             FROM save_request WHERE space=? ORDER BY expected_version,changed,key
             """,
-            (raw,),
+            (space.raw,),
         ):
             snapshot = SnapshotId(snapshot)
             parent_seq = None if state.cursor is None else state.cursor.sequence
@@ -210,16 +236,11 @@ def _history(
             )
             if advances:
                 saves.append(ArchivedSave(capture, snapshot))
-                save_rows.append((raw, sequence, parent_seq, snapshot.raw, key))
+                save_rows.append((space.raw, sequence, parent_seq, snapshot.raw, key))
                 current = snapshot
                 state = SpaceState(space, result, capture, sequence + 1)
         require(
-            (
-                state.version,
-                None if state.cursor is None else state.cursor.sequence,
-                state.next_sequence,
-            )
-            == (version, cursor, next_seq),
+            state == archived,
             Code.UNSUPPORTED,
             "archive Space has a cursor transition outside linear Saves",
         )
@@ -312,6 +333,46 @@ def _verify_peer(
     return graph, trust
 
 
+def _check_active_restore(db: sqlite3.Connection) -> None:
+    require(
+        db.execute("SELECT 1 FROM restore_active_owner LIMIT 1").fetchone() is None,
+        Code.UNSUPPORTED,
+        "archive has an active in-place restore",
+    )
+
+
+def _shared_record(db: sqlite3.Connection) -> RecordId | None:
+    row = db.execute("SELECT current FROM workflow_branch WHERE singleton=1").fetchone()
+    return None if row is None else RecordId(row[0])
+
+
+def inspect_archive_layout(
+    metadata: bytes,
+    repo: RepositoryId,
+    history: ArchiveHistory,
+    objects: set[StoredObjectId],
+) -> ArchivedLayout:
+    """Describe the authenticated image without verifying or installing object files."""
+    with archive_image(metadata, repo) as (db, profile):
+        verify_archived_saves(db, history)
+        spaces = _spaces(db)
+        shared = _shared_record(db)
+        limitation = None
+        try:
+            _check_active_restore(db)
+            require(
+                shared is None or profile == governed_workflow_schema.PROFILE,
+                Code.UNSUPPORTED,
+                "shared history is in an older archive profile",
+            )
+            _history(db, history, objects)
+        except ContentError as error:
+            if error.code is not Code.UNSUPPORTED:
+                raise
+            limitation = str(error)
+        return ArchivedLayout(spaces, shared, limitation)
+
+
 def _read_image(
     raw: bytes,
     repo: RepositoryId,
@@ -322,11 +383,7 @@ def _read_image(
     require_peers: bool = False,
 ) -> _History:
     with archive_image(raw, repo) as (db, profile):
-        require(
-            db.execute("SELECT 1 FROM restore_active_owner LIMIT 1").fetchone() is None,
-            Code.UNSUPPORTED,
-            "archive has an active in-place restore",
-        )
+        _check_active_restore(db)
         if peer is not None:
             require(
                 profile == governed_workflow_schema.PROFILE,
@@ -336,9 +393,10 @@ def _read_image(
             _verify_peer(db, repo, peer)
         elif require_peers:
             require(
-                db.execute("SELECT 1 FROM workflow_branch").fetchone() is None,
+                _shared_record(db) is None,
                 Code.UNAVAILABLE,
-                "shared archive requires its independently pinned peer checkpoint",
+                "shared archive requires its independently pinned peer checkpoint. "
+                "Use backup inventory to inspect this archive and list exact Saves.",
             )
         return _history(db, expected, objects)
 

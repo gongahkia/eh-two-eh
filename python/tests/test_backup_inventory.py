@@ -1,0 +1,214 @@
+"""Recover exact private Saves on a replacement device after a real restore."""
+
+import json
+from contextlib import ExitStack
+
+from test_cli_backup import create_options, recovery_options
+from test_contextual_cli import invoke, project, result
+from test_team_conflict_pilot import Peer, accept, identity, share
+from yeokcham.save_reference import SaveReference
+
+
+def seed_archive(directory):
+    """Seed two private Spaces and one accepted record with disposable signers."""
+    work, _, state = project(directory)
+    story = work / "story"
+    story.write_bytes(b"Dispatch through Gate A.\n")
+    original = result(work, state, "init")
+    story.write_bytes(b"Dispatch through Gate B.\n")
+    milestone = result(work, state, "save", "--key", "gate-b")
+    second = work.with_name("dispatch-alternative")
+    result(work, state, "attach", str(second), "--from", milestone["reference"])
+    (second / "story").write_bytes(b"Use Gate C for the night shift.\n")
+    alternative = result(second, state, "save", "--key", "gate-c")
+    (work / "unrecorded").write_bytes(b"Remove on restore.\n")
+    plan = result(work, state, "restore", "0", "--key", "rewind")
+    restored = result(
+        work, state, "restore", "--key", "rewind", "--confirm", plan["confirm"]
+    )
+    assert (
+        restored["status"] == "Done"
+        and story.read_bytes() == b"Dispatch through Gate A.\n"
+    )
+    (work / "working-only").write_bytes(b"Current unrecorded shift note.\n")
+
+    archive, offline = directory / "archive", directory / "offline"
+    offline.mkdir(mode=0o700)
+    key_file = offline / "recovery"
+    checkpoint = directory / "checkpoint"
+    with ExitStack() as signers:
+        publisher = identity(directory / "publisher", signers)
+        reviewer = Peer(work, state, *identity(directory / "reviewer", signers))
+        reviewer.command(
+            "team",
+            "init",
+            "--publisher",
+            publisher[0],
+            "--reviewer",
+            reviewer.key,
+            "--signer-socket",
+            reviewer.socket,
+        )
+        revision = share(
+            Peer(work, state, *publisher), 1, directory / "reviewed", "story"
+        )
+        accepted = accept(reviewer, directory / "acceptance", revision)
+        invitation = reviewer.command("invite", checkpoint, *reviewer.sign)
+        created = reviewer.command(
+            "backup",
+            "create",
+            archive,
+            *create_options(key_file, reviewer.socket, reviewer.key),
+        )
+    return (
+        work,
+        state,
+        second,
+        original,
+        milestone,
+        alternative,
+        created,
+        key_file,
+        checkpoint,
+        invitation,
+        accepted,
+    )
+
+
+def test_inventory_and_exact_recovery_of_a_governed_archive_after_restore(tmp_path):
+    (
+        source,
+        state,
+        second,
+        original,
+        milestone,
+        alternative,
+        created,
+        key_file,
+        checkpoint,
+        invitation,
+        accepted,
+    ) = seed_archive(tmp_path)
+    assert result(source, state, "status")["cursor"]["save"] == 0
+    archive = tmp_path / "archive"
+    fresh = tmp_path / "replacement-state"
+    options = recovery_options(created, key_file)
+    command = ("backup", "inventory", archive, *options)
+    missing_input = invoke(
+        tmp_path,
+        fresh,
+        "backup",
+        "inventory",
+        archive,
+        *recovery_options(created, key_file.with_name("missing")),
+        "--json",
+        code=1,
+    )
+    missing = json.loads(missing_input.stderr)
+    assert missing["code"] == "Unavailable" and "original file" in missing["error"]
+    wrong_pin = invoke(tmp_path, fresh, *command[:-1], "f" * 64, "--json", code=1)
+    assert json.loads(wrong_pin.stderr)["code"] == "IntegrityFailure"
+    wrong_signer = invoke(
+        tmp_path,
+        fresh,
+        "backup",
+        "inventory",
+        archive,
+        "--manifest",
+        created["manifest"],
+        "--receipt-key",
+        "0" * 64,
+        "--recovery-key",
+        key_file,
+        "--json",
+        code=1,
+    )
+    assert json.loads(wrong_signer.stderr)["code"] == "IntegrityFailure"
+
+    inventory = result(tmp_path, fresh, *command)
+    assert not fresh.exists()
+    assert inventory["space_count"] == 2 and inventory["object_data_verified"] is False
+    assert inventory["shared_record"] == accepted["record"]
+    assert "linear" in inventory["whole_history_limit"]
+    by_reference = {row["reference"]: row for row in inventory["saves"]}
+    assert by_reference[original["reference"]]["archived_current"]
+    assert by_reference[alternative["reference"]]["archived_current"]
+    assert not by_reference[milestone["reference"]]["archived_current"]
+    milestone_space = SaveReference.parse(
+        milestone["reference"]
+    ).capture.workspace.hex()
+    alternative_space = SaveReference.parse(
+        alternative["reference"]
+    ).capture.workspace.hex()
+    assert {row["space"] for row in inventory["saves"]} == {
+        milestone_space,
+        alternative_space,
+    }
+    assert inventory["save_count"] == len(inventory["saves"]) == created["saves"]
+    page = result(tmp_path, fresh, *command, "--limit", "1")
+    remaining = result(tmp_path, fresh, *command, "--after", page["next_after"])
+    assert page["saves"] + remaining["saves"] == inventory["saves"]
+    false_reference = (
+        milestone["reference"].rsplit(":", 1)[0] + ":" + alternative["state"]
+    )
+    wrong_cursor = invoke(
+        tmp_path, fresh, *command, "--after", false_reference, "--json", code=1
+    )
+    assert json.loads(wrong_cursor.stderr)["code"] == "IntegrityFailure"
+    filtered = result(tmp_path, fresh, *command, "--space", milestone_space)
+    assert all(row["space"] == milestone_space for row in filtered["saves"])
+    assert (
+        filtered["matched_save_count"]
+        == len(filtered["saves"])
+        < filtered["save_count"]
+    )
+    human = invoke(tmp_path, fresh, *command).stdout
+    assert b"Use selective recovery" in human
+    assert b"Recovery reads and verifies the archived file contents." in human
+    assert by_reference[milestone["reference"]]["reference"].encode() in human
+    assert not fresh.exists()
+
+    recover = ("backup", "recover", archive, *options)
+    incomplete = invoke(
+        tmp_path, fresh, *recover, "--peer-checkpoint", checkpoint, "--json", code=1
+    )
+    err = json.loads(incomplete.stderr)["error"]
+    assert all(flag in err for flag in ("--root", "--epoch", "--record", "--policy"))
+    absent_checkpoint = invoke(tmp_path, fresh, *recover, "--json", code=1)
+    assert (
+        "independently pinned peer checkpoint"
+        in json.loads(absent_checkpoint.stderr)["error"]
+    )
+    trust = tmp_path / "checkpoint.trust"
+    trust.write_text(invitation["clone_trust"] + "\n")
+    nonlinear = invoke(
+        tmp_path,
+        fresh,
+        *recover,
+        "--peer-checkpoint",
+        checkpoint,
+        "--trust-file",
+        trust,
+        "--json",
+        code=1,
+    )
+    failure = json.loads(nonlinear.stderr)
+    assert failure["code"] == "UnsupportedFormat" and "linear" in failure["error"]
+    assert not list(fresh.rglob("FORMAT"))
+
+    for saved, expected in (
+        (milestone, b"Dispatch through Gate B.\n"),
+        (alternative, b"Use Gate C for the night shift.\n"),
+    ):
+        recovered = result(tmp_path, fresh, *recover, "--save", saved["reference"])
+        space = SaveReference.parse(saved["reference"]).capture.workspace.hex()
+        destination = source.with_name(f"recovered-{space}")
+        continued = result(
+            tmp_path, fresh, "attach", destination, "--from", recovered["reference"]
+        )
+        assert continued["state"] == saved["state"]
+        assert (destination / "story").read_bytes() == expected
+        assert not (destination / "working-only").exists()
+    assert (source / "story").read_bytes() == b"Dispatch through Gate A.\n"
+    assert (source / "working-only").read_bytes() == b"Current unrecorded shift note.\n"
+    assert (second / "story").read_bytes() == b"Use Gate C for the night shift.\n"

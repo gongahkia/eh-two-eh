@@ -1462,7 +1462,7 @@ def main(argv: list[str] | None = None) -> int:
         args = _parse(tokens, versioned, explicit)
         if args.command == "doctor":
             result = cli_context.doctor(args.directory)
-        elif args.command == "backup" and args.backup_mode == "recover":
+        elif args.command == "backup" and args.backup_mode in ("inventory", "recover"):
             result = cli_backup.run(args)
         elif args.command == "carry":
             result = _carry(args)

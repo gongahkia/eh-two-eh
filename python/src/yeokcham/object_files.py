@@ -165,7 +165,7 @@ def _check_sqlite_build(version: str, extension: str, library: str) -> None:
         raise StoreError("UnsupportedRuntime", "SQLite source/options profile mismatch")
 
 
-def check_runtime(path: Path) -> None:
+def check_runtime_build() -> None:
     if (
         sys.version_info[:3] != (3, 14, 8)
         or sys.platform != "linux"
@@ -193,6 +193,10 @@ def check_runtime(path: Path) -> None:
         _runtime_hash(Path(_sqlite3.__file__)),
         _runtime_hash(library),
     )
+
+
+def check_runtime(path: Path) -> None:
+    check_runtime_build()
     target = path if path.exists() else path.parent
     if _mount_filesystem(target, Path("/proc/self/mountinfo").read_text()) != "btrfs":
         raise StoreError(

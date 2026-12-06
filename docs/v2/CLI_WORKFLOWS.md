@@ -546,7 +546,20 @@ confirmation rechecks the preconditions and can report a pause.
 Record the returned manifest ID and receipt public key separately from the
 archive. Retry with the original key and paths to complete and verify the
 same backup. On a fresh qualified device, place the archive and offline key
-in separate directories. Recover using the independently recorded pins.
+in separate directories. Use the independently recorded pins to see which
+private Saves are in the archive before creating a replacement Store.
+
+```sh
+yeokcham-v2 backup inventory ARCHIVE --manifest MANIFEST \
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY
+```
+
+The inventory authenticates the receipt, manifest, and archived metadata
+without writing a Store. It lists exact Save references by Space and marks
+the Save that was current in each Space when the backup was taken. Use
+`--space SPACE` to narrow the list, or `--after REFERENCE` with the printed
+next-page reference to keep browsing. Recovery reads and verifies the
+archive object data before installing it.
 
 ```sh
 yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
@@ -560,7 +573,7 @@ again, reuses completed requests from the private staging directory, and
 makes the recovered history available after verification. `--progress`
 prints progress to stderr, including the number of reused requests.
 
-To recover one exact Save, pass its original reference as
+To recover one exact Save, copy its reference from the inventory and use
 `backup recover --save REFERENCE` with the same archive and pins. Use the
 reference printed under **Recovered Save** when running `attach`. The new
 checkout starts at Save 0 in its own Space, regardless of the original Save
@@ -570,12 +583,17 @@ access while a whole-history install is unfinished, use a separate private
 `XDG_STATE_HOME` for the selective recovery and the resulting checkout.
 
 Whole-history installation covers the linear private Save projection and
-the original covered requests. If the archive has shared history, supply the
-exact incremental peer bundle and independent pins using `--peer-checkpoint`,
-`--root`, `--epoch`, `--record`, and `--policy`. Installation checks those
+the original covered requests. The inventory reports whether the archived
+metadata supports whole-history installation. If it lists a shared record
+and supports whole-history recovery, supply the exact incremental peer bundle
+with `--peer-checkpoint` and its independently supplied clone trust reference
+with `--trust-file` or `--trust`. Use `--root`, `--epoch`, `--record`, and
+`--policy` if you hold the pins separately. Installation checks those
 pins against the archived governed history. A nonlinear local cursor or an
 active native restore requires selective recovery instead of whole-history
-installation. Native continuations remain bound to their original volume.
+installation. Run selective recovery for each exact Save you need. You can
+recover Saves from different Spaces into one fresh Store and attach them in
+separate checkouts. Native continuations remain bound to their original volume.
 
 After a Done restore, stop processes writing in the workspace and verify
 that the exact stage is in a completed backup. The following command

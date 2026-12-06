@@ -6,15 +6,25 @@ import hashlib
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
 
 from . import cli_context, codec
 from .archive_artifact import ArchiveArtifact, open_archive, write_archive
-from .archive_coverage import ArchiveHistory, CiphertextId, _read_manifest
+from .archive_coverage import (
+    ArchivedSave,
+    ArchiveHistory,
+    CiphertextId,
+    _read_manifest,
+    read_archive_metadata,
+)
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
-from .archive_install import ArchivedPeerHistory, install_archive_history
+from .archive_install import (
+    ArchivedPeerHistory,
+    inspect_archive_layout,
+    install_archive_history,
+)
 from .archive_receipt import (
     ArchiveCompletion,
     recover_archived_restore,
@@ -30,12 +40,19 @@ from .authority_bundle import EpochId
 from .detached_store import SpaceState
 from .errors import Code, ContentError, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
-from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
-from .object_files import StoreError, checked_path
+from .identities import (
+    CaptureId,
+    RecordId,
+    RepositoryId,
+    SnapshotId,
+    StoredObjectId,
+    WorkspaceId,
+)
+from .object_files import StoreError, check_runtime_build, checked_path
 from .observation import _fd
 from .private_store import _key
 from .reference_incremental_io import _DIR, open_incremental
-from .reference_workflow_cli import _public_key
+from .reference_workflow_cli import _public_key, trust_arguments
 from .restore_operation_progress import RestoreOperationId
 from .restore_stage_retirement import retire_restore_stage
 from .save_reference import SaveReference
@@ -54,6 +71,15 @@ class _RecoveryInputs(TypedDict):
     read: Callable[[CiphertextId], bytes | None]
 
 
+@dataclass(frozen=True)
+class _Readback:
+    recovery_key: bytes
+    epoch_key: bytes
+    history: ArchiveHistory
+    metadata: CiphertextId
+    objects: dict[StoredObjectId, CiphertextId]
+
+
 def configure(parser: argparse.ArgumentParser) -> None:
     operations = parser.add_subparsers(
         dest="backup_mode", required=True, metavar="MODE"
@@ -63,6 +89,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     recover = operations.add_parser(
         "recover", help="install verified private history on this device"
+    )
+    inventory = operations.add_parser(
+        "inventory",
+        help="list Saved versions and recovery requirements without installing",
     )
     purge = operations.add_parser(
         "purge", help="purge archived bytes displaced by a Done restore"
@@ -92,7 +122,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     status_keys.add_argument("--key-hex", dest="backup_request", type=bytes.fromhex)
     status.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    for operation in (create, recover, purge):
+    for operation in (create, recover, inventory, purge):
         operation.add_argument("archive", type=Path)
         operation.add_argument("--recovery-key", type=Path, required=True)
         operation.add_argument(
@@ -124,8 +154,31 @@ def configure(parser: argparse.ArgumentParser) -> None:
         required=True,
         help="absolute SSH agent socket path",
     )
-    recover.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
-    recover.add_argument("--peer-checkpoint", type=Path)
+    for operation in (recover, inventory, purge):
+        operation.add_argument(
+            "--manifest",
+            type=CiphertextId.from_hex,
+            required=True,
+            help="manifest ID recorded independently of the archive",
+        )
+    inventory.add_argument(
+        "--space", type=WorkspaceId.from_hex, help="list Saves from one archived Space"
+    )
+    inventory.add_argument(
+        "--after",
+        type=SaveReference.parse,
+        metavar="REFERENCE",
+        help="continue after the exact reference shown by the previous page",
+    )
+    inventory.add_argument(
+        "--limit", type=int, default=20, help="Saves per page (1–100)"
+    )
+    recover.add_argument(
+        "--peer-checkpoint",
+        type=Path,
+        help="matching incremental shared-history bundle",
+    )
+    trust_arguments(recover)
     recover.add_argument("--root", type=bytes.fromhex)
     recover.add_argument("--epoch", type=EpochId.from_hex)
     recover.add_argument("--record", type=RecordId.from_hex)
@@ -136,7 +189,6 @@ def configure(parser: argparse.ArgumentParser) -> None:
     recover.add_argument(
         "--progress", action="store_true", help="show recovery progress on stderr"
     )
-    purge.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
     purge.add_argument("--archive-key", type=os.fsencode, required=True)
     purge.add_argument(
         "--key", type=os.fsencode, required=True, help="original restore request key"
@@ -174,7 +226,7 @@ def _readback(
     manifest: CiphertextId,
     receipt_key: bytes,
     key_path: Path,
-) -> tuple[bytes, bytes, ArchiveHistory]:
+) -> _Readback:
     completion = artifact.completion
     require(
         completion.manifest == manifest,
@@ -188,10 +240,10 @@ def _readback(
         recovery,
         artifact.wrapped,
     )
-    _, history, _, _ = _read_manifest(
+    _, history, metadata, objects = _read_manifest(
         completion.scope, epoch_key, manifest, artifact.encrypted_manifest
     )
-    return recovery, epoch_key, history
+    return _Readback(recovery, epoch_key, history, metadata, objects)
 
 
 def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
@@ -347,14 +399,14 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
                 Code.INTEGRITY,
                 "directory contains a different backup request",
             )
-            _, epoch_key, history = _readback(
+            readback = _readback(
                 artifact,
                 manifest=completion.manifest,
                 receipt_key=signer.public_key,
                 key_path=key,
             )
             require(
-                history == prepared.history,
+                readback.history == prepared.history,
                 Code.INTEGRITY,
                 "backup differs from pinned history",
             )
@@ -362,8 +414,8 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
                 expected_completion=completion,
                 trusted_receipt_key=signer.public_key,
                 signature=artifact.signature,
-                key=epoch_key,
-                expected=history,
+                key=readback.epoch_key,
+                expected=readback.history,
                 encrypted_manifest=artifact.encrypted_manifest,
                 read=artifact.read,
             )
@@ -371,7 +423,7 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
             store.complete_archive(
                 args.key,
                 signature=artifact.signature,
-                epoch_key=epoch_key,
+                epoch_key=readback.epoch_key,
                 encrypted_manifest=artifact.encrypted_manifest,
                 read=artifact.read,
             )
@@ -381,8 +433,99 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
         "manifest": completion.manifest.hex(),
         "generation": completion.generation,
         "objects": verified.objects,
-        "saves": len(history.saves),
+        "saves": len(readback.history.saves),
         "receipt_key": signer.public_key.hex(),
+    }
+
+
+def _exact_archived_save(
+    repo: RepositoryId, history: ArchiveHistory, reference: SaveReference
+) -> ArchivedSave:
+    require(
+        reference.repository == repo,
+        Code.UNAVAILABLE,
+        "Save reference belongs to a different repository than this archive",
+    )
+    selected = next(
+        (row for row in history.saves if row.capture == reference.capture), None
+    )
+    if selected is None:
+        raise ContentError(Code.UNAVAILABLE, "exact Save is absent from this archive")
+    require(
+        selected.state == reference.state,
+        Code.INTEGRITY,
+        "Save reference State differs from the archived Save",
+    )
+    return selected
+
+
+def _inventory(
+    args: argparse.Namespace, artifact: ArchiveArtifact, key: Path
+) -> dict[str, object]:
+    if not 1 <= args.limit <= 100:
+        raise ValueError("archive inventory page requires a limit of 1..100")
+    readback = _readback(
+        artifact, manifest=args.manifest, receipt_key=args.receipt_key, key_path=key
+    )
+    check_runtime_build()
+    completion = artifact.completion
+    repo = completion.scope.repository
+    args.repository = repo
+    history = readback.history
+    metadata = read_archive_metadata(
+        completion.scope,
+        readback.epoch_key,
+        readback.metadata,
+        history,
+        artifact.read,
+    )
+    layout = inspect_archive_layout(metadata, repo, history, set(readback.objects))
+    cursors = {space.workspace: space.cursor for space in layout.spaces}
+    require(
+        args.space is None or args.space in cursors,
+        Code.UNAVAILABLE,
+        "Space is absent from this archive",
+    )
+    rows = [
+        row
+        for row in history.saves
+        if args.space is None or row.capture.workspace == args.space
+    ]
+    start = 0
+    if args.after is not None:
+        previous = _exact_archived_save(repo, history, args.after)
+        if previous not in rows:
+            raise ValueError("--after must name a Save in the selected Space")
+        start = rows.index(previous) + 1
+    displayed = rows[start : start + args.limit]
+
+    def reference(row: ArchivedSave) -> str:
+        return str(SaveReference(repo, row.capture, row.state))
+
+    return {
+        "status": "ArchiveInventory",
+        "manifest": completion.manifest.hex(),
+        "generation": completion.generation,
+        "space_count": len(cursors),
+        "save_count": len(history.saves),
+        "matched_save_count": len(rows),
+        "shared_record": None
+        if layout.shared_record is None
+        else layout.shared_record.hex(),
+        "whole_history_limit": layout.whole_history_limit,
+        "object_data_verified": False,
+        "saves": [
+            {
+                "space": row.capture.workspace.hex(),
+                "save": row.capture.sequence,
+                "archived_current": cursors[row.capture.workspace] == row.capture,
+                "reference": reference(row),
+            }
+            for row in displayed
+        ],
+        "next_after": reference(displayed[-1])
+        if start + len(displayed) < len(rows)
+        else None,
     }
 
 
@@ -399,29 +542,55 @@ def _recover(
         progress("Checking the archive receipt and recovery key.")
     completion = artifact.completion
     args.repository = completion.scope.repository
-    recovery, _, history = _readback(
+    readback = _readback(
         artifact,
         manifest=args.manifest,
         receipt_key=args.receipt_key,
         key_path=key,
     )
+    history = readback.history
     context = cli_context.Context(Path.cwd(), args.repository, WorkspaceId(bytes(16)))
     recover_input: _RecoveryInputs = {
         "expected_completion": completion,
         "trusted_receipt_key": args.receipt_key,
         "signature": artifact.signature,
-        "recovery_key": recovery,
+        "recovery_key": readback.recovery_key,
         "wrapped_key": artifact.wrapped,
         "expected": history,
         "encrypted_manifest": artifact.encrypted_manifest,
         "read": artifact.read,
     }
-    peer = (args.peer_checkpoint, args.root, args.epoch, args.record, args.policy)
-    if any(value is not None for value in peer) and not all(
-        value is not None for value in peer
-    ):
+    if args.trust is not None:
+        if any(
+            value is not None
+            for value in (args.root, args.epoch, args.record, args.policy)
+        ):
+            raise ValueError(
+                "choose either a trust reference or the four individual peer pins"
+            )
+        require(
+            args.trust.repository == args.repository,
+            Code.INTEGRITY,
+            "peer trust reference belongs to a different repository than this archive",
+        )
+        args.root, args.epoch, args.record, args.policy = (
+            args.trust.root,
+            args.trust.epoch,
+            args.trust.record,
+            args.trust.policy,
+        )
+    peer = {
+        "--peer-checkpoint": args.peer_checkpoint,
+        "--root": args.root,
+        "--epoch": args.epoch,
+        "--record": args.record,
+        "--policy": args.policy,
+    }
+    missing = [flag for flag, value in peer.items() if value is None]
+    if missing and len(missing) < len(peer):
         raise ValueError(
-            "provide the peer checkpoint together with root, epoch, record and policy"
+            "provide the remaining independently verified peer checkpoint inputs "
+            + ", ".join(missing)
         )
     if (args.operation is None) != (args.state is None):
         raise ValueError("recover a displaced State with both --operation and --state")
@@ -437,15 +606,7 @@ def _recover(
             progress("Verifying the selected State.")
         if args.save is not None:
             source = args.save
-            require(
-                source.repository == args.repository
-                and any(
-                    row.capture == source.capture and row.state == source.state
-                    for row in history.saves
-                ),
-                Code.UNAVAILABLE,
-                "exact Save is absent from this archive",
-            )
+            _exact_archived_save(args.repository, history, source)
             rescued = recover_archived_save(capture=source.capture, **recover_input)
             selection = b"save\0" + hashlib.sha256(source.fork_key()).digest()
         else:
@@ -511,12 +672,14 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     with open_archive(archive) as artifact:
         if args.backup_mode == "recover":
             return _recover(args, artifact, key)
+        if args.backup_mode == "inventory":
+            return _inventory(args, artifact, key)
         require(
             artifact.completion.scope.repository == args.repository,
             Code.INTEGRITY,
             "backup names a different repository",
         )
-        _, epoch_key, _ = _readback(
+        readback = _readback(
             artifact,
             manifest=args.manifest,
             receipt_key=args.receipt_key,
@@ -528,7 +691,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 args.space,
                 key=args.key,
                 archive_key=args.archive_key,
-                epoch_key=epoch_key,
+                epoch_key=readback.epoch_key,
                 encrypted_manifest=artifact.encrypted_manifest,
                 read=artifact.read,
                 purge=True,
