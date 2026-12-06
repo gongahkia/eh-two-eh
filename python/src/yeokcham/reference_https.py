@@ -16,6 +16,9 @@ from .errors import Code, ContentError, require
 from .reference_offer_io import MAX_TRANSFER
 
 _TRANSFER_TIMEOUT = 120
+_RETRY = (
+    "HTTPS artifact transfer unavailable. Retry with the same URL and trust options."
+)
 
 
 def fetch_artifact[T](
@@ -97,20 +100,21 @@ def fetch_artifact[T](
                     require(
                         monotonic() < deadline,
                         Code.UNAVAILABLE,
-                        "HTTPS artifact deadline",
+                        _RETRY,
                     )
                     chunk = response.read1(min(65536, remaining))
-                    require(
-                        bool(chunk), Code.INVALID_ENCODING, "truncated HTTPS artifact"
-                    )
+                    require(bool(chunk), Code.UNAVAILABLE, _RETRY)
                     spool.write(chunk)
                     remaining -= len(chunk)
                 spool.seek(0)
                 return decode(spool)
-    except (http.client.HTTPException, OSError) as error:
+    except ssl.SSLCertVerificationError as error:
         raise ContentError(
-            Code.UNAVAILABLE, "HTTPS artifact transfer unavailable"
+            Code.UNAVAILABLE,
+            "HTTPS certificate verification failed. Check the server name and trusted CA file.",
         ) from error
+    except (http.client.HTTPException, OSError) as error:
+        raise ContentError(Code.UNAVAILABLE, _RETRY) from error
     finally:
         if timer is not None:
             timer.cancel()

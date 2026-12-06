@@ -17,7 +17,7 @@ from yeokcham import content, reference_https
 from yeokcham.acceptance_reference import AcceptanceIntent, SignedAcceptance
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
-from yeokcham.errors import ContentError
+from yeokcham.errors import Code, ContentError
 from yeokcham.identities import RecordId
 from yeokcham.public_projection import Selection
 from yeokcham.reference_history_io import write_history
@@ -133,6 +133,12 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
                 stalled.set()
                 release.wait(timeout=5)
                 return
+            if self.path == "/interrupted":
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"partial")
+                return
             super().do_GET()
 
     handler = functools.partial(Handler, directory=str(remote))
@@ -154,6 +160,11 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
                     )
                 assert stalled.is_set() and not release.is_set()
                 release.set()
+            with pytest.raises(ContentError, match="Retry with the same URL") as cut:
+                reference_https.fetch_artifact(
+                    origin + "/interrupted", read_bootstrap_stream, ca_file=cert
+                )
+            assert cut.value.code is Code.UNAVAILABLE
             pinned = ("--epoch", epoch.hex(), "--record", genesis.record.hex())
             acquire = ("workflow-receive", origin + "/bootstrap", *pinned)
             assert (
