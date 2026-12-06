@@ -89,7 +89,7 @@ def test_backup_replays_and_installs_a_managed_history_from_independent_storage(
     offline.mkdir(mode=0o700)
     key_file = offline / "key"
     with signer(tmp_path) as (socket, public):
-        options = create_options(key_file, socket, public)
+        options = create_options(key_file, socket, str(tmp_path / "signer.pub"))
         full = """
 import errno, sys
 from yeokcham import archive_artifact
@@ -162,6 +162,7 @@ main(sys.argv[1:])
         )
         assert pending["request"]["save"] == 1
         created = result(work, state, "backup", "create", str(archive), *options)
+        assert created["receipt_key"] == public
         current = result(work, state, "backup", "status")
         assert (
             current["request"]["state"] == "Verified"

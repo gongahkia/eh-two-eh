@@ -465,10 +465,10 @@ it and use `catch-up`, or clone it separately to open the agreed files.
 ## Encrypted backup and recovery
 
 Use an operator-controlled Ed25519 signer loaded into a local OpenSSH agent.
-Use its raw 32-byte public key as hex for `RECEIPT_KEY`, and pass the explicit
-signer socket as `SOCKET`. Keep `OFFLINE_KEY` in a separate owner-only mode
-`0700` directory outside the project and the archive. The first backup
-provisions this recovery key at mode `0600`.
+Use its OpenSSH `.pub` file or raw 32-byte public key as hex for `RECEIPT_KEY`.
+Pass the absolute signer socket path as `SOCKET`. Keep `OFFLINE_KEY` in a
+separate owner-only mode `0700` directory outside the project and the
+archive. The first backup provisions this recovery key at mode `0600`.
 
 ```sh
 yeokcham-v2 backup create ARCHIVE --key BACKUP_REQUEST \

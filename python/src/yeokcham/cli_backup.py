@@ -35,6 +35,7 @@ from .object_files import StoreError, checked_path
 from .observation import _fd
 from .private_store import _key
 from .reference_incremental_io import _DIR, open_incremental
+from .reference_workflow_cli import _public_key
 from .restore_operation_progress import RestoreOperationId
 from .restore_stage_retirement import retire_restore_stage
 from .save_reference import SaveReference
@@ -94,7 +95,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
     for operation in (create, recover, purge):
         operation.add_argument("archive", type=Path)
         operation.add_argument("--recovery-key", type=Path, required=True)
-        operation.add_argument("--receipt-key", type=bytes.fromhex, required=True)
+        operation.add_argument(
+            "--receipt-key",
+            type=_public_key,
+            metavar="KEY",
+            required=True,
+            help="trusted Ed25519 public key as hex or an OpenSSH .pub file",
+        )
         operation.add_argument(
             "--json",
             dest="json",
@@ -111,7 +118,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
         type=bytes.fromhex,
         help="exact request key from backup status",
     )
-    create.add_argument("--signer-socket", type=Path, required=True)
+    create.add_argument(
+        "--signer-socket",
+        type=Path,
+        required=True,
+        help="absolute SSH agent socket path",
+    )
     recover.add_argument("--manifest", type=CiphertextId.from_hex, required=True)
     recover.add_argument("--peer-checkpoint", type=Path)
     recover.add_argument("--root", type=bytes.fromhex)
