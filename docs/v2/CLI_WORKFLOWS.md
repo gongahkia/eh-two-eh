@@ -645,6 +645,8 @@ The receipt lists the Saves that were current at the time of backup. Use one of
 those references with `attach` to continue in a new directory, or use the inventory
 to choose an earlier Save. The recovery installs history in fresh state and creates
 filesystem bindings only when you attach a checkout.
+From an attached checkout, use `history --space SPACE` to inspect another recovered
+Space in the same Store.
 
 If the inventory lists a shared record, supply the exact incremental peer bundle
 with `--peer-checkpoint` and its independently supplied clone trust reference

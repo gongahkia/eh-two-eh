@@ -677,6 +677,53 @@ reconciliation, kept Save 2, and captured the next edit as Save 3. All four
 Saves were opened and byte-compared. A graphical login session and physical
 laptop suspend remain unqualified.
 
+## Replacement workstation and private device exchange
+
+A fresh recovery operator received an encrypted archive, a signed checkpoint
+and separate pins. Two Spaces and all six original Save references were
+available after whole-history recovery. The operator opened the two Saves
+that were current at backup, including desk Save 0 after a completed restore
+with later Saves still present. They opened the earlier Gate B draft separately
+and saved the next desk edit from Gate A. The one retry was an inspection from
+a directory outside an attached Space. The guide now identifies where to run
+that inspection. A clean Btrfs guest installed the wheel offline and repeated
+the recovery and continuation. A native regression kills installation after
+the staged metadata commits, then checks that retry preserves the exact
+parents and cursors without importing the old native bindings.
+[Recovery workflow](../CLI_WORKFLOWS.md#recover-on-a-fresh-device) ·
+[Interruption regression](../../../python/tests/test_backup_inventory.py)
+
+A fresh user exchanged two divergent private Saves between separate local
+Stores with disposable signing identities. Each side opened the other's
+exact Save in a different directory and saved a continuation. The source
+files, later unsaved notes and both original cursors matched their pre-transfer
+copies. Replay returned the same local reference, and wrong sender and
+manifest pins were refused. The initial quickstart link led to team setup.
+It now links to owner-only exchange. This exercise used local artifacts and
+separate Stores for the two devices and delivery channels.
+[Private exchange guide](../CLI_WORKFLOWS.md#continue-private-work-across-two-offline-devices)
+
+A second fresh user installed the pinned runtime offline alongside system
+CPython 3.14.10 and SQLite 3.54.1. The user-local virtual environment ran the
+admitted CPython 3.14.8 and SQLite 3.54.0 and captured a verified Automatic Save
+in the foreground. A separate systemd guest kept its Btrfs home after the two
+system packages were replaced in its root image. The existing login service
+resumed after PAM login and produced the next Save. A further clean reboot
+and login produced another Save. The package test used a disposable guest
+root and covered Python and SQLite replacement.
+[User-local installation](../../INSTALL.md#install-alongside-system-python-and-sqlite)
+
+With two large captures and two compiler jobs running, three exact rounds
+verified that the small edited Space could use the additional bounded
+worker slot. Foreground inspection tests also measured fresh-process CLI
+startup, live comparisons and attachment. Recorded inspection still missed
+the interactive budget in the measured samples. A fresh user independently
+identified the recorded Save and unsaved draft in each Space, verified the
+new Automatic Save, and compared all sibling working-file hashes before and
+after. The trial found that `space-list` wrapped raw rows and lacked checkout
+paths. The human view now prints exact IDs, recorded paths and Save numbers.
+[Foreground and shared-Store qualification](V2_FOREGROUND_AND_SHARED_STORE_QUALIFICATION.md)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
@@ -692,6 +739,7 @@ laptop suspend remain unqualified.
 | Interrupt restore in Prepared, Applying, Safety or purge | Native process-kill fixtures and guest reboots exercised recovery, containment and replay. A live human recovery drill remains open. [Guest reboot results](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#recovery-across-boots) |
 | Restart with a remounted or substituted workspace | Native tests exercise rebind and refusals for mismatched markers or volumes. The recovery run also enrolled an older legitimately pinned workspace. [Rebind tests](../../../python/tests/test_managed_rebind.py) · [Guest reboot results](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#recovery-across-boots) |
 | Hand off private work to another local agent or retry after a lost response | Exact references and separate Spaces were exercised after the first sender died. The successor's work and the sender's later work stayed separate. [Handoff CLI tests](../../../python/tests/test_contextual_cli.py) |
+| Continue private work across two devices | Local isolated Stores exchanged exact encrypted Saves in both directions, verified origin, replayed receipts and preserved both original checkouts. [Replacement and private-device trial](#replacement-workstation-and-private-device-exchange) |
 | Start a team and invite a peer from a populated private project | The CLI trial verified an empty private-to-shared boundary. The two-key setup has crash and concurrent initializer tests. [Setup tests](../../../python/tests/test_team_init.py) |
 | Parallel contributors publish disjoint work or competing changes | The one-machine pilot covers competing selections of 3 through 10 distinct publishers, text, binary and directory conflicts, and one accepted selection combining 11 compatible revisions. |
 | Share only chosen paths or intentionally remove a path | Prior collaboration and projection tests cover selected paths and explicit deletion. The distinct-key trial kept private notes out of the accepted checkout. [Projection tests](../../../python/tests/test_public_projection.py) |

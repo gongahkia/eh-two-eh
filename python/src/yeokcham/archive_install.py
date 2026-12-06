@@ -560,10 +560,11 @@ def install_archive_history(
             verified = None
             with store._connection() as db:
                 if isinstance(history, PortableHistory):
+                    portable = db.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='archive_install'"
+                    ).fetchone()
                     require(
-                        db.execute(
-                            "SELECT 1 FROM sqlite_schema WHERE name='archive_install'"
-                        ).fetchone() is not None,
+                        portable is not None,
                         Code.INTEGRITY,
                         "existing Store was not installed from this archive",
                     )
