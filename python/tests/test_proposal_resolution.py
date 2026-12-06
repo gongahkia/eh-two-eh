@@ -4,9 +4,11 @@ import json
 from contextlib import ExitStack
 from dataclasses import replace
 
+import pytest
 from test_contextual_cli import invoke
 from test_team_conflict_pilot import Peer, accept, approve, clone, identity, share
 from yeokcham import cli_context
+from yeokcham.errors import Code, ContentError
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
 from yeokcham.identities import RecordId
 from yeokcham.reference_acceptance import ComposedIntent
@@ -127,6 +129,12 @@ def test_resolve_review_accept_and_clone_competing_proposals(tmp_path, monkeypat
             ((b"schedule",), RecordId.from_hex(a)),
             ((b"tree",), RecordId.from_hex(b)),
         )
+        over_budget = replace(
+            original, choices=(replace(original.choices[0], path=(b"p" * 200,) * 32),)
+        )
+        with pytest.raises(ContentError) as error:
+            over_budget.signing_bytes()
+        assert error.value.code is Code.RESOURCE_LIMIT
         changed = tmp_path / "false-context.proposal"
         changed.write_bytes(
             replace(

@@ -20,7 +20,8 @@ from .ignore_inspection import ignore_path
 from .local_inspection import compare_observed_states, diff_cursor
 from .public_projection import Selection
 from .publication_reference import PublicationReference, publication_digest
-from .reference_acceptance import MAX_RESOLVED_BYTES, ComposedIntent
+from .reference_acceptance import MAX_BYTES as MAX_COMPOSED_BYTES
+from .reference_acceptance import ComposedIntent
 from .reference_history import accepted_envelope
 from .reference_history_io import read_history, read_history_stream, write_history
 from .reference_https import fetch_artifact
@@ -786,7 +787,7 @@ def _reconcile_preview(
 
 
 def _resolution_file(path: Path) -> ComposedIntent:
-    intent = ComposedIntent.decode_if_composed(_small_file(path, MAX_RESOLVED_BYTES))
+    intent = ComposedIntent.decode_if_composed(_small_file(path, MAX_COMPOSED_BYTES))
     if intent is None or not intent.choices or intent.review_context is not None:
         raise ValueError("expected an unsigned proposal resolution")
     return intent

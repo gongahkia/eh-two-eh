@@ -14,7 +14,6 @@ from .reference_conflict import MAX_CHOICES, ProposalChoice
 _DOMAIN = b"yeokcham/reference/composed-acceptance/v2\0"
 _RESOLVED_DOMAIN = b"yeokcham/reference/resolved-acceptance/v2\0"
 MAX_BYTES = 4096
-MAX_RESOLVED_BYTES = 65536
 
 
 @dataclass(frozen=True)
@@ -72,8 +71,9 @@ class ComposedIntent:
             fields.append(self.review_context.raw)
         domain = _RESOLVED_DOMAIN if self.choices else _DOMAIN
         raw = domain + codec.encode(fields)
+        # resolved intents must fit the existing composed acceptance envelope
         require(
-            not self.choices or len(raw) <= MAX_RESOLVED_BYTES - 80,
+            not self.choices or len(raw) <= MAX_BYTES - 80,
             Code.RESOURCE_LIMIT,
             "resolved acceptance signing budget",
         )
@@ -92,7 +92,7 @@ class ComposedIntent:
         require(wire.startswith(domain), Code.UNSUPPORTED, "composed acceptance domain")
         fields = codec.decode(
             wire[len(domain) :],
-            max_bytes=MAX_RESOLVED_BYTES if resolved else MAX_BYTES,
+            max_bytes=MAX_BYTES,
             max_items=18000 if resolved else LIMITS.selected + 10,
             max_depth=5 if resolved else 3,
         )
@@ -165,7 +165,7 @@ class SignedComposition:
     @classmethod
     def decode_if_composed(cls, raw: bytes) -> "SignedComposition | None":
         wire, signature = content.array(
-            codec.decode(raw, max_bytes=MAX_RESOLVED_BYTES, max_items=3, max_depth=2), 2
+            codec.decode(raw, max_bytes=MAX_BYTES, max_items=3, max_depth=2), 2
         )
         if type(wire) is not bytes:
             return None
@@ -173,12 +173,14 @@ class SignedComposition:
         if intent is None:
             return None
         require(
-            type(signature) is bytes
-            and len(signature) == 64
-            and (bool(intent.choices) or len(raw) <= MAX_BYTES)
-            and (not intent.choices or intent.review_context is not None),
+            type(signature) is bytes and len(signature) == 64,
             Code.INVALID_ENCODING,
-            "composed signature or review field",
+            "composed signature field",
+        )
+        require(
+            not intent.choices or intent.review_context is not None,
+            Code.INVALID_ENCODING,
+            "resolved acceptance requires an exact review cut",
         )
         assert type(signature) is bytes
         return cls(intent, signature)
