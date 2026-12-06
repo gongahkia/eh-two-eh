@@ -133,6 +133,10 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
     elif cursor is not None and working == "modified":
         yield f"You have unsaved changes since private Save #{cursor['save']}."
         yield "Run yeokcham-v2 diff to see them."
+    elif result.get("working_check") == "recorded":
+        yield from terminal.wrap(
+            "Working files unchecked. Run yeokcham-v2 status for a live check."
+        )
     else:
         yield from terminal.wrap(
             "Working files unchecked."
@@ -467,6 +471,10 @@ def human(
             yield terminal.paint(f"{result['status']}: Save #{result['save']}", "1;36")
             if result.get("path"):
                 yield from terminal.wrap(_safe(result["path"]))
+        case "checkout":
+            yield "Opened an accepted record as private Save #0."
+            yield from _identity("Accepted record", result["record"], terminal)
+            yield from terminal.wrap(_safe(result["path"]))
         case "carry":
             if result["status"] == "Carried":
                 yield f"Created a separate checkout at private Save #{result['save']}."

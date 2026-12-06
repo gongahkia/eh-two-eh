@@ -136,6 +136,7 @@ def space_status(
                 "clean" if observed["matches_save"] else "modified"
             )
     if detailed:
+        result["working_check"] = "live" if live else "recorded"
         result["pending_saves"] = pending
         result["accepted"] = None
         if isinstance(reader, ReferenceWorkflowReader):
@@ -373,6 +374,8 @@ def _working_comparison(
             limits=metadata._capture_export_limits,
             protected=metadata._protected_directories(),
             use_ignore_rules=True,
+            _verify_detached=bool(limit),
+            _retain_frames=bool(limit),
         ) as observed:
             if isinstance(observed, ObservationRefused):
                 raise StoreError("RecoveryRequired", observed.describe())

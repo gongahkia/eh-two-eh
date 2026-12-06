@@ -76,6 +76,7 @@ def observe_attached(
     alternate_rules: obs.FixedRules | None = None,
     discover_rules: bool = False,
     _verify_detached: bool = True,
+    _retain_frames: bool = True,
 ) -> AbstractContextManager[obs.ObservedDirectory | obs.ObservationRefused]:
     """Observe an exact admitted binding while excluding its authenticated marker.
 
@@ -107,4 +108,5 @@ def observe_attached(
         alternate_rules=alternate_rules,
         discover_rules=discover_rules,
         _verify_detached=_verify_detached,
+        _retain_frames=_retain_frames,
     )

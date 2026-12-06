@@ -99,8 +99,17 @@ def test_read_working_edits_without_saving(tmp_path):
     assert result(nested, state, "diff")["changes"] == []
     (work / "story").write_text("unsaved\n")
     (work / "asset").write_bytes(b"\x00asset")
-    assert result(nested, state, "status")["working_state"] == "modified"
-    assert result(nested, state, "status", "--recorded")["working_state"] == "unknown"
+    live = result(nested, state, "status")
+    assert (live["working_check"], live["working_state"]) == ("live", "modified")
+    recorded = result(nested, state, "status", "--recorded")
+    assert (recorded["working_check"], recorded["working_state"]) == (
+        "recorded",
+        "unknown",
+    )
+    assert (
+        b"Working files unchecked. Run yeokcham-v2 status for a live check."
+        in invoke(nested, state, "status", "--recorded").stdout
+    )
     page = result(nested, state, "diff", "--limit", "1")
     assert page["changes"][0]["path"] == "asset"
     assert page["changes"][0]["patch"] is None
