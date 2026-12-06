@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -23,7 +24,12 @@ from .detached_store import SaveRequest, SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError, io_error
-from .observation import ObservationEvidence, ObservationRefused, ObservedDirectory
+from .observation import (
+    ObservationEvidence,
+    ObservationRefused,
+    ObservedDirectory,
+    _CapturedContents,
+)
 from .private_store import Capture, CaptureResult, _key, _workspace_id
 
 
@@ -35,6 +41,14 @@ class ManagedStatus:
     checked_ns: int | None
     failure: tuple[str, str] | None
     pending_key: bytes | None
+
+
+@dataclass(frozen=True)
+class _CheckedContents:
+    attachment: AttachmentEvidence
+    capture: CaptureId
+    state: SnapshotId
+    contents: _CapturedContents
 
 
 class _ManagedReaderMetadata(_RecoveryReaderMetadata):
@@ -119,6 +133,12 @@ class ManagedCaptureReader(CopyOutRecoveryReader):
 
 
 class ManagedCaptureStore(CopyOutRecoveryStore):
+    def __init__(self, metadata: _RecoveryWriterMetadata):
+        super().__init__(metadata)
+        self._checked_contents: OrderedDict[WorkspaceId, _CheckedContents] = (
+            OrderedDict()
+        )
+
     @classmethod
     def initialize(
         cls, path: Path, repository: RepositoryId, *, timeout: float = 1
@@ -144,7 +164,9 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
 
     @contextmanager
     def _observe_capture(
-        self, attachment: AttachmentEvidence | None
+        self,
+        attachment: AttachmentEvidence | None,
+        known: _CapturedContents | None = None,
     ) -> Iterator[ObservedDirectory]:
         if (
             attachment is None
@@ -160,6 +182,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             limits=self._metadata._capture_export_limits,
             # Every Save path verifies the complete retained State before its receipt.
             _verify_detached=False,
+            _known_contents=known,
         ) as observed:
             if isinstance(observed, ObservationRefused):
                 raise ObservationBlocked(observed)
@@ -325,7 +348,38 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
     ) -> CaptureId:
         metadata = self._metadata
         space = expected.workspace
-        with self._observe_capture(attachment) as observed:
+        cached = self._checked_contents.pop(space, None)
+        reusable = (
+            cached.contents
+            if cached is not None
+            and cached.attachment == attachment
+            and cached.capture == expected.cursor
+            and cached.state == current
+            else {}
+        )
+
+        def remember(capture: CaptureId, observed: ObservedDirectory) -> CaptureId:
+            assert attachment is not None and observed._contents is not None
+            self._checked_contents[space] = _CheckedContents(
+                attachment, capture, observed.snapshot, observed._contents
+            )
+            if len(self._checked_contents) > 2:
+                self._checked_contents.popitem(last=False)
+            return capture
+
+        def append(observed: ObservedDirectory, request_key: bytes) -> CaptureId:
+            result = metadata._append_capture_locked(
+                space,
+                observed.snapshot,
+                observed.resolve,
+                expected=expected,
+                key=request_key,
+                reuse_existing=True,
+                observed_objects=observed.objects,
+            )
+            return remember(result.capture, observed)
+
+        with self._observe_capture(attachment, reusable) as observed:
             if on_observed is not None:
                 on_observed(observed.evidence)
             if pending is not None and (pending.expected_version, pending.parent) == (
@@ -340,7 +394,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             else:
                 if expected.cursor is not None and current == observed.snapshot:
                     metadata._verify(current)
-                    return expected.cursor
+                    return remember(expected.cursor, observed)
                 key = os.urandom(32)
                 with metadata._transaction("managed-attempt") as db:
                     db.execute(
@@ -348,15 +402,23 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                         (key, space.raw),
                     )
             assert key is not None
-            return metadata._append_capture_locked(
-                space,
-                observed.snapshot,
-                observed.resolve,
-                expected=expected,
-                key=key,
-                reuse_existing=True,
-                observed_objects=observed.objects,
-            ).capture
+            try:
+                return append(observed, key)
+            except ContentError as error:
+                if error.code != Code.UNAVAILABLE or not observed._reused_contents:
+                    raise
+            frozen = observed.snapshot
+
+        # Rebuild missing retained frames only from the original pending State.
+        with self._observe_capture(attachment, {}) as observed:
+            if on_observed is not None:
+                on_observed(observed.evidence)
+            if observed.snapshot != frozen:
+                raise StoreError(
+                    "RecoveryRequired",
+                    "incomplete managed Save differs from current work",
+                )
+            return append(observed, key)
 
     def reconcile_managed(
         self,

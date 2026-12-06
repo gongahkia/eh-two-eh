@@ -218,6 +218,75 @@ def test_fresh_profile_refuses_old_reader(space):
         CopyOutRecoveryReader.open(path, REPO)
 
 
+def test_managed_save_reuses_content_only_for_matching_bytes(space, monkeypatch):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    changed = work / "changed"
+    retained = work / "retained"
+    kept = bytes(range(251)) * 1200
+    changed.write_bytes(b"before")
+    retained.write_bytes(kept)
+    first = store.reconcile_managed(SPACE)
+    assert first.failure is None and first.last_capture is not None
+
+    recorded = changed.stat()
+    changed.write_bytes(b"edited")
+    os.utime(changed, ns=(recorded.st_atime_ns, recorded.st_mtime_ns))
+    retained.chmod(0o755)
+    encoded = []
+    actual = content.write_content
+
+    def record(feeds, sink, *, expected_size=None):
+        encoded.append(expected_size)
+        return actual(feeds, sink, expected_size=expected_size)
+
+    monkeypatch.setattr(content, "write_content", record)
+    second = store.reconcile_managed(SPACE)
+    assert second.failure is None and second.last_capture is not None
+    assert second.last_capture.parent == first.last_capture.identity
+    assert encoded == [len(b"edited")]
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        tree = reader.read_snapshot(
+            second.last_capture.identity, max_file_bytes=len(kept)
+        )
+    assert tree[(b"changed",)].data == b"edited"
+    assert tree[(b"retained",)].data == kept
+    assert tree[(b"retained",)].mode is content.Mode.EXECUTABLE
+
+
+def test_managed_save_rebuilds_a_missing_cached_chunk_under_the_same_request(space):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    kept = bytes(range(251)) * 1200
+    (work / "uncached").write_bytes(b"first")
+    (work / "retained").write_bytes(kept)
+    captured = store.reconcile_managed(SPACE)
+    assert captured.failure is None and captured.last_capture is not None
+    objects = {}
+    manifest = content.write_content(
+        (kept,), objects.__setitem__, expected_size=len(kept)
+    )
+    assert len(objects) > 1
+    chunk, frame = next(
+        (oid, raw) for oid, raw in objects.items() if oid.raw != manifest.raw
+    )
+    missing = path / "objects" / chunk.hex()
+    missing.unlink()
+
+    (work / "uncached").write_bytes(b"second")
+    repaired = store.reconcile_managed(SPACE)
+    assert repaired.failure is None and repaired.last_capture is not None
+    assert repaired.last_capture.parent == captured.last_capture.identity
+    assert executor.rows(path, "SELECT count(*) FROM save_request") == [(2,)]
+    assert missing.read_bytes() == frame
+    with ManagedCaptureReader.open(path, REPO) as reader:
+        tree = reader.read_snapshot(
+            repaired.last_capture.identity, max_file_bytes=len(kept)
+        )
+    assert tree[(b"uncached",)].data == b"second"
+    assert tree[(b"retained",)].data == kept
+
+
 @pytest.mark.parametrize(
     "failed_at", ("existing-object-synced", "existing-object-dir-synced")
 )

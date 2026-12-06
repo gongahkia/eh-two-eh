@@ -7,7 +7,7 @@ import platform
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Literal
@@ -116,11 +116,24 @@ class ObservationEvidence:
 
 
 @dataclass(frozen=True)
+class _CapturedContent:
+    identity: ContentId
+    digest: bytes
+    size: int
+    frames: tuple[tuple[StoredObjectId, int], ...]
+
+
+_CapturedContents = dict[RawPath, _CapturedContent]
+
+
+@dataclass(frozen=True)
 class ObservedDirectory:
     snapshot: SnapshotId
     evidence: ObservationEvidence
     resolve: Resolver
     objects: tuple[StoredObjectId, ...] | None = None
+    _contents: _CapturedContents | None = None
+    _reused_contents: bool = False
 
 
 @dataclass(frozen=True)
@@ -328,29 +341,42 @@ class _Detached:
         self.fd: int | None = fd
         self.limits = limits
         self.size = 0
-        self.offsets: dict[StoredObjectId, tuple[int, int]] = {}
+        self.end = 0
+        self.offsets: dict[StoredObjectId, tuple[int | None, int]] = {}
 
     def descriptor(self) -> int:
         if self.fd is None:
             raise ValueError("detached observation is closed")
         return self.fd
 
-    def put(self, identity: StoredObjectId, raw: bytes) -> None:
+    def _admit(self, identity: StoredObjectId, length: int) -> None:
         if identity in self.offsets:
+            if length != self.offsets[identity][1]:
+                raise _Refusal(Code.INTEGRITY, (), "observed object length changed")
             return
-        end = self.size + len(raw)
+        end = self.size + length
         if end > self.limits.object_bytes or len(self.offsets) >= self.limits.objects:
             raise _Refusal(Code.RESOURCE_LIMIT, (), "detached object budget")
-        start = self.size
+        self.offsets[identity] = None, length
+        self.size = end
+
+    def reference(self, frames: tuple[tuple[StoredObjectId, int], ...]) -> None:
+        for identity, length in frames:
+            self._admit(identity, length)
+
+    def put(self, identity: StoredObjectId, raw: bytes) -> None:
+        self._admit(identity, len(raw))
+        if self.offsets[identity][0] is not None:
+            return
+        start = self.end
         if self.fd is not None:
             view = memoryview(raw)
             while view:
-                written = os.pwrite(self.fd, view, self.size)
+                written = os.pwrite(self.fd, view, self.end)
                 if not written:
                     raise OSError(errno.EIO, "detached spool write made no progress")
-                self.size += written
+                self.end += written
                 view = view[written:]
-        self.size = end
         self.offsets[identity] = start, len(raw)
 
     def get(self, identity: StoredObjectId) -> bytes | None:
@@ -359,6 +385,8 @@ class _Detached:
         if record is None:
             return None
         offset, length = record
+        if offset is None:
+            return None
         raw = os.pread(fd, length, offset)
         if len(raw) != length:
             raise ContentError(Code.INTEGRITY, "detached object truncated")
@@ -422,6 +450,7 @@ class _Scan:
         alternate_rules: FixedRules | None = None,
         discover_rules: bool = False,
         expected_contents: _ExpectedContents | None = None,
+        known_contents: _CapturedContents | None = None,
     ):
         self.detached = detached
         self.limits = detached.limits
@@ -435,6 +464,11 @@ class _Scan:
         self.alternate_rules = alternate_rules
         self.discover_rules = discover_rules
         self.expected_contents = expected_contents
+        self.known_contents = known_contents
+        self.captured_contents: _CapturedContents | None = (
+            None if known_contents is None else {}
+        )
+        self.reused_contents = False
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -666,6 +700,23 @@ class _Scan:
                 _same(self._checked_stamp(member, path), start, path)
             return row
 
+    def _encode_file(
+        self, stream: Iterable[bytes], size: int
+    ) -> tuple[ContentId, tuple[tuple[StoredObjectId, int], ...]]:
+        if self.captured_contents is None:
+            return content.write_content(
+                stream, self.detached.put, expected_size=size
+            ), ()
+        frames: dict[StoredObjectId, int] = {}
+
+        def put(identity: StoredObjectId, raw: bytes) -> None:
+            frames[identity] = len(raw)
+            self.detached.put(identity, raw)
+
+        return content.write_content(stream, put, expected_size=size), tuple(
+            frames.items()
+        )
+
     def _leaf(
         self,
         parent: int,
@@ -688,15 +739,21 @@ class _Scan:
         digest = hashlib.sha256()
         cid: ContentId | None = None
         encode = not recheck and self.expected_contents is None
+        cached = (
+            self.known_contents.get(path)
+            if encode and self.known_contents is not None and name != _IGNORE
+            else None
+        )
+        if cached is not None and cached.size != start.size:
+            cached = None
+        frames: tuple[tuple[StoredObjectId, int], ...] = ()
         if stat.S_ISLNK(start.mode):
             target = os.readlink(b"", dir_fd=pin)
             if len(target) != start.size:
                 raise _Refusal("Unstable", path, "symlink length changed")
             digest.update(target)
-            if encode:
-                cid = content.write_content(
-                    [target], self.detached.put, expected_size=len(target)
-                )
+            if encode and (cached is None or digest.digest() != cached.digest):
+                cid, frames = self._encode_file((target,), start.size)
             mode = content.Mode.SYMLINK
         elif stat.S_ISREG(start.mode):
             if start.links != 1:
@@ -715,6 +772,23 @@ class _Scan:
                 if not encode:
                     for _ in feeds():
                         pass
+                elif cached is not None and start.size <= 65536:
+                    data = b"".join(feeds())
+                    if digest.digest() != cached.digest:
+                        cid, frames = self._encode_file((data,), start.size)
+                elif cached is not None:
+                    for _ in feeds():
+                        pass
+                    first_digest = digest.digest()
+                    if first_digest != cached.digest:
+                        _same(self._checked_stamp(fd, path), start, path)
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        digest = hashlib.sha256()
+                        cid, frames = self._encode_file(feeds(), start.size)
+                        if digest.digest() != first_digest:
+                            raise _Refusal(
+                                "Unstable", path, "source bytes changed during capture"
+                            )
                 else:
                     stream = feeds()
                     if name == _IGNORE and not self.copy_ignore_bytes:
@@ -726,9 +800,7 @@ class _Scan:
                                 "only blank and comment lines supported",
                             )
                         stream = iter([rules])
-                    cid = content.write_content(
-                        stream, self.detached.put, expected_size=start.size
-                    )
+                    cid, frames = self._encode_file(stream, start.size)
                 _same(self._checked_stamp(fd, path), start, path)
         else:
             raise _Refusal("UnsupportedNative", path, "special filesystem entry")
@@ -754,6 +826,17 @@ class _Scan:
             if expected is None or expected[1] != actual:
                 raise _Refusal(Code.INTEGRITY, path, "seeded attachment bytes differ")
             cid = expected[0]
+        elif cid is None:
+            assert cached is not None and cached.digest == actual
+            assert self.captured_contents is not None
+            self.detached.reference(cached.frames)
+            self.captured_contents[path] = cached
+            self.reused_contents = True
+            cid = cached.identity
+        elif self.captured_contents is not None:
+            self.captured_contents[path] = _CapturedContent(
+                cid, actual, start.size, frames
+            )
         assert cid is not None
         return content.File(name, mode, cid)
 
@@ -787,6 +870,7 @@ def _observe_bound(
     _verify_detached: bool = True,
     _retain_frames: bool = True,
     _expected_contents: _ExpectedContents | None = None,
+    _known_contents: _CapturedContents | None = None,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
     if _verify_detached and not _retain_frames:
         raise ValueError("detached verification requires retained frames")
@@ -794,6 +878,8 @@ def _observe_bound(
         _retain_frames or use_ignore_rules or not copy_ignore_bytes
     ):
         raise ValueError("expected content check needs a complete unretained scan")
+    if _known_contents is not None and (_verify_detached or not _retain_frames):
+        raise ValueError("reused contents require verification from the retained Store")
     attempts = 0
     with ExitStack() as spool_lifetime:
         try:
@@ -820,6 +906,7 @@ def _observe_bound(
                             alternate_rules,
                             discover_rules,
                             _expected_contents,
+                            _known_contents,
                         )
                         try:
                             with _operation(()):
@@ -856,7 +943,12 @@ def _observe_bound(
                         spool_lifetime.enter_context(attempt.pop_all())
                         break
             result: ObservedDirectory | ObservationRefused = ObservedDirectory(
-                snapshot, evidence, detached.get, tuple(detached.offsets)
+                snapshot,
+                evidence,
+                detached.get,
+                tuple(detached.offsets),
+                scan.captured_contents,
+                scan.reused_contents,
             )
         except _Refusal as error:
             result = ObservationRefused(error.code, error.path, attempts, str(error))
