@@ -4,6 +4,8 @@ import hashlib
 import os
 import secrets
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -108,6 +110,14 @@ def _marker(root: Path) -> bytes | None:
 
 
 def discover(start: Path, *, allow_recovery: bool = False) -> Context:
+    with open_context(start, allow_recovery=allow_recovery) as (context, _):
+        return context
+
+
+@contextmanager
+def open_context(
+    start: Path, *, allow_recovery: bool = False
+) -> Iterator[tuple[Context, GovernedWorkflowReader]]:
     start = start.resolve(strict=True)
     for root in (start, *start.parents):
         raw = _marker(root)
@@ -121,37 +131,43 @@ def discover(start: Path, *, allow_recovery: bool = False) -> Context:
         ):
             raise StoreError("InvalidStore", "invalid attachment marker")
         context = Context(root, RepositoryId(repository), WorkspaceId(space))
-        _verify(context, raw, allow_recovery)
-        return context
+        _require_store(context)
+        with GovernedWorkflowReader.open(context.store, context.repository) as reader:
+            _verify(reader, context, raw, allow_recovery)
+            yield context, reader
+            return
     raise ContentError(
         Code.UNAVAILABLE, "run init in the directory you want Yeokcham to Save"
     )
 
 
-def _verify(context: Context, marker: bytes, allow_recovery: bool) -> None:
-    _require_store(context)
-    with GovernedWorkflowReader.open(context.store, context.repository) as reader:
-        evidence = reader.inspect_capture_attachment(context.space)
-        if (
-            evidence is None
-            or evidence.phase is not RecordedPhase.ACTIVATION
-            or evidence.seal is None
-            or evidence.seal.marker != marker
-            or b"/home/"
-            + b"/".join((*evidence.claim.parent.components, evidence.claim.leaf))
-            != os.fsencode(context.root)
-        ):
-            raise StoreError("InvalidStore", "the Store does not own this directory")
-        placement = native.inspect(
-            evidence.claim, evidence.seal, reader._metadata._protected_directories()
+def _verify(
+    reader: GovernedWorkflowReader,
+    context: Context,
+    marker: bytes,
+    allow_recovery: bool,
+) -> None:
+    evidence = reader.inspect_capture_attachment(context.space)
+    if (
+        evidence is None
+        or evidence.phase is not RecordedPhase.ACTIVATION
+        or evidence.seal is None
+        or evidence.seal.marker != marker
+        or b"/home/"
+        + b"/".join((*evidence.claim.parent.components, evidence.claim.leaf))
+        != os.fsencode(context.root)
+    ):
+        raise StoreError("InvalidStore", "the Store does not own this directory")
+    placement = native.inspect(
+        evidence.claim, evidence.seal, reader._metadata._protected_directories()
+    )
+    if placement is not native.Placement.DESTINATION and (
+        not allow_recovery or placement is not native.Placement.RECOVERY_REQUIRED
+    ):
+        raise StoreError(
+            "RecoveryRequired",
+            f"workspace placement is {placement}. Start with status and rebind-status",
         )
-        if placement is not native.Placement.DESTINATION and (
-            not allow_recovery or placement is not native.Placement.RECOVERY_REQUIRED
-        ):
-            raise StoreError(
-                "RecoveryRequired",
-                f"workspace placement is {placement}. Start with status and rebind-status",
-            )
 
 
 def _require_store(context: Context) -> None:

@@ -1369,22 +1369,37 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
     return args
 
 
-def _bind_context(args: argparse.Namespace) -> cli_context.Context:
-    if args.command == "publish":
-        context = cli_context.for_publication(args.publication)
-    elif (
+def _reference_diff(args: argparse.Namespace) -> bool:
+    return (
         args.command == "diff"
         and isinstance(args.from_save, SaveReference)
         and (args.to_save is None or isinstance(args.to_save, SaveReference))
-    ):
+    )
+
+
+def _set_context(args: argparse.Namespace, context: cli_context.Context) -> None:
+    args.store, args.repository, args.context_root = (
+        context.store,
+        context.repository,
+        context.root,
+    )
+    if hasattr(args, "space") and args.space is None:
+        args.space = context.space
+    if hasattr(args, "key") and args.key is None:
+        args.key = secrets.token_bytes(16)
+
+
+def _bind_context(args: argparse.Namespace) -> None:
+    if args.command == "publish":
+        context = cli_context.for_publication(args.publication)
+    elif _reference_diff(args):
         if args.space is not None or args.to_space is not None:
             raise ValueError("exact references already specify their Spaces")
         context = cli_context.for_save(args.from_save)
     else:
         context = cli_context.discover(
             Path.cwd(),
-            allow_recovery=args.command == "status"
-            or args.command.startswith(
+            allow_recovery=args.command.startswith(
                 (
                     "rebind-",
                     "restore-recovery-",
@@ -1395,12 +1410,7 @@ def _bind_context(args: argparse.Namespace) -> cli_context.Context:
                 )
             ),
         )
-    args.store, args.repository = context.store, context.repository
-    if hasattr(args, "space") and args.space is None:
-        args.space = context.space
-    if hasattr(args, "key") and args.key is None:
-        args.key = secrets.token_bytes(16)
-    return context
+    _set_context(args, context)
 
 
 def _carry(args: argparse.Namespace) -> JsonLine:
@@ -1514,9 +1524,18 @@ def main(argv: list[str] | None = None) -> int:
                 context.store, context.repository
             ) as reader:
                 result.update(_reference_fields(reader, CaptureId(context.space, 0)))
+        elif not explicit and (
+            args.command == "status"
+            or (args.command == "diff" and not _reference_diff(args))
+        ):
+            with cli_context.open_context(
+                Path.cwd(), allow_recovery=args.command == "status"
+            ) as (context, reader):
+                _set_context(args, context)
+                result = _read(reader, args)
         else:
             if not explicit:
-                args.context_root = _bind_context(args).root
+                _bind_context(args)
             if args.command == "service-run":
                 if args.profile == "local":
                     raise ValueError("managed command requires a managed profile")

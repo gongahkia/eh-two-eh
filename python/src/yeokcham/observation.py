@@ -497,13 +497,31 @@ class _Scan:
         self.ignore_budget = IgnoreBudget()
         self.directory(root, (), True)
 
-    def _checked_stamp(self, fd: int, path: RawPath) -> NativeStamp:
-        stamp = _stamp(os.fstat(fd))
-        if stamp.device != self.device:
+    def _check_scope(self, info: os.stat_result, path: RawPath) -> None:
+        if info.st_dev != self.device:
             raise _Refusal("UnsupportedNative", path, "crossed Btrfs subvolume")
-        if stamp.identity in self.protected:
+        if (info.st_dev, info.st_ino) in self.protected:
             raise _Refusal("Scope", path, "path overlaps protected private storage")
-        return stamp
+
+    def _checked_stamp(self, fd: int, path: RawPath) -> NativeStamp:
+        info = os.fstat(fd)
+        self._check_scope(info, path)
+        return _stamp(info)
+
+    def _check_stamp(self, fd: int, expected: NativeStamp, path: RawPath) -> None:
+        info = os.fstat(fd)
+        if (
+            info.st_dev != expected.device
+            or info.st_ino != expected.inode
+            or info.st_mode != expected.mode
+            or info.st_nlink != expected.links
+            or info.st_size != expected.size
+            or info.st_mtime_ns != expected.modified_ns
+            or info.st_ctime_ns != expected.changed_ns
+        ):
+            # The expected stamp was already admitted to this scan's scope.
+            self._check_scope(info, path)
+            raise _Refusal("Unstable", path, "native identity or attributes changed")
 
     def _names(self, fd: int, path: RawPath) -> tuple[bytes, ...]:
         max_name = _name_max(fd, path)
@@ -560,11 +578,11 @@ class _Scan:
                     "IgnoreUnsupported", path, "expected bounded regular ignore file"
                 )
             with _fd(native.open_at(parent, _IGNORE, native.REGULAR)) as fd:
-                _same(self._checked_stamp(fd, path), start, path)
+                self._check_stamp(fd, start, path)
                 data = b"".join(_feeds(fd, start.size, path))
-                _same(self._checked_stamp(fd, path), start, path)
+                self._check_stamp(fd, start, path)
             with _fd(native.open_at(parent, _IGNORE, native.PIN)) as member:
-                _same(self._checked_stamp(member, path), start, path)
+                self._check_stamp(member, start, path)
         digest = hashlib.sha256(data).digest()
         if recheck and self.rule_digests[path] != digest:
             raise _Refusal("Unstable", path, "ignore rules changed")
@@ -646,7 +664,7 @@ class _Scan:
                 )
             if child is not None:
                 rows.append(child)
-        _same(self._checked_stamp(fd, path), start, path)
+        self._check_stamp(fd, start, path)
         if recheck:
             return None
         raw = content.encode_tree(rows)
@@ -690,14 +708,14 @@ class _Scan:
             row: content.Directory | content.File | None
             if directory_entry:
                 with _fd(native.open_at(pin, b".", native.DIRECTORY)) as directory:
-                    _same(self._checked_stamp(directory, path), start, path)
+                    self._check_stamp(directory, start, path)
                     target = self.directory(directory, path, recheck, rules)
                 row = content.Directory(name, target) if target is not None else None
             else:
                 row = self._leaf(parent, name, path, pin, start, recheck)
-            _same(self._checked_stamp(pin, path), start, path)
+            self._check_stamp(pin, start, path)
             with _fd(native.open_at(parent, name, native.PIN)) as member:
-                _same(self._checked_stamp(member, path), start, path)
+                self._check_stamp(member, start, path)
             return row
 
     def _encode_file(
@@ -762,7 +780,7 @@ class _Scan:
                 content.Mode.EXECUTABLE if start.mode & 0o111 else content.Mode.REGULAR
             )
             with _fd(native.open_at(parent, name, native.REGULAR)) as fd:
-                _same(self._checked_stamp(fd, path), start, path)
+                self._check_stamp(fd, start, path)
 
                 def feeds() -> Iterator[bytes]:
                     for block in _feeds(fd, start.size, path):
@@ -781,7 +799,7 @@ class _Scan:
                         pass
                     first_digest = digest.digest()
                     if first_digest != cached.digest:
-                        _same(self._checked_stamp(fd, path), start, path)
+                        self._check_stamp(fd, start, path)
                         os.lseek(fd, 0, os.SEEK_SET)
                         digest = hashlib.sha256()
                         cid, frames = self._encode_file(feeds(), start.size)
@@ -801,7 +819,7 @@ class _Scan:
                             )
                         stream = iter([rules])
                     cid, frames = self._encode_file(stream, start.size)
-                _same(self._checked_stamp(fd, path), start, path)
+                self._check_stamp(fd, start, path)
         else:
             raise _Refusal("UnsupportedNative", path, "special filesystem entry")
 
