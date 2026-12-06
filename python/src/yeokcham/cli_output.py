@@ -8,7 +8,6 @@ import time
 from collections.abc import Iterator
 from typing import Never, cast
 
-from .diff_presentation import render_patch
 from .terminal import Terminal, cells
 
 Fields = dict[str, object]
@@ -264,6 +263,8 @@ def _diff(result: Fields, terminal: Terminal) -> Iterator[str]:
 
 
 def _render_changes(result: Fields, terminal: Terminal) -> Iterator[str]:
+    from .diff_presentation import render_patch
+
     changes = _rows(result["changes"])
     if not changes:
         yield "No changes."

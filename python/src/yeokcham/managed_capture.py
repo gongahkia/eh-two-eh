@@ -43,6 +43,27 @@ class ManagedStatus:
     pending_key: bytes | None
 
 
+def status_fields(status: ManagedStatus) -> dict[str, object]:
+    last = status.last_capture
+    return {
+        "space": status.space.hex(),
+        "status": "Paused"
+        if status.paused
+        else (
+            "Blocked"
+            if status.failure
+            else "Waiting"
+            if status.checked_ns is None
+            else "Checked"
+        ),
+        "last_save": None if last is None else last.identity.sequence,
+        "last_state": None if last is None else last.snapshot.hex(),
+        "checked_ns": status.checked_ns,
+        "failure": status.failure,
+        "pending_key": None if status.pending_key is None else status.pending_key.hex(),
+    }
+
+
 @dataclass(frozen=True)
 class _CheckedContents:
     attachment: AttachmentEvidence

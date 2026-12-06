@@ -2,7 +2,6 @@
 
 import os
 import sqlite3
-from difflib import unified_diff
 
 from . import _attachment_linux as native
 from .attached_observation import observe_attached
@@ -12,9 +11,8 @@ from .copy_out_recovery_store import CopyOutRecoveryReader
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, SnapshotId, WorkspaceId
-from .managed_capture import ManagedCaptureReader, _managed
+from .managed_capture import ManagedCaptureReader, _managed, status_fields
 from .managed_rebind import ManagedRebindReader, _capture_binding
-from .managed_service import status_fields
 from .object_files import StoreError
 from .observation import ObservationRefused, Resolver
 from .private_store import MAX_SEQUENCE
@@ -303,6 +301,8 @@ def _changes(
     after_path: tuple[bytes, ...],
     patches: bool,
 ) -> Fields:
+    from difflib import unified_diff
+
     changes: list[Fields] = []
     more = False
     remaining = 1024 * 1024

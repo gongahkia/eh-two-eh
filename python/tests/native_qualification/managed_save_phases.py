@@ -166,7 +166,8 @@ class _TimedExecutor(ProcessPoolExecutor):
 
 
 def main():
-    original_supervise = cli.supervise
+    owner = cli if hasattr(cli, "supervise") else managed_service
+    original_supervise = owner.supervise
 
     def supervise(repositories, runtime, stopping, report, **options):
         def timed_report(event):
@@ -179,7 +180,7 @@ def main():
             repositories, runtime, stopping, timed_report, **options
         )
 
-    cli.supervise = supervise
+    owner.supervise = supervise
     managed_service.DirectoryHints = _TimedHints
     managed_service.ProcessPoolExecutor = _TimedExecutor
     return cli.main(sys.argv[1:])

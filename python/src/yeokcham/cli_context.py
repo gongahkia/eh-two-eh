@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
@@ -20,14 +20,13 @@ from .authority_bundle import EpochId
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import RecordId, RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
-from .managed_service import check_worker_runtime
 from .object_files import StoreError, check_runtime, checked_path, private_stat
 from .observation import _binding, _components, _fd, _stamp
 from .publication_reference import PublicationReference
-from .reference_incremental_io import open_incremental
 from .save_reference import SaveReference, verify_reference
-from .signing_provider import _sodium
-from .transfer_progress import TransferProgress
+
+if TYPE_CHECKING:
+    from .transfer_progress import TransferProgress
 
 PROFILE = "governed-workflow"
 _DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -257,6 +256,8 @@ def _reserve_root(
 
 
 def _initialize_store(context: Context) -> None:
+    from tempfile import TemporaryDirectory
+
     parent = context.store.parent
     with TemporaryDirectory(prefix="initializing-", dir=parent) as scratch:
         pending = Path(scratch) / "store"
@@ -300,6 +301,9 @@ def _project_root(root: Path) -> None:
 
 
 def doctor(path: Path) -> dict[str, object]:
+    from .managed_service import check_worker_runtime
+    from .signing_provider import _sodium
+
     root = path.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("doctor requires an existing project directory")
@@ -467,8 +471,10 @@ def clone(
     policy: RecordId,
     ca_file: Path | None,
     key: bytes,
-    progress: TransferProgress | None = None,
+    progress: "TransferProgress | None" = None,
 ) -> tuple[Context, dict[str, object]]:
+    from .reference_incremental_io import open_incremental
+
     if progress is not None:
         progress.phase("Preparing checkout.")
     context, token, staging = _checkout(path, repository)

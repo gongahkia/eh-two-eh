@@ -5,19 +5,10 @@ import hashlib
 import json
 import os
 import secrets
-import signal
 import sys
 from pathlib import Path
-from threading import Event
 
-from . import (
-    cli_autosaves,
-    cli_backup,
-    cli_context,
-    cli_output,
-    cli_private,
-    reference_workflow_cli,
-)
+from . import cli_context, cli_output
 from .attached_observation import observe_attached
 from .attachment_control import AttachmentToken
 from .attachment_reader import RecordedPhase
@@ -55,17 +46,15 @@ from .local_inspection import (
     space_status,
     verify_history,
 )
-from .managed_capture import ManagedCaptureStore
+from .managed_capture import ManagedCaptureStore, status_fields
 from .managed_rebind import (
     ManagedRebindReader,
     ManagedRebindStore,
     RebindPlanId,
     managed_store_types,
 )
-from .managed_service import ManagedRepository, status_fields, supervise
 from .object_files import StoreError
 from .observation import ObservationRefused
-from .private_carry import plan_carry
 from .private_store import CaptureResult
 from .reference_workflow_store import ReferenceWorkflowStore
 from .restore_apply_control import RestoreConfirmation, decode_action
@@ -77,7 +66,6 @@ from .restore_staged_plan import StagedPlanId
 from .save_discovery import label_name, labels, path_history, save_label
 from .save_reference import SaveReference, references, verify_reference
 from .terminal import Terminal
-from .transfer_progress import TransferProgress, progress_argument
 
 JsonLine = dict[str, object]
 
@@ -87,7 +75,7 @@ def _save_argument(value: str) -> int | SaveReference:
 
 
 def _parser(
-    *, explicit: bool, json_errors: bool, expanded: bool
+    *, explicit: bool, json_errors: bool, expanded: bool, selected: str | None = None
 ) -> argparse.ArgumentParser:
     class Parser(cli_output.Parser):
         pass
@@ -129,19 +117,6 @@ def _parser(
         metavar="COMMAND",
         parser_class=Parser,
     )
-    init = commands.add_parser(
-        "init",
-        help="initialize a fresh V2 store"
-        if explicit
-        else "Save and manage an existing directory",
-    )
-    if not explicit:
-        init.add_argument("directory", type=Path, nargs="?", default=Path("."))
-        doctor = commands.add_parser(
-            "doctor",
-            help="check runtime and workspace paths without installing a Store",
-        )
-        doctor.add_argument("directory", type=Path, nargs="?", default=Path("."))
 
     def command(
         name: str, help_text: str, *, key: bool = False, auto_key: bool = False
@@ -161,6 +136,99 @@ def _parser(
             options.add_argument("--key", type=os.fsencode)
             options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
         return sub
+
+    def read_commands(selected: str | None = None) -> None:
+        if selected in (None, "history"):
+            history = command("history", "list retained Saves")
+            history.add_argument("--after", default=-1, type=int)
+            history.add_argument("--limit", default=100, type=int)
+            history.add_argument(
+                "--path",
+                type=lambda value: ignore_path(os.fsencode(value)),
+                help="find changes to a project-relative path, newest first",
+            )
+            history.add_argument(
+                "--before", type=int, help="continue a path search before this Save"
+            )
+        if selected is None and not explicit:
+            label = command(
+                "label", "name an exact private Save or find private labels"
+            )
+            label.add_argument("name", type=label_name, nargs="?", metavar="NAME")
+            label.add_argument("save", type=_save_argument, nargs="?", metavar="SAVE")
+            label.add_argument(
+                "--after", type=label_name, help="list labels after this name"
+            )
+            label.add_argument(
+                "--limit", type=int, default=100, help="maximum labels to list"
+            )
+        if selected in (None, "history-verify"):
+            verify = command(
+                "history-verify", "verify the object closure of retained Saves"
+            )
+            verify.add_argument("--after", default=-1, type=int)
+            verify.add_argument("--limit", default=10, type=int)
+        if selected in (None, "space-list"):
+            spaces = commands.add_parser("space-list", help="discover local Spaces")
+            spaces.add_argument("--after", type=WorkspaceId.from_hex)
+            spaces.add_argument("--limit", default=100, type=int)
+        if selected in (None, "status"):
+            status = command(
+                "status", "show working changes, the current Save and recovery"
+            )
+            if not explicit:
+                status.add_argument(
+                    "--recorded",
+                    action="store_true",
+                    help="skip the live filesystem scan",
+                )
+        if selected in (None, "diff"):
+            diff = command("diff", "compare working files or two retained Saves")
+            if explicit:
+                diff.add_argument("--from-save", required=True, type=int)
+                diff.add_argument("--to-save", required=True, type=int)
+            else:
+                diff.add_argument(
+                    "from_save", type=_save_argument, nargs="?", metavar="SAVE"
+                )
+                diff.add_argument(
+                    "to_save", type=_save_argument, nargs="?", metavar="TO_SAVE"
+                )
+                diff.epilog = "With no arguments compare working files with their current Save. With one exact yc2 reference, compare it with its starting point."
+            diff.add_argument("--to-space", type=WorkspaceId.from_hex)
+            diff.add_argument("--limit", default=1000, type=int)
+            diff.add_argument("--after-path-hex", default=(), type=diff_cursor)
+
+    def subcommand_json() -> None:
+        for sub in dict.fromkeys(commands.choices.values()):
+            sub.add_argument(
+                "--json",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help="emit versioned JSON",
+            )
+
+    if selected is not None:
+        read_commands(selected)
+        subcommand_json()
+        return parser
+
+    from . import cli_backup, cli_private, reference_workflow_cli
+    from .transfer_progress import progress_argument
+
+    init = commands.add_parser(
+        "init",
+        help="initialize a fresh V2 store"
+        if explicit
+        else "Save and manage an existing directory",
+    )
+    if not explicit:
+        init.add_argument("directory", type=Path, nargs="?", default=Path("."))
+        doctor = commands.add_parser(
+            "doctor",
+            help="check runtime and workspace paths without installing a Store",
+        )
+        doctor.add_argument("directory", type=Path, nargs="?", default=Path("."))
 
     if explicit:
         attach = command(
@@ -230,50 +298,7 @@ def _parser(
         )
         cli_private.configure(private)
     command("save", "save the attached working directory", key=True, auto_key=True)
-    history = command("history", "list retained Saves")
-    history.add_argument("--after", default=-1, type=int)
-    history.add_argument("--limit", default=100, type=int)
-    history.add_argument(
-        "--path",
-        type=lambda value: ignore_path(os.fsencode(value)),
-        help="find changes to a project-relative path, newest first",
-    )
-    history.add_argument(
-        "--before", type=int, help="continue a path search before this Save"
-    )
-    if not explicit:
-        label = command("label", "name an exact private Save or find private labels")
-        label.add_argument("name", type=label_name, nargs="?", metavar="NAME")
-        label.add_argument("save", type=_save_argument, nargs="?", metavar="SAVE")
-        label.add_argument(
-            "--after", type=label_name, help="list labels after this name"
-        )
-        label.add_argument(
-            "--limit", type=int, default=100, help="maximum labels to list"
-        )
-    verify = command("history-verify", "verify the object closure of retained Saves")
-    verify.add_argument("--after", default=-1, type=int)
-    verify.add_argument("--limit", default=10, type=int)
-
-    spaces = commands.add_parser("space-list", help="discover local Spaces")
-    spaces.add_argument("--after", type=WorkspaceId.from_hex)
-    spaces.add_argument("--limit", default=100, type=int)
-    status = command("status", "show working changes, the current Save and recovery")
-    if not explicit:
-        status.add_argument(
-            "--recorded", action="store_true", help="skip the live filesystem scan"
-        )
-    diff = command("diff", "compare working files or two retained Saves")
-    if explicit:
-        diff.add_argument("--from-save", required=True, type=int)
-        diff.add_argument("--to-save", required=True, type=int)
-    else:
-        diff.add_argument("from_save", type=_save_argument, nargs="?", metavar="SAVE")
-        diff.add_argument("to_save", type=_save_argument, nargs="?", metavar="TO_SAVE")
-        diff.epilog = "With no arguments compare working files with their current Save. With one exact yc2 reference, compare it with its starting point."
-    diff.add_argument("--to-space", type=WorkspaceId.from_hex)
-    diff.add_argument("--limit", default=1000, type=int)
-    diff.add_argument("--after-path-hex", default=(), type=diff_cursor)
+    read_commands()
 
     preview = command(
         "restore-plan",
@@ -450,13 +475,7 @@ def _parser(
             type=diff_cursor,
             help="resume a preview at its exact next-page cursor",
         )
-    for sub in dict.fromkeys(commands.choices.values()):
-        sub.add_argument(
-            "--json",
-            action="store_true",
-            default=argparse.SUPPRESS,
-            help="emit versioned JSON",
-        )
+    subcommand_json()
     if not explicit and not expanded:
         visible = {
             "init",
@@ -1269,6 +1288,11 @@ def _ignore_explain(args: argparse.Namespace) -> JsonLine:
 
 
 def _service(args: argparse.Namespace) -> int:
+    import signal
+    from threading import Event
+
+    from .managed_service import ManagedRepository, supervise
+
     configured = os.environ.get("XDG_RUNTIME_DIR")
     runtime = args.runtime_dir
     if runtime is None:
@@ -1331,8 +1355,24 @@ def _service(args: argparse.Namespace) -> int:
 
 
 def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespace:
+    expanded = "--help-all" in argv
+    leading = next((token for token in argv if token != "--json"), None)
+    selected = None
+    if (
+        not explicit
+        and not expanded
+        and leading
+        in (
+            "status",
+            "history",
+            "history-verify",
+            "space-list",
+            "diff",
+        )
+    ):
+        selected = leading
     parser = _parser(
-        explicit=explicit, json_errors=versioned, expanded="--help-all" in argv
+        explicit=explicit, json_errors=versioned, expanded=expanded, selected=selected
     )
     args = parser.parse_args(argv)
     args.requested_command = args.command
@@ -1426,6 +1466,8 @@ def _bind_context(args: argparse.Namespace) -> None:
 
 
 def _carry(args: argparse.Namespace) -> JsonLine:
+    from .private_carry import plan_carry
+
     if (args.to is None) != (args.confirm is None):
         raise ValueError(
             "use --to DIRECTORY and --confirm STATE together after previewing"
@@ -1497,6 +1539,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "doctor":
             result = cli_context.doctor(args.directory)
         elif args.command == "backup" and args.backup_mode in ("inventory", "recover"):
+            from . import cli_backup
+
             result = cli_backup.run(args)
         elif args.command == "carry":
             result = _carry(args)
@@ -1514,6 +1558,8 @@ def main(argv: list[str] | None = None) -> int:
                     args.directory, origin, args.record
                 )
             else:
+                from .transfer_progress import TransferProgress
+
                 key = args.key if args.key is not None else b"yeokcham/cli/clone/v1"
                 context, result = cli_context.clone(
                     args.directory,
@@ -1606,6 +1652,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result))
     else:
         if args.command == "status" and result.get("managed"):
+            from . import cli_autosaves
+
             result["login_service_state"] = cli_autosaves.installed_service_state(
                 args.store, args.repository
             )
@@ -1622,10 +1670,16 @@ def main(argv: list[str] | None = None) -> int:
 
 def _dispatch(args: argparse.Namespace) -> JsonLine:
     if args.command == "auto-saves":
+        from . import cli_autosaves
+
         return cli_autosaves.manage(args.store, args.repository, args.action)
     if args.command == "backup":
+        from . import cli_backup
+
         return cli_backup.run(args)
     if args.command == "private":
+        from . import cli_private
+
         return cli_private.run(args)
     if args.command in (
         "share",
@@ -1634,6 +1688,8 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
         "inbox",
         "catch-up",
     ) or args.command.startswith("workflow-"):
+        from . import reference_workflow_cli
+
         return reference_workflow_cli.run(args)
     if args.command.startswith("rebind-"):
         return _rebind_command(args)

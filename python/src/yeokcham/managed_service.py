@@ -17,7 +17,7 @@ from threading import Event
 
 from .errors import ContentError
 from .identities import RepositoryId, WorkspaceId
-from .managed_capture import ManagedCaptureStore, ManagedStatus
+from .managed_capture import ManagedCaptureStore, ManagedStatus, status_fields
 from .managed_rebind import managed_store_types
 from .managed_watch import DirectoryHints, WatchTree
 from .object_files import StoreError, check_runtime, private_stat
@@ -61,27 +61,6 @@ class _Result:
     status: ManagedStatus
     watches: WatchTree | None
     quick_check: bool
-
-
-def status_fields(status: ManagedStatus) -> dict[str, object]:
-    last = status.last_capture
-    return {
-        "space": status.space.hex(),
-        "status": "Paused"
-        if status.paused
-        else (
-            "Blocked"
-            if status.failure
-            else "Waiting"
-            if status.checked_ns is None
-            else "Checked"
-        ),
-        "last_save": None if last is None else last.identity.sequence,
-        "last_state": None if last is None else last.snapshot.hex(),
-        "checked_ns": status.checked_ns,
-        "failure": status.failure,
-        "pending_key": None if status.pending_key is None else status.pending_key.hex(),
-    }
 
 
 @dataclass(frozen=True)
