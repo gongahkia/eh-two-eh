@@ -595,6 +595,88 @@ same request key returned the same publication reference byte for byte.
 [Correction workflow](../CLI_WORKFLOWS.md#correct-an-accepted-change) ·
 [Correction test](../../../python/tests/test_team_correction.py)
 
+## Warm checkout, Save discovery and a shift handoff
+
+The warm-checkout profile found repeated Python rolling-hash work encoding
+the same large file during seeded attachment. The installer now derives
+known content identities from the verified source. It reconstructs the
+observed State from matching byte digests and keeps both native passes,
+binding checks and syncs. The crash regression interrupted publication,
+changed an installed file without changing its length, and verified that
+retry refused the changed bytes. Restoring the exact bytes let retry finish.
+Canonical chunk boundaries were also checked across different input feed
+sizes after reducing the rolling-hash work before a cut is eligible.
+[Attachment regression](../../../python/tests/test_managed_checkout.py) ·
+[Content vectors](../../../python/tests/test_core.py)
+
+| Same 100-file mixed-binary fixture | Baseline median elapsed | Updated median elapsed |
+| --- | ---: | ---: |
+| Warm HTTPS clone | 19.31 s | 8.62 s |
+| Local accepted checkout | 14.54 s | 6.45 s |
+| Private attach | 18.06 s | 7.59 s |
+| Clean live status | 4.02 s | 3.53 s |
+| Clean working diff | 4.72 s | 3.69 s |
+
+There were two alternating samples per version. Each materialized checkout
+matched the same State and an independent byte, type and mode comparison.
+The maximum-size inline-file `status` fixture varied in unpinned runs. Four
+alternating samples per version pinned to the same CPU verified the same
+10,000-file, 100 MiB State. Median elapsed time fell from 3.28 to 2.84 seconds
+and median process CPU time from 3.26 to 2.82 seconds. These checks measure
+foreground inspection, with no durable Save being written.
+
+The 10,000-file, 100 MiB Automatic Save fixture verified all 12 durable
+States when run during the full native suite. The measured p95 was 28.34
+seconds, above the five-second reference target. This run records contention
+on the test host. A paired baseline under identical load was unavailable.
+Separate runs without the test suite also missed the target. The previous
+revision measured a 4.04-second median and 10.88-second p95. The updated
+revision measured an 8.45-second median and 9.39-second p95. Each run verified
+the same 12 exact States. These were sequential runs with variable host load,
+so they leave the cause of the different medians open.
+
+A fresh contributor began with a path and a clue across 278 private Saves.
+The first path-history page had no matches. The printed `--before` led to
+the older change, and the contributor inspected it, labeled the exact Save
+and carried only the loading checklist edit onto the approved Dock 7 plan.
+Three later read-only repetitions checked both pages across all 278 Saves
+in a median 3.12 seconds, including two CLI invocations.
+The HTTPS fixture added 60 ms per request and interrupted an object body.
+The retry downloaded nine verified objects and reused 29. A second fresh
+contributor prepared a disjoint route change while retaining a private note
+in the earlier checkout. [Save discovery](../CLI_WORKFLOWS.md#find-a-private-save-by-path-or-label)
+
+The operator signed the two exact handoffs with distinct publisher keys and
+accepted them together using an independent reviewer. A later proposal from
+the departing publisher was refused after a membership update, and a new
+publication under that key was refused after their local Store received the
+update. Their private edit stayed in the original Store. The incoming shift
+opened the verified plan after an interrupted transfer, with 17 objects
+downloaded and 29 reused. The recipient identified the older review selection
+and the record available for catch-up, and verified that the stale offer was
+absent from the inbox. Their earlier unsaved reminder stayed private.
+
+The archive inventory starts with receipt, manifest and metadata checks
+and lists original Save references without installing a Store. The first
+page of the 1,000-Save archive took a median 0.98 seconds over five runs.
+A fresh recovery operator first verified that a missing recovery key failed
+without producing local state. After the key became available they recovered
+the exact Gate B and Gate C drafts from two Spaces into separate checkouts.
+The archived original desk was at Gate A after an actual restore. The
+inventory explained the nonlinear cursor and the need for an independently
+pinned shared checkpoint. Selective recovery verified the file data it used.
+[Recovery workflow](../CLI_WORKFLOWS.md#recover-on-a-fresh-device) ·
+[Archive inventory test](../../../python/tests/test_backup_inventory.py)
+
+An independently provisioned KVM guest exercised real PAM and systemd-logind
+TTY login, logout, and relogin. The edit made with the user manager stopped
+became Save 2 when the service started on the next login. QEMU and the guest
+kernel recorded deep ACPI S3 entry and exit, with a 5.062-second difference
+between the guest's boottime and monotonic clocks. Automatic Saves logged wake
+reconciliation, kept Save 2, and captured the next edit as Save 3. All four
+Saves were opened and byte-compared. A graphical login session and physical
+laptop suspend remain unqualified.
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
