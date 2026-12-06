@@ -83,6 +83,38 @@ def test_history_draws_both_children_and_flags_the_current_save():
     )
 
 
+def test_space_list_keeps_ids_and_recorded_paths_copyable():
+    identity = "a" * 32
+    detached = "b" * 32
+    path = "/home/person/project with spaces"
+    output = list(
+        human(
+            "space-list",
+            {
+                "spaces": [
+                    {"space": identity, "cursor": 0, "recorded_path": path},
+                    {"space": detached, "cursor": None, "recorded_path": None},
+                ],
+                "next_after": detached,
+            },
+            "",
+            Terminal(32),
+        )
+    )
+    assert output == [
+        "Space:",
+        identity,
+        "Recorded checkout:",
+        path,
+        "Current private Save #0.",
+        "Space:",
+        detached,
+        "Detached Space.",
+        "Next page (--after):",
+        detached,
+    ]
+
+
 def test_restore_confirmation_still_copies_as_one_command():
     result = {
         "target": 0,

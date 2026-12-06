@@ -220,7 +220,10 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
         else:
             yield "No automatic check recorded yet."
         if managed["status"] == "Waiting" and service not in ("active", "activating"):
-            yield "Start automatic Saves with yeokcham-v2 auto-saves enable."
+            yield from terminal.wrap(
+                "Enable the login service with yeokcham-v2 auto-saves enable, "
+                "or run yeokcham-v2 service-run in the foreground."
+            )
     accepted = cast(Fields | None, result["accepted"])
     if accepted:
         selected = accepted["record"]
@@ -546,6 +549,24 @@ def human(
             yield "Opened an accepted record as private Save #0."
             yield from _identity("Accepted record", result["record"], terminal)
             yield from terminal.wrap(_safe(result["path"]))
+        case "space-list":
+            spaces = _rows(result["spaces"])
+            if not spaces:
+                yield "No Spaces on this page."
+            for row in spaces:
+                yield from _identity("Space", row["space"], terminal)
+                if row.get("recorded_path") is not None:
+                    yield from _identity(
+                        "Recorded checkout", row["recorded_path"], terminal
+                    )
+                else:
+                    yield "Detached Space."
+                if row["cursor"] is not None:
+                    yield f"Current private Save #{row['cursor']}."
+            if result["next_after"] is not None:
+                yield from _identity(
+                    "Next page (--after)", result["next_after"], terminal
+                )
         case "carry":
             if result["status"] == "Carried":
                 yield f"Created a separate checkout at private Save #{result['save']}."

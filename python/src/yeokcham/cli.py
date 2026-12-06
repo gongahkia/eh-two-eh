@@ -369,8 +369,17 @@ def _parser(
     service = commands.add_parser(
         "service-run", help="run the managed capture supervisor"
     )
-    service.add_argument("--runtime-dir", type=Path)
-    service.add_argument("--interval", type=float, default=60)
+    service.add_argument(
+        "--runtime-dir",
+        type=Path,
+        help="existing private directory for the supervisor lock (default: XDG_RUNTIME_DIR)",
+    )
+    service.add_argument(
+        "--interval",
+        type=float,
+        default=60,
+        help="seconds between periodic full checks (default: 60)",
+    )
     service.add_argument(
         "--once", action="store_true", help="perform one reconciliation per Space"
     )
@@ -935,7 +944,9 @@ def _copy_status(
 
 def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
     if args.command == "space-list":
-        return list_spaces(reader, args.after, args.limit)
+        return list_spaces(
+            reader, args.after, args.limit, recorded_paths=args.human_output
+        )
     space = args.space
     if args.command == "status":
         return space_status(
@@ -1334,6 +1345,7 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
         "reconcile": "workflow-status",
     }.get(args.command, args.command)
     args.detailed = args.json or not explicit
+    args.human_output = not (explicit or args.json)
     if args.command == "catch-up":
         action = (args.record, args.author, args.signer_socket)
         if any(value is not None for value in action) and any(

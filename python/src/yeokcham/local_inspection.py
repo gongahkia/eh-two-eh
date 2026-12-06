@@ -6,14 +6,14 @@ from difflib import unified_diff
 
 from . import _attachment_linux as native
 from .attached_observation import observe_attached
-from .attachment_reader import RecordedPhase
+from .attachment_reader import AttachmentEvidence, RecordedPhase
 from .content import Entry, Verifier
 from .copy_out_recovery_store import CopyOutRecoveryReader
 from .detached_store import SpaceState
 from .errors import Code, ContentError
 from .identities import CaptureId, SnapshotId, WorkspaceId
 from .managed_capture import ManagedCaptureReader, _managed
-from .managed_rebind import ManagedRebindReader
+from .managed_rebind import ManagedRebindReader, _capture_binding
 from .managed_service import status_fields
 from .object_files import StoreError
 from .observation import ObservationRefused, Resolver
@@ -24,8 +24,17 @@ from .restore_operation_store import _lookup_operation
 Fields = dict[str, object]
 
 
+def _claim_path(attachment: AttachmentEvidence) -> str:
+    claim = attachment.claim
+    return os.fsdecode(b"/home/" + b"/".join((*claim.parent.components, claim.leaf)))
+
+
 def list_spaces(
-    reader: CopyOutRecoveryReader, after: WorkspaceId | None, limit: int
+    reader: CopyOutRecoveryReader,
+    after: WorkspaceId | None,
+    limit: int,
+    *,
+    recorded_paths: bool = False,
 ) -> Fields:
     if not 1 <= limit <= 1000:
         raise ValueError("Space page requires a limit of 1..1000")
@@ -35,12 +44,21 @@ def list_spaces(
             "SELECT id,cursor FROM space WHERE id>? ORDER BY id LIMIT ?",
             (b"" if after is None else after.raw, limit + 1),
         ).fetchall()
-    page = rows[:limit]
+        page: list[Fields] = []
+        for raw, cursor in rows[:limit]:
+            identity = WorkspaceId(raw)
+            entry: Fields = {"space": identity.hex(), "cursor": cursor}
+            if recorded_paths:
+                attachment = metadata._claim_evidence(db, identity)
+                if isinstance(reader, ManagedRebindReader):
+                    attachment = _capture_binding(db, attachment)
+                entry["recorded_path"] = (
+                    None if attachment is None else _claim_path(attachment)
+                )
+            page.append(entry)
     return {
-        "spaces": [
-            {"space": WorkspaceId(raw).hex(), "cursor": cursor} for raw, cursor in page
-        ],
-        "next_after": WorkspaceId(page[-1][0]).hex() if len(rows) > limit else None,
+        "spaces": page,
+        "next_after": page[-1]["space"] if len(rows) > limit else None,
     }
 
 
@@ -89,9 +107,7 @@ def space_status(
     path = None
     if attachment is not None:
         claim = attachment.claim
-        path = os.fsdecode(
-            b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
-        )
+        path = _claim_path(attachment)
         placement = (
             native.Placement.NO_SEAL
             if attachment.seal is None

@@ -6,6 +6,8 @@ The reference kernel was Linux 7.2.15-4-omarchy. Native observation uses Linux f
 
 Mount local Btrfs at `/home` with `noatime` and tmpfs at `/tmp`. Run as an ordinary user. Put each project in a parent directory you own with mode `0700`, physically separate from your state directory. The default state directory is under `~/.local/state`. Use a disposable project for your first run.
 
+If you set `XDG_STATE_HOME`, use a canonical absolute path under `/home`.
+
 ## Install alongside system Python and SQLite
 
 Use the user-local runtime on Arch Linux when the system packages have moved
@@ -20,6 +22,9 @@ venv="${XDG_DATA_HOME:-$HOME/.local/share}/yeokcham/venv-3.14.8-sqlite-3.54.0"
 "$venv/bin/python" -m pip install ./python
 "$venv/bin/yeokcham-v2" --help
 ```
+
+For an offline wheel install, replace the `pip install ./python` line with
+`"$venv/bin/python" -m pip install --no-index PATH_TO_WHEEL`.
 
 The provisioner downloads the two pinned packages and their detached signatures
 from the Arch Linux Archive. It verifies the archive hashes, validates the
