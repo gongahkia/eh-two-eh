@@ -321,9 +321,9 @@ def _recheck_binding(
 
 
 class _Detached:
-    """Offset index over one unnamed request-local spool."""
+    """Bounded object index with an optional request-local spool."""
 
-    def __init__(self, fd: int, limits: ObservationLimits):
+    def __init__(self, fd: int | None, limits: ObservationLimits):
         self.fd: int | None = fd
         self.limits = limits
         self.size = 0
@@ -341,13 +341,15 @@ class _Detached:
         if end > self.limits.object_bytes or len(self.offsets) >= self.limits.objects:
             raise _Refusal(Code.RESOURCE_LIMIT, (), "detached object budget")
         start = self.size
-        view = memoryview(raw)
-        while view:
-            written = os.pwrite(self.descriptor(), view, self.size)
-            if not written:
-                raise OSError(errno.EIO, "detached spool write made no progress")
-            self.size += written
-            view = view[written:]
+        if self.fd is not None:
+            view = memoryview(raw)
+            while view:
+                written = os.pwrite(self.fd, view, self.size)
+                if not written:
+                    raise OSError(errno.EIO, "detached spool write made no progress")
+                self.size += written
+                view = view[written:]
+        self.size = end
         self.offsets[identity] = start, len(raw)
 
     def get(self, identity: StoredObjectId) -> bytes | None:
@@ -774,7 +776,10 @@ def _observe_bound(
     alternate_rules: FixedRules | None = None,
     discover_rules: bool = False,
     _verify_detached: bool = True,
+    _retain_frames: bool = True,
 ) -> Iterator[ObservedDirectory | ObservationRefused]:
+    if _verify_detached and not _retain_frames:
+        raise ValueError("detached verification requires retained frames")
     attempts = 0
     with ExitStack() as spool_lifetime:
         try:
@@ -783,7 +788,11 @@ def _observe_bound(
                 while True:
                     attempts += 1
                     with ExitStack() as attempt:
-                        detached = attempt.enter_context(_spool(chain[0], limits))
+                        detached = (
+                            attempt.enter_context(_spool(chain[0], limits))
+                            if _retain_frames
+                            else _Detached(None, limits)
+                        )
                         started_ns, counter = time.time_ns(), time.monotonic_ns()
                         scan = _Scan(
                             detached,

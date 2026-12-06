@@ -408,6 +408,10 @@ def _verify_seed(
         root_metadata=native._META,
         native_key=key,
         copy_ignore_bytes=True,
+        # The closure of the initial State was verified before materialization.
+        # Both native passes still have to produce and confirm that exact State.
+        _verify_detached=False,
+        _retain_frames=False,
     ) as observed:
         verified = surveyed(observed)
         if verified.snapshot != claim.initial_state:
