@@ -23,6 +23,10 @@ from .managed_watch import DirectoryHints, WatchTree
 from .object_files import StoreError, check_runtime, private_stat
 from .observation import ObservationEvidence, _fd
 
+_REGULAR_WORKERS = 2
+_QUICK_CHECK_ENTRIES = 128
+_QUICK_CHECK_BYTES = 1024 * 1024
+
 
 @dataclass(frozen=True)
 class ManagedRepository:
@@ -41,6 +45,7 @@ class _Job:
 class _Schedule:
     due: float
     dirty_since: float | None = None
+    quick_check: bool = False
 
     def hint(self, now: float) -> None:
         quiet = 0.5
@@ -55,6 +60,7 @@ class _Schedule:
 class _Result:
     status: ManagedStatus
     watches: WatchTree | None
+    quick_check: bool
 
 
 def status_fields(status: ManagedStatus) -> dict[str, object]:
@@ -105,9 +111,19 @@ def _worker_store(repository: ManagedRepository) -> ManagedCaptureStore:
 
 def _work(job: _Job) -> _Result | _WorkerRefused:
     watched: WatchTree | None = None
+    quick_check = False
 
     def evidence(observed: ObservationEvidence) -> None:
-        nonlocal watched
+        nonlocal watched, quick_check
+        quick_check = (
+            len(observed.entries) <= _QUICK_CHECK_ENTRIES
+            and sum(
+                entry.stamp.size
+                for entry in observed.entries
+                if not stat.S_ISDIR(entry.stamp.mode)
+            )
+            <= _QUICK_CHECK_BYTES
+        )
         watched = (
             observed.root_path,
             (
@@ -128,7 +144,7 @@ def _work(job: _Job) -> _Result | _WorkerRefused:
         if evicted is not None:
             evicted.close()
         return _WorkerRefused(str(error))
-    return _Result(status, watched)
+    return _Result(status, watched, quick_check)
 
 
 def _spaces(repository: ManagedRepository) -> tuple[WorkspaceId, ...]:
@@ -199,7 +215,7 @@ def check_worker_runtime() -> None:
 def _pool() -> ProcessPoolExecutor:
     check_worker_runtime()
     return ProcessPoolExecutor(
-        max_workers=2,
+        max_workers=_REGULAR_WORKERS + 1,
         mp_context=multiprocessing.get_context("spawn"),
         initializer=_worker_signals,
     )
@@ -303,6 +319,7 @@ def _supervise(
                     break
                 if isinstance(result, _WorkerRefused):
                     visited[job] = False
+                    schedule[job].quick_check = False
                     report(
                         {
                             "store": str(job.repository.path),
@@ -313,6 +330,9 @@ def _supervise(
                     )
                 else:
                     visited[job] = result.status.failure is None or result.status.paused
+                    schedule[job].quick_check = (
+                        result.quick_check and result.status.failure is None
+                    )
                     if hints is not None and result.watches is not None:
                         hints.replace(job, result.watches)
                     report(
@@ -354,7 +374,24 @@ def _supervise(
                 ),
                 key=lambda job: schedule[job].due,
             )
-            for job in candidates[: 2 - len(running)]:
+            available = max(0, _REGULAR_WORKERS - len(running))
+            selected = candidates[:available]
+            # A hint for a Space last observed to be small can use one extra
+            # worker while both regular workers are occupied. The previous
+            # footprint only affects scheduling, and every check scans in full.
+            if (
+                not once
+                and len(running) == _REGULAR_WORKERS
+                and not any(schedule[job].quick_check for job in active)
+            ):
+                for job in candidates:
+                    timing = schedule[job]
+                    if timing.due > now:
+                        break
+                    if timing.quick_check and timing.dirty_since is not None:
+                        selected.append(job)
+                        break
+            for job in selected:
                 timing = schedule[job]
                 if timing.due > now:
                     break

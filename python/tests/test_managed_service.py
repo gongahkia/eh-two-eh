@@ -7,13 +7,21 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import Future
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 import test_restore_executor_qualification as executor
+from yeokcham import managed_service
 from yeokcham.attachment_control import AttachmentToken
 from yeokcham.identities import WorkspaceId
-from yeokcham.managed_capture import ManagedCaptureReader, ManagedCaptureStore
+from yeokcham.managed_capture import (
+    ManagedCaptureReader,
+    ManagedCaptureStore,
+    ManagedStatus,
+)
 from yeokcham.managed_service import _Schedule
 
 REPO, SPACE = executor.REPO, executor.SPACE
@@ -27,6 +35,82 @@ def test_isolated_hint_is_quicker_than_a_burst_and_burst_is_bounded():
     assert schedule.due == 10.625
     schedule.hint(14.875)
     assert schedule.due == 15
+
+
+def test_due_small_edit_can_run_while_two_large_checks_are_busy(monkeypatch, tmp_path):
+    repository = managed_service.ManagedRepository(tmp_path, REPO)
+    spaces = tuple(WorkspaceId(bytes([n]) * 16) for n in range(3))
+    jobs = tuple(managed_service._Job(repository, space) for space in spaces)
+    small, *large = jobs
+    stopping = Event()
+    active = {}
+    visited = set()
+    events = []
+    now = 1.0
+    wide_hints = False
+    small_hint = None
+
+    class WorkerPool:
+        def submit(self, function, job):
+            assert function is managed_service._work
+            result = Future()
+            if job not in visited:
+                visited.add(job)
+                result.set_result(
+                    managed_service._Result(
+                        ManagedStatus(job.space, False, None, 1, None, None),
+                        None,
+                        job == small,
+                    )
+                )
+            else:
+                assert job not in active
+                active[job] = result
+                if job == small:
+                    assert set(active) == set(jobs)
+                    assert small_hint is not None and now >= small_hint + 0.25
+                    assert all(not active[wide].done() for wide in large)
+                    stopping.set()
+            return result
+
+        def shutdown(self, *, cancel_futures):
+            assert cancel_futures
+
+    class Hints:
+        def drain(self):
+            nonlocal small_hint, wide_hints
+            if events and events[-1].get("status") == "Ready" and not wide_hints:
+                wide_hints = True
+                return False, large
+            if set(large) <= active.keys() and small_hint is None:
+                small_hint = now
+                return False, (small,)
+            return False, ()
+
+        def wait(self, delay):
+            advance(delay)
+
+    def advance(*args, **kwargs):
+        nonlocal now
+        now += 0.1
+        assert now < 4, "small edit remained queued behind the large checks"
+
+    monkeypatch.setattr(managed_service, "_pool", WorkerPool)
+    monkeypatch.setattr(managed_service, "_spaces", lambda _: spaces)
+    monkeypatch.setattr(managed_service, "notify_ready", lambda: None)
+    monkeypatch.setattr(managed_service, "wait", advance)
+    monkeypatch.setattr(
+        managed_service,
+        "time",
+        SimpleNamespace(
+            CLOCK_BOOTTIME=time.CLOCK_BOOTTIME,
+            clock_gettime=lambda _: now,
+            monotonic=lambda: now,
+        ),
+    )
+    assert managed_service._supervise(
+        (repository,), stopping, events.append, 60, False, Hints()
+    )
 
 
 def command(path, *args):

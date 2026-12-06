@@ -4,6 +4,8 @@ Spans include nested calls, so publication includes writes, syncs and retained
 verification. All timestamps share the host monotonic clock.
 """
 
+import json
+import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -95,12 +97,32 @@ def _install_worker_timers():
 
     DetachedStore._transaction = transaction
 
+    original_locked = ObjectFiles.locked
+
+    @contextmanager
+    def locked(files, name, **options):
+        started, cpu_started = clock(), cpu_clock()
+        with original_locked(files, name, **options):
+            if name in ("metadata-access", "publication"):
+                _record(f"lock_admission.{name}", started, cpu_started)
+            yield
+
+    ObjectFiles.locked = locked
+
 
 def _timed_work(job, submitted, hint):
     _install_worker_timers()
     _spans.clear()
     _counts.update(spool_bytes=0, encoded_frames=0)
     started, cpu_started = clock(), cpu_clock()
+    if os.environ.get("YEOKCHAM_QUALIFICATION_STARTS"):
+        event = {
+            "status": "WorkerStarted",
+            "space": job.space.hex(),
+            "started_ns": started,
+            "submitted_ns": submitted,
+        }
+        os.write(sys.stdout.fileno(), (json.dumps(event) + "\n").encode())
     result = managed_service._work(job)
     finished = clock()
     return result, {

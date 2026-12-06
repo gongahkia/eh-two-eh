@@ -33,8 +33,8 @@ def expected(rows):
     return codec.object_id(content.encode_snapshot(tree)).hex()
 
 
-def wait_for(child, predicate):
-    until = time.monotonic() + 180
+def wait_for(child, predicate, *, timeout=180):
+    until = time.monotonic() + timeout
     while time.monotonic() < until:
         ready, _, _ = select.select(
             [child.stdout], [], [], max(0, until - time.monotonic())
