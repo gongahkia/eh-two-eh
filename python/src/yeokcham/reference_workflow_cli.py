@@ -50,6 +50,7 @@ from .ssh_agent_signer import (
     openssh_fingerprint,
     ssh_agent_signer,
 )
+from .transfer_progress import TransferProgress, progress_argument
 from .workflow_inbox import inbox
 
 _AUTHOR_HELP = "signer's Ed25519 public key as hex or an OpenSSH .pub file"
@@ -354,6 +355,7 @@ def configure[P: argparse.ArgumentParser](
         "--epoch", type=EpochId.from_hex, help="independently pinned authority epoch"
     )
     receive.add_argument("--ca-file", type=Path)
+    progress_argument(receive)
     receive.add_argument(
         "--policy",
         type=RecordId.from_hex,
@@ -613,9 +615,12 @@ def _receive(
         raise ValueError("incremental transfer requires --history")
     if args.policy is not None and not args.incremental:
         raise ValueError("--policy requires incremental history")
+    progress = TransferProgress(online=online) if args.progress else None
     if args.history:
         if args.root is None or args.epoch is None or args.record is None:
             raise ValueError("accepted history requires --root, --epoch and --record")
+        if progress is not None:
+            progress.phase("Reading and verifying signed history.")
         if args.incremental:
             with open_incremental(args.source, ca_file=args.ca_file) as (header, fetch):
                 status = store.receive_incremental(
@@ -625,7 +630,10 @@ def _receive(
                     record=args.record,
                     epoch=args.epoch,
                     policy=args.policy,
+                    on_object=None if progress is None else progress.object_verified,
                 )
+            if progress is not None:
+                progress.objects()
         else:
             history = (
                 fetch_artifact(args.source, read_history_stream, ca_file=args.ca_file)
@@ -649,6 +657,8 @@ def _receive(
     if args.root is not None or args.epoch is not None:
         if args.root is None or args.epoch is None or args.record is None:
             raise ValueError("bootstrap requires --root, --epoch and --record")
+        if progress is not None:
+            progress.phase("Reading and verifying the signed bootstrap.")
         artifact = (
             fetch_artifact(args.source, read_bootstrap_stream, ca_file=args.ca_file)
             if online
@@ -662,6 +672,8 @@ def _receive(
             "record": basis.record.hex(),
             "state": basis.state.hex(),
         }
+    if progress is not None:
+        progress.phase("Reading and verifying the signed revision.")
     offer = (
         fetch_artifact(args.source, read_offer_stream, ca_file=args.ca_file)
         if online

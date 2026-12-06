@@ -311,6 +311,8 @@ cursor options to page through a larger queue.
 When independently delivered trust references arrive as files, use
 `clone SOURCE DIRECTORY --trust-file FILE` or `receive SOURCE --trust-file FILE`.
 Keep the file separate from the offer you are verifying.
+Add `--progress` to `clone` or `receive` to see verification stages and
+counts of downloaded and locally reused objects on stderr.
 If an HTTPS invitation transfer is interrupted, repeat the same command
 with its URL, trust reference and CA file. Verified objects retained by
 an incremental transfer can be reused. After receipt, `catch-up` shows the

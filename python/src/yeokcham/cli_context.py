@@ -25,6 +25,7 @@ from .publication_reference import PublicationReference
 from .reference_incremental_io import open_incremental
 from .save_reference import SaveReference, verify_reference
 from .signing_provider import _sodium
+from .transfer_progress import TransferProgress
 
 PROFILE = "governed-workflow"
 _DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -450,12 +451,17 @@ def clone(
     policy: RecordId,
     ca_file: Path | None,
     key: bytes,
+    progress: TransferProgress | None = None,
 ) -> tuple[Context, dict[str, object]]:
+    if progress is not None:
+        progress.phase("Preparing checkout.")
     context, token, staging = _checkout(path, repository)
     if not context.store.exists():
         _initialize_store(context)
     root = context.root
     with GovernedWorkflowStore.open(context.store, context.repository) as store:
+        if progress is not None:
+            progress.phase("Reading and verifying the signed invitation.")
         with open_incremental(source, ca_file=ca_file) as (header, fetch):
             store.receive_incremental(
                 header,
@@ -464,7 +470,11 @@ def clone(
                 record=record,
                 epoch=epoch,
                 policy=policy,
+                on_object=None if progress is None else progress.object_verified,
             )
+        if progress is not None:
+            progress.objects()
+            progress.phase("Writing checkout and registering Save #0.")
         receipt = store.attach_checkout(
             context.space,
             record,

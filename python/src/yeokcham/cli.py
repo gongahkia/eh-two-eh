@@ -69,6 +69,7 @@ from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
 from .save_reference import SaveReference, references, verify_reference
 from .terminal import Terminal
+from .transfer_progress import TransferProgress, progress_argument
 
 JsonLine = dict[str, object]
 
@@ -204,6 +205,7 @@ def _parser(
         clone.add_argument("--record", type=RecordId.from_hex)
         clone.add_argument("--policy", type=RecordId.from_hex)
         clone.add_argument("--ca-file", type=Path)
+        progress_argument(clone)
         options = clone.add_mutually_exclusive_group()
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
@@ -1447,6 +1449,11 @@ def main(argv: list[str] | None = None) -> int:
                     policy=args.policy,
                     ca_file=args.ca_file,
                     key=key,
+                    progress=(
+                        TransferProgress(online=args.source.startswith("https://"))
+                        if args.progress
+                        else None
+                    ),
                 )
             args.repository, args.space = context.repository, context.space
             with GovernedWorkflowReader.open(

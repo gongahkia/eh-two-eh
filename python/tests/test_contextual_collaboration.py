@@ -192,7 +192,7 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
         verify, verify_state = work.with_name("verify"), tmp_path / "verify-state"
         trust_file = tmp_path / "accepted.trust"
         trust_file.write_bytes((invited["clone_trust"] + "\r\n").encode("ascii"))
-        result(
+        opened = invoke(
             tmp_path,
             verify_state,
             "clone",
@@ -200,6 +200,26 @@ def test_share_receive_review_and_accept_from_two_workspaces(tmp_path):
             str(verify),
             "--trust-file",
             str(trust_file),
+            "--progress",
+            "--json",
+        )
+        assert json.loads(opened.stdout)["result"]["state"] == accepted["state"]
+        progress = opened.stderr.splitlines()
+        assert progress[-2].endswith(b"read from the invitation, 0 reused.")
+        assert progress[-1] == b"Writing checkout and registering Save #0."
+        read_again = invoke(
+            verify,
+            verify_state,
+            "receive",
+            str(accepted_offer),
+            "--trust-file",
+            str(trust_file),
+            "--progress",
+            "--json",
+        )
+        assert json.loads(read_again.stdout)["result"]["state"] == accepted["state"]
+        assert read_again.stderr.splitlines()[-1].startswith(
+            b"Verified objects: 0 read from the invitation, "
         )
         assert result(verify, verify_state, "inbox")["proposals"] == []
         assert (peer / "local").read_text() == "independent edit"

@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import sys
 import threading
+from contextlib import closing
 
 import pytest
 from ed25519_fixture import authority_epoch, external_signer
@@ -122,9 +123,15 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
     release = threading.Event()
     object_requests = []
     control_requests = []
+    incremental_connections = []
+    probe_connections = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def do_GET(self):
+            if self.path.startswith("/incremental/"):
+                incremental_connections.append(self.client_address)
             if self.path.startswith("/incremental/objects/"):
                 object_requests.append(self.path)
             if self.path.startswith("/incremental/controls/"):
@@ -138,6 +145,18 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
                 self.send_header("Content-Length", "100")
                 self.end_headers()
                 self.wfile.write(b"partial")
+                self.close_connection = True
+                return
+            if self.path in ("/probe", "/stale", "/connection-close"):
+                probe_connections.append(self.client_address)
+                self.send_response(200)
+                self.send_header("Content-Length", "5")
+                if self.path == "/connection-close":
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"probe")
+                if self.path == "/stale":
+                    self.close_connection = True
                 return
             super().do_GET()
 
@@ -165,6 +184,22 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
                     origin + "/interrupted", read_bootstrap_stream, ca_file=cert
                 )
             assert cut.value.code is Code.UNAVAILABLE
+            with closing(
+                reference_https.HTTPSArtifacts(origin, ca_file=cert)
+            ) as artifacts:
+                for suffix in (
+                    "/probe",
+                    "/stale",
+                    "/connection-close",
+                    "/probe",
+                ):
+                    assert (
+                        artifacts.fetch(lambda stream: stream.read(), suffix=suffix)
+                        == b"probe"
+                    )
+            first, stale, explicit_close, last = probe_connections
+            assert first == stale
+            assert len({first, explicit_close, last}) == 3
             pinned = ("--epoch", epoch.hex(), "--record", genesis.record.hex())
             acquire = ("workflow-receive", origin + "/bootstrap", *pinned)
             assert (
@@ -310,7 +345,9 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
             ]
             control.write_bytes(wire)
             control_requests.clear()
+            incremental_connections.clear()
             assert cli(incremental, *mode)["record"] == accepted.record.hex()
+            assert len(set(incremental_connections)) == 1
             assert sorted(control_requests) == sorted(
                 f"/incremental/controls/{row.identity.hex()}"
                 for row in history.controls

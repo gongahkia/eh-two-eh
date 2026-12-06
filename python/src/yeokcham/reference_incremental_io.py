@@ -3,7 +3,7 @@
 import os
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
@@ -26,7 +26,7 @@ from .reference_history import (
     HistoryHeader,
     Resolver,
 )
-from .reference_https import fetch_artifact
+from .reference_https import HTTPSArtifacts
 from .reference_workflow_store import ReferenceWorkflowStore
 from .signing_provider import ExternalEd25519Signer
 
@@ -200,32 +200,29 @@ def open_incremental(
     source: str, *, ca_file: Path | None = None
 ) -> Iterator[tuple[HistoryHeader, Resolver]]:
     if source.startswith("https://"):
-        prefix = source.rstrip("/")
+        with closing(HTTPSArtifacts(source.rstrip("/"), ca_file=ca_file)) as artifacts:
 
-        def fetch_control(identity: RecordId) -> bytes:
-            return fetch_artifact(
-                prefix + "/controls/" + identity.hex(),
-                lambda stream: stream.read(),
-                ca_file=ca_file,
+            def fetch_control(identity: RecordId) -> bytes:
+                return artifacts.fetch(
+                    lambda stream: stream.read(),
+                    suffix="/controls/" + identity.hex(),
+                    max_bytes=MAX_INCREMENTAL_METADATA,
+                )
+
+            header = artifacts.fetch(
+                lambda stream: _read_header(stream, fetch_control),
+                suffix="/history",
                 max_bytes=MAX_INCREMENTAL_METADATA,
             )
 
-        header = fetch_artifact(
-            prefix + "/history",
-            lambda stream: _read_header(stream, fetch_control),
-            ca_file=ca_file,
-            max_bytes=MAX_INCREMENTAL_METADATA,
-        )
+            def fetch(identity: StoredObjectId) -> bytes:
+                return artifacts.fetch(
+                    lambda stream: stream.read(),
+                    suffix="/objects/" + identity.hex(),
+                    max_bytes=codec.MAX_OBJECT,
+                )
 
-        def fetch(identity: StoredObjectId) -> bytes:
-            return fetch_artifact(
-                prefix + "/objects/" + identity.hex(),
-                lambda stream: stream.read(),
-                ca_file=ca_file,
-                max_bytes=codec.MAX_OBJECT,
-            )
-
-        yield header, fetch
+            yield header, fetch
         return
 
     with _fd(os.open(source, _DIR)) as root:

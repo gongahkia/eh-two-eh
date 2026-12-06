@@ -895,6 +895,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         record: RecordId,
         epoch: EpochId,
         policy: RecordId | None = None,
+        on_object: Callable[[bool], None] | None = None,
     ) -> PeerStatus:
         store = self._metadata
         require(
@@ -925,12 +926,16 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             )
         self._verify_governance(graph, header.checkpoint, header.governance, trust)
 
-        def read(identity: StoredObjectId) -> bytes | None:
-            retained = store._files.read(identity)
-            return retained if retained is not None else fetch(identity)
-
         def retain() -> None:
             needs_directory_sync = False
+            # the verifier retains each frame immediately after checking its address
+            reused = False
+
+            def read(identity: StoredObjectId) -> bytes | None:
+                nonlocal reused
+                retained = store._files.read(identity)
+                reused = retained is not None
+                return retained if retained is not None else fetch(identity)
 
             def sync(identity: StoredObjectId, raw: bytes) -> None:
                 nonlocal needs_directory_sync
@@ -939,6 +944,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 else:
                     store._files.put(identity, len(raw), (raw,))
                     store._event("workflow-history-object-retained")
+                if on_object is not None:
+                    on_object(reused)
 
             verify_incremental_content(graph, read, sync)
             if needs_directory_sync:
