@@ -436,6 +436,10 @@ If the destination runs out of space, free space there and retry the
 original request. After verifying it, run `backup status` again to see
 whether your current Save needs a new archive.
 
+Use `backup status --save NUMBER` to look up the verified manifest for an
+older private Save. Add `--storage` to check free bytes on the private
+Store filesystem. Archive coverage still comes from verified receipts.
+
 Run `status` for the exact `restore-status` command if a restore was
 interrupted. Compare its durable source and target with the separately
 retained working snapshot. If an interrupted application notices later

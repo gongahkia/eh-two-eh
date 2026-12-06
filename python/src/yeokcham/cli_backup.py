@@ -27,9 +27,9 @@ from .archive_recovery_key import (
 )
 from .authority_bundle import EpochId
 from .detached_store import SpaceState
-from .errors import Code, require
+from .errors import Code, ContentError, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
-from .identities import RecordId, SnapshotId, WorkspaceId
+from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .object_files import StoreError, checked_path
 from .observation import _fd
 from .private_store import _key
@@ -72,6 +72,14 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--space",
         type=WorkspaceId.from_hex,
         help="inspect a different Space in this repository",
+    )
+    status.add_argument(
+        "--save", type=int, help="check an exact Save number in this Space"
+    )
+    status.add_argument(
+        "--storage",
+        action="store_true",
+        help="show space available on the Store filesystem",
     )
     status_keys = status.add_mutually_exclusive_group()
     status_keys.add_argument(
@@ -128,12 +136,20 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def _recovery_key(path: Path, scope: ArchiveScope, *, create: bool) -> bytes:
     operation = provision_recovery_key if create else load_recovery_key
-    with _fd(os.open(path.parent, _DIR)) as parent:
-        return operation(
-            parent,
-            os.fsencode(path.name),
-            replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY),
-        )
+    try:
+        with _fd(os.open(path.parent, _DIR)) as parent:
+            return operation(
+                parent,
+                os.fsencode(path.name),
+                replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY),
+            )
+    except FileNotFoundError as error:
+        if create:
+            raise
+        raise ContentError(
+            Code.UNAVAILABLE,
+            "Offline recovery key is unavailable. Supply the original file with --recovery-key.",
+        ) from error
 
 
 def _readback(
@@ -178,7 +194,8 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
         with metadata._reader(), metadata._connection() as db:
             db.execute("BEGIN")
             cursor = metadata._state(db, args.space).cursor
-            current = None if cursor is None else metadata._capture(db, cursor)
+            selected = cursor if args.save is None else CaptureId(args.space, args.save)
+            current = None if selected is None else metadata._capture(db, selected)
             request = db.execute(
                 """
                 SELECT r.key, r.generation, u.manifest, c.generation IS NOT NULL,
@@ -237,6 +254,9 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
             "save": saved,
             "manifest": None if manifest is None else manifest.hex(),
         }
+    if args.storage:
+        filesystem = os.statvfs(args.store)
+        result["available_bytes"] = filesystem.f_bavail * filesystem.f_frsize
     return result
 
 

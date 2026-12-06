@@ -741,6 +741,9 @@ def human(
             yield "Start at login: " + ("enabled" if result["enabled"] else "disabled")
             yield from _identity("User service", result["service"], terminal)
         case "backup" if result["status"] == "BackupStatus":
+            if "available_bytes" in result:
+                free = cast(int, result["available_bytes"])
+                yield f"Available on the private Store filesystem: {free:,} bytes."
             request = cast(Fields | None, result["request"])
             previous = cast(Fields | None, result["latest_verified"])
             if request is None:

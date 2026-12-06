@@ -179,6 +179,10 @@ main(sys.argv[1:])
             "state": saved["state"],
             "manifest": created["manifest"],
         }
+        historical = result(work, state, "backup", "status", "--save", "1", "--storage")
+        assert historical["save"] == 1 and historical["state"] == saved["state"]
+        assert historical["covering_manifest"] == created["manifest"]
+        assert historical["available_bytes"] >= 0
         assert (
             result(work, state, "backup", "create", str(archive), *options) == created
         )
@@ -204,6 +208,18 @@ main(sys.argv[1:])
     )
     assert json.loads(refused.stderr)["code"] == "IntegrityFailure"
     assert not fresh.exists()
+    absent_key = invoke(
+        tmp_path,
+        fresh,
+        "backup",
+        "recover",
+        str(archive),
+        *recovery_options(created, offline / "missing"),
+        "--json",
+        code=1,
+    )
+    assert json.loads(absent_key.stderr)["code"] == "Unavailable"
+    assert b"original file" in absent_key.stderr and not fresh.exists()
     recovered = result(tmp_path, fresh, "backup", "recover", str(archive), *options)
     assert saved["reference"] in recovered["saves"] and len(recovered["saves"]) == 2
     assert (
