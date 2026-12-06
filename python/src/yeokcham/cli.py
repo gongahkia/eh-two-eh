@@ -67,6 +67,7 @@ from .restore_operation_store import RestoreOperation, _at_serial, _lookup_opera
 from .restore_prepared_store import RestorePreviewStale
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
+from .save_discovery import label_name, labels, path_history, save_label
 from .save_reference import SaveReference, references, verify_reference
 from .terminal import Terminal
 from .transfer_progress import TransferProgress, progress_argument
@@ -221,6 +222,24 @@ def _parser(
     history = command("history", "list retained Saves")
     history.add_argument("--after", default=-1, type=int)
     history.add_argument("--limit", default=100, type=int)
+    history.add_argument(
+        "--path",
+        type=lambda value: ignore_path(os.fsencode(value)),
+        help="find changes to a project-relative path, newest first",
+    )
+    history.add_argument(
+        "--before", type=int, help="continue a path search before this Save"
+    )
+    if not explicit:
+        label = command("label", "name an exact private Save or find private labels")
+        label.add_argument("name", type=label_name, nargs="?", metavar="NAME")
+        label.add_argument("save", type=_save_argument, nargs="?", metavar="SAVE")
+        label.add_argument(
+            "--after", type=label_name, help="list labels after this name"
+        )
+        label.add_argument(
+            "--limit", type=int, default=100, help="maximum labels to list"
+        )
     verify = command("history-verify", "verify the object closure of retained Saves")
     verify.add_argument("--after", default=-1, type=int)
     verify.add_argument("--limit", default=10, type=int)
@@ -430,6 +449,7 @@ def _parser(
             "attach",
             "carry",
             "space-list",
+            "label",
             "checkout",
             "clone",
             "backup",
@@ -929,6 +949,12 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
     if args.command == "history-verify":
         return verify_history(reader, space, args.after, args.limit)
     if args.command == "history":
+        if args.path is not None:
+            if args.after != -1:
+                raise ValueError("use --before to page through path history")
+            return path_history(reader, space, args.path, args.before, args.limit)
+        if args.before is not None:
+            raise ValueError("--before requires --path")
         state = reader.workspace(space)
         history: JsonLine = {
             "space": space.hex(),
@@ -945,6 +971,22 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
         if args.detailed and state.cursor is not None:
             history.update(_reference_fields(reader, state.cursor))
         return history
+    if args.command == "label":
+        if args.name is None:
+            return labels(reader, args.store, after=args.after, limit=args.limit)
+        if args.after is not None or args.limit != 100:
+            raise ValueError("label paging requires listing all labels")
+        source = args.save
+        if type(source) is int:
+            capture = CaptureId(space, source)
+            source = SaveReference(
+                args.repository, capture, _capture_state(reader, capture)
+            )
+        if source is not None and source.capture.workspace != space:
+            raise ValueError(
+                "exact Save belongs to another Space. Use its checkout or pass --space."
+            )
+        return save_label(reader, args.store, args.name, source)
     if args.command == "restore-status":
         operation = reader.inspect_operation(space, args.key)
         if operation is None:
@@ -1569,6 +1611,7 @@ def _dispatch(args: argparse.Namespace) -> JsonLine:
     if args.command in (
         "history",
         "history-verify",
+        "label",
         "restore-status",
         "copy-out-status",
         "space-list",

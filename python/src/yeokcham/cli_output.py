@@ -377,8 +377,31 @@ def human(
     match command:
         case "status":
             yield from _status(result, terminal)
+        case "history" if "path" in result:
+            yield from _identity("Path history", _safe(result["path"]), terminal)
+            for row in _rows(result["saves"]):
+                yield f"Save #{row['save']}  {row['change']}"
+                yield from _identity("Reference", row["reference"], terminal)
+                if row.get("previous_reference"):
+                    yield from _identity(
+                        "Before removal", row["previous_reference"], terminal
+                    )
+            if not result["saves"]:
+                yield "No matching Saves in this page."
+            if result["next_before"] is not None:
+                yield f"Continue this path search with --before {result['next_before']}."
         case "history":
             yield from _history(result, space, terminal)
+        case "label":
+            if "labels" in result:
+                for row in _rows(result["labels"]):
+                    yield from _identity(_safe(row["name"]), row["reference"], terminal)
+                if not result["labels"]:
+                    yield "No private labels on this page."
+                if result["next_after"] is not None:
+                    yield f"Continue listing labels with --after {_safe(result['next_after'])}."
+            else:
+                yield from _identity("Private label", _safe(result["name"]), terminal)
         case "diff":
             yield from _diff(result, terminal)
         case "restore-plan":

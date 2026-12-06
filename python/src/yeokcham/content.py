@@ -397,6 +397,33 @@ class Verifier:
             self._snapshot_root(identity, seen), 0, seen, metadata_only=True
         )
 
+    def snapshot_path(
+        self, identity: SnapshotId, path: tuple[bytes, ...]
+    ) -> tuple[int | None, bytes] | None:
+        """Check the addressed tree route and return the file or subtree fingerprint."""
+        require(0 < len(path) <= self.limits.depth, C.RESOURCE_LIMIT, "tree path depth")
+        seen: set[StoredObjectId] = set()
+        tree = self._snapshot_root(identity, seen)
+        entries = 0
+        for depth, component in enumerate(path, 1):
+            found = None
+            for name, mode, target in self._children(tree, seen):
+                entries += 1
+                require(
+                    entries <= self.limits.entries,
+                    C.RESOURCE_LIMIT,
+                    "path entry budget",
+                )
+                if name == component:
+                    found = (mode, target)
+            if found is None or depth == len(path):
+                return found
+            mode, target = found
+            if mode is not None:
+                return None
+            tree = TreeId(target)
+        return None
+
     def _snapshot_root(self, identity: SnapshotId, seen: set[StoredObjectId]) -> TreeId:
         if type(identity) is not SnapshotId:
             raise TypeError("snapshot requires SnapshotId")
@@ -405,6 +432,55 @@ class Verifier:
         schema, root = array(value, 2)
         version(schema)
         return TreeId(reference(root))
+
+    def _children(
+        self, identity: TreeId, seen: set[StoredObjectId]
+    ) -> Iterator[tuple[bytes, int | None, bytes]]:
+        kind, value = self._get(StoredObjectId(identity.raw), seen)
+        require(kind == 2, C.INVALID_CONTENT, "child is not tree")
+        schema, children = array(value, 2)
+        version(schema)
+        require(type(children) is list, C.INVALID_CONTENT, "tree entries type")
+        assert isinstance(children, list)
+        previous = b""
+        for child in children:
+            require(
+                type(child) is list and len(child) in (3, 4),
+                C.INVALID_CONTENT,
+                "entry arity",
+            )
+            assert isinstance(child, list)
+            tag, name = child[:2]
+            require(
+                type(tag) is int
+                and tag in (0, 1)
+                and len(child) == (4 if tag == 0 else 3),
+                C.INVALID_CONTENT,
+                "entry kind/arity",
+            )
+            require(
+                type(name) is bytes
+                and name not in (b"", b".", b"..")
+                and b"/" not in name
+                and b"\0" not in name,
+                C.INVALID_CONTENT,
+                "invalid raw name",
+            )
+            assert isinstance(name, bytes)
+            require(name > previous, C.INVALID_CONTENT, "tree order/duplicate")
+            previous = name
+            target = reference(child[-1])
+            if tag == 1:
+                yield name, None, target
+            else:
+                mode = child[2]
+                require(
+                    type(mode) is int and mode in (0, 1, 2),
+                    C.INVALID_CONTENT,
+                    "file mode",
+                )
+                assert type(mode) is int
+                yield name, mode, target
 
     def _tree(
         self,
@@ -431,39 +507,7 @@ class Verifier:
                 len(path) <= self.limits.depth, C.RESOURCE_LIMIT, "tree depth budget"
             )
             require(rid not in ancestors, C.INVALID_CONTENT, "tree cycle")
-            kind, value = self._get(StoredObjectId(rid.raw), seen)
-            require(kind == 2, C.INVALID_CONTENT, "child is not tree")
-            schema, children = array(value, 2)
-            version(schema)
-            require(type(children) is list, C.INVALID_CONTENT, "tree entries type")
-            assert isinstance(children, list)
-            previous = b""
-            for child in children:
-                require(
-                    type(child) is list and len(child) in (3, 4),
-                    C.INVALID_CONTENT,
-                    "entry arity",
-                )
-                assert isinstance(child, list)
-                tag, name = child[:2]
-                require(
-                    type(tag) is int
-                    and tag in (0, 1)
-                    and len(child) == (4 if tag == 0 else 3),
-                    C.INVALID_CONTENT,
-                    "entry kind/arity",
-                )
-                require(
-                    type(name) is bytes
-                    and name not in (b"", b".", b"..")
-                    and b"/" not in name
-                    and b"\0" not in name,
-                    C.INVALID_CONTENT,
-                    "invalid raw name",
-                )
-                assert isinstance(name, bytes)
-                require(name > previous, C.INVALID_CONTENT, "tree order/duplicate")
-                previous = name
+            for name, mode, target in self._children(rid, seen):
                 new_path = path + (name,)
                 entries += 1
                 path_bytes += sum(map(len, new_path))
@@ -473,18 +517,11 @@ class Verifier:
                     C.RESOURCE_LIMIT,
                     "expanded tree budget",
                 )
-                target = reference(child[-1])
-                if tag == 1:
+                if mode is None:
                     if collect:
                         result[new_path] = Entry("directory")
                     walk(TreeId(target), new_path, ancestors | {rid})
                 else:
-                    mode = child[2]
-                    require(
-                        type(mode) is int and mode in (0, 1, 2),
-                        C.INVALID_CONTENT,
-                        "file mode",
-                    )
                     content_id = ContentId(target)
                     data = None
                     if not metadata_only:
@@ -503,7 +540,6 @@ class Verifier:
                                 "source byte budget",
                             )
                             remaining -= verified.length
-                    assert type(mode) is int
                     if collect:
                         result[new_path] = Entry("file", Mode(mode), data, content_id)
 

@@ -43,6 +43,38 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   authorized local store. To send a selected change to another peer, use the
   signed [publication and exchange primitives](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
 
+### Find a private Save by path or label
+
+Use a path relative to the project root, even from a child directory.
+Path history compares each retained Save with its actual parent and shows
+matches newest first. A directory match includes changes in its subtree.
+If a path was renamed, search its old name as well as its new name.
+
+```sh
+yeokcham-v2 history --path schedule.txt
+yeokcham-v2 history --path schedule.txt --before SAVE_NUMBER
+```
+
+Each match prints its exact **Reference**. A removed path also prints the
+**Before removal** reference, which still contains the path. If the output
+offers `--before`, continue with that number even when the current page has no
+matches. Use `diff PARENT SAVE` in the same Space to inspect a match against
+its parent. Use the printed reference to open that Save separately.
+
+```sh
+yeokcham-v2 label before-loading-change "$FOUND_REFERENCE"
+yeokcham-v2 label
+yeokcham-v2 label before-loading-change
+yeokcham-v2 attach ../earlier-plan --from "$FOUND_REFERENCE"
+```
+
+For `FOUND_REFERENCE`, copy the reference from the matched Save or its label.
+You can also label a Save by its number in the selected Space. Labels are
+private to the local Store and can be looked up from its other checkouts.
+Repeating a label for the same Save is safe. Choose a new name for another Save.
+Keep the printed reference with your recovery materials to identify the same
+Save on another device.
+
 ### Carry selected private edits onto a newer version
 
 Save the private edits and keep the exact **Reference** from `save` or

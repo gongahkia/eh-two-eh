@@ -66,6 +66,63 @@ def test_doctor_checks_paths_without_initializing_a_store(tmp_path):
     assert result(work, state, "history")["saves"][0]["state"] == initial["state"]
 
 
+def test_find_removed_path_and_label_its_previous_save(tmp_path):
+    work, nested, state = project(tmp_path)
+    (nested / "schedule").write_bytes(b"Tuesday\n")
+    first = result(work, state, "init")
+    (nested / "schedule").write_bytes(b"Friday\n")
+    friday = result(work, state, "save")
+    (nested / "schedule").unlink()
+    removed = result(work, state, "save")
+    (work / "story").write_bytes(b"unrelated\n")
+    result(work, state, "save")
+    (work / "private").write_bytes(b"unsaved\n")
+
+    page = result(nested, state, "history", "--path", "nested/schedule", "--limit", "1")
+    assert page["searched"] == 2 and page["next_before"] == 2
+    assert page["saves"] == [
+        {
+            "save": 2,
+            "parent": 1,
+            "change": "removed",
+            "reference": removed["reference"],
+            "previous_reference": friday["reference"],
+        }
+    ]
+    older = result(work, state, "history", "--path", "nested/schedule", "--before", "2")
+    assert [(row["change"], row["reference"]) for row in older["saves"]] == [
+        ("changed", friday["reference"]),
+        ("added", first["reference"]),
+    ]
+    assert older["next_before"] is None
+    assert [
+        row["change"]
+        for row in result(work, state, "history", "--path", "nested")["saves"]
+    ] == [
+        "changed",
+        "changed",
+        "added",
+    ]
+    assert result(work, state, "history", "--path", "private")["saves"] == []
+    assert (
+        b"Before removal:"
+        in invoke(work, state, "history", "--path", "nested/schedule").stdout
+    )
+
+    label = result(nested, state, "label", "before-removal", friday["reference"])
+    assert label == {"name": "before-removal", "reference": friday["reference"]}
+    assert result(work, state, "label", "before-removal", "1") == label
+    refused = invoke(work, state, "label", "before-removal", "2", "--json", code=1)
+    assert json.loads(refused.stderr)["code"] == "RequestMismatch"
+    assert result(work, state, "label")["labels"] == [label]
+    new = work.with_name("friday")
+    result(work, state, "attach", str(new), "--from", label["reference"])
+    assert result(new, state, "label", "before-removal") == label
+    assert (new / "nested" / "schedule").read_bytes() == b"Friday\n"
+    assert not (new / "private").exists()
+    assert (work / "private").read_bytes() == b"unsaved\n"
+
+
 def test_everyday_commands_and_exact_confirmation_from_child(tmp_path):
     work, nested, state = project(tmp_path)
     initial = result(nested, state, "init", "..")

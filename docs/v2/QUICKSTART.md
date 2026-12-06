@@ -41,6 +41,10 @@ and saving. If the workspace changes, run the preview again before restoring.
 directory. Use `--space ID` to explicitly choose another Space in the same
 repository. See `space-list` for IDs. On a systemd user session, run `yeokcham-v2 auto-saves enable` once in the project. It starts the supervisor now and at future logins for all registered Spaces in this repository. Check it with `yeokcham-v2 auto-saves status` and stop it with `yeokcham-v2 auto-saves disable`. Keep the CLI installation at its current path, or rerun enable after reinstalling.
 
+To find earlier work without a Save number, use `history --path note.txt`.
+Name a milestone with `label before-review 1` and look it up later with
+`label before-review`. [Finding a private Save](CLI_WORKFLOWS.md#find-a-private-save-by-path-or-label)
+
 Starting `service-run` in a second
 terminal enables automatic private Saves for registered Spaces in this
 repository. It uses `XDG_RUNTIME_DIR` unless you specify `--runtime-dir`.
