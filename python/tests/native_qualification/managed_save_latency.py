@@ -49,7 +49,7 @@ def wait_for(child, predicate):
     raise RuntimeError("the expected service event is missing")
 
 
-def measure(base, setup_timeout, spaces):
+def measure(base, setup_timeout, spaces, phases=False):
     projects, runtime = (base / name for name in ("projects", "runtime"))
     for directory in (projects, runtime):
         directory.mkdir(mode=0o700)
@@ -102,8 +102,17 @@ def measure(base, setup_timeout, spaces):
         second = json.loads(attached.stdout)
         projects_by_space[second["result"]["space"]] = other
         assert len(projects_by_space) == spaces
+    service = (
+        [
+            sys.executable,
+            "-B",
+            str(Path(__file__).resolve().with_name("managed_save_phases.py")),
+        ]
+        if phases
+        else command
+    )
     with subprocess.Popen(
-        [*command, "service-run", "--runtime-dir", str(runtime)],
+        [*service, "service-run", "--runtime-dir", str(runtime)],
         cwd=work,
         env=environment,
         stdout=subprocess.PIPE,
@@ -123,7 +132,7 @@ def measure(base, setup_timeout, spaces):
                 starts = {}
                 for space, project in projects_by_space.items():
                     (project / "f00000").write_bytes(body)
-                    starts[space] = time.monotonic()
+                    starts[space] = time.monotonic_ns()
                 while starts:
                     checked = wait_for(
                         child,
@@ -133,12 +142,19 @@ def measure(base, setup_timeout, spaces):
                         ),
                     )
                     space = checked["space"]
-                    elapsed = time.monotonic() - starts.pop(space)
+                    received = time.monotonic_ns()
+                    started = starts.pop(space)
+                    elapsed = (received - started) / 1_000_000_000
                     assert checked["last_state"] == state
                     samples.append(elapsed)
                     sample = {"save": sequence, "seconds": elapsed, "state": state}
                     if spaces > 1:
                         sample["space"] = space
+                    if phases:
+                        sample["timing"] = checked["timing"] | {
+                            "write_end_ns": started,
+                            "receipt_ns": received,
+                        }
                     print(json.dumps(sample), flush=True)
             return samples
         finally:
@@ -163,6 +179,11 @@ def main():
         help="deadline for cold initialization before timing any edits (default: 180)",
     )
     parser.add_argument("--spaces", type=int, choices=(1, 2), default=1)
+    parser.add_argument(
+        "--phases",
+        action="store_true",
+        help="include per-Save supervisor and worker phase timings in nanoseconds",
+    )
     arguments = parser.parse_args()
     if arguments.setup_timeout <= 0:
         parser.error("--setup-timeout must be a positive number of seconds")
@@ -172,23 +193,25 @@ def main():
     filesystem, options = mount.split(maxsplit=1)
     if filesystem != "btrfs" or "noatime" not in options.split(","):
         parser.error("a local Btrfs mount with noatime is required")
-    print(
-        json.dumps(
-            {
-                "python": sys.version.split()[0],
-                "sqlite": sqlite3.sqlite_version,
-                "mount": mount,
-                "files": FILES,
-                "bytes": BYTES,
-                "trials": TRIALS,
-                "spaces": arguments.spaces,
-                "setup_timeout_seconds": arguments.setup_timeout,
-            }
-        ),
-        flush=True,
-    )
+    profile = {
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "mount": mount,
+        "files": FILES,
+        "bytes": BYTES,
+        "trials": TRIALS,
+        "spaces": arguments.spaces,
+        "setup_timeout_seconds": arguments.setup_timeout,
+    }
+    if arguments.phases:
+        profile["cpu_affinity"] = sorted(os.sched_getaffinity(0))
+        profile["initial_load"] = os.getloadavg()
+        profile["phase_measurements"] = True
+    print(json.dumps(profile), flush=True)
     with TemporaryDirectory(prefix="managed-save-", dir=arguments.scratch) as scratch:
-        samples = measure(Path(scratch), arguments.setup_timeout, arguments.spaces)
+        samples = measure(
+            Path(scratch), arguments.setup_timeout, arguments.spaces, arguments.phases
+        )
     p95 = sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
     print(
         json.dumps(
