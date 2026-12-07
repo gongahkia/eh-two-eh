@@ -226,7 +226,8 @@ raise SystemExit(main(sys.argv[1:]))
     assert quick["archive_reference"] == original["reference"]
     assert (current / "story").read_bytes() == b"Dispatch through Gate A.\n"
     assert not (current / "working-only").exists()
-    assert result(tmp_path, quick_state, *chosen) == quick
+    assert not quick["replayed"]
+    assert result(tmp_path, quick_state, *chosen) == {**quick, "replayed": True}
     assert result(current, quick_state, "history")["saves"] == [
         {"save": 0, "parent": None, "state": original["state"]}
     ]

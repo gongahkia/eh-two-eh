@@ -164,7 +164,8 @@ def check_retirement(
     require_active(db, replacement)
     dependencies, retirements = relations(db)
     blocker = db.execute(
-        f"""SELECT r.generation, d.generation IS NULL FROM archive_request r
+        f"""SELECT r.generation, d.generation IS NULL, c.generation IS NOT NULL
+             FROM archive_request r LEFT JOIN archive_receipt c USING(generation)
               LEFT JOIN {dependencies} d USING(generation)
               LEFT JOIN {retirements} t USING(generation)
             WHERE r.generation NOT IN (?,?) AND t.generation IS NULL
@@ -173,7 +174,7 @@ def check_retirement(
         (generation, replacement, manifest),
     ).fetchone()
     if blocker is not None:
-        number, unknown = blocker
+        number, unknown, verified = blocker
         if unknown:
             raise ContentError(
                 Code.UNAVAILABLE,
@@ -183,7 +184,11 @@ def check_retirement(
         raise ContentError(
             Code.UNAVAILABLE,
             f"Backup request #{number} still needs this full archive. "
-            "Complete the request and retire its incremental archive first.",
+            + (
+                "Retire its verified incremental archive first."
+                if verified
+                else "Complete the request and retire its incremental archive first."
+            ),
         )
     loses_save = db.execute(
         """SELECT 1 FROM archive_save_pin old WHERE old.generation=?

@@ -879,7 +879,9 @@ that needs them. Purge removes the selected quarantined objects. Repeating
 the same command makes no additional changes. These operations preserve
 private Saves and objects still required by pending work or restore stages.
 
-To rotate a backup, create a newer full archive first. Use
+To rotate a backup, create a newer full archive first. Run `backup track`
+and `backup retire` from a checkout in the Store that recorded the original
+receipts. Use
 `backup track ARCHIVE --manifest MANIFEST --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY`
 to learn the base of older verified backups whose dependencies are unknown.
 The original Store receipt authenticates the recorded manifest.

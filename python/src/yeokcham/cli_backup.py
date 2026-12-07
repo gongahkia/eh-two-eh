@@ -742,7 +742,6 @@ def _current_reference(
 def _publish_recovered(
     store: GovernedWorkflowStore, space: WorkspaceId, packet: SnapshotPacket, key: bytes
 ) -> SaveReference:
-    store.register_workspace(space)
     frames = dict(packet.objects)
     metadata = store._metadata
     with metadata._writer(space):
@@ -766,6 +765,8 @@ def _recover_checkout(
     packet: SnapshotPacket,
     progress: Callable[[str], None] | None,
 ) -> dict[str, object]:
+    from .attachment_reader import RecordedPhase
+
     context, token, staging = cli_context._checkout(args.current, source.repository)
     root = context.root
     if not context.store.exists():
@@ -775,8 +776,21 @@ def _recover_checkout(
         + hashlib.sha256(source.fork_key()).digest()
     )
     with GovernedWorkflowStore.open(context.store, context.repository) as store:
-        reference = _publish_recovered(store, context.space, packet, key)
+        store.register_workspace(context.space)
+        metadata = store._metadata
+        with metadata._reader(), metadata._connection() as db:
+            attachment = metadata._claim_evidence(db, context.space)
+            replayed = (
+                attachment is not None and attachment.phase is RecordedPhase.ACTIVATION
+            )
         if progress is not None:
+            progress(
+                "Checking the recovered checkout."
+                if replayed
+                else "Installing the selected Save."
+            )
+        reference = _publish_recovered(store, context.space, packet, key)
+        if progress is not None and not replayed:
             progress("Attaching the checkout.")
         store._attach(
             context.space,
@@ -796,6 +810,7 @@ def _recover_checkout(
         "archive_reference": str(source),
         "reference": str(reference),
         "state": reference.state.hex(),
+        "replayed": replayed,
     }
 
 
@@ -938,8 +953,6 @@ def _recover(
         if progress is not None:
             progress("Verifying the archived current Save.")
         packet = recover_archived_save(capture=source.capture, **recover_input)
-        if progress is not None:
-            progress("Installing the selected Save.")
         cli_context._private_directory(cli_context.state_root())
         cli_context._private_directory(context.store.parent)
         return _recover_checkout(args, source, packet, progress)
@@ -965,6 +978,7 @@ def _recover(
         operation = b"yeokcham/cli/rescued-state/v1\0" + selection
         space = WorkspaceId(hashlib.sha256(operation).digest()[:16])
         with GovernedWorkflowStore.open(context.store, args.repository) as store:
+            store.register_workspace(space)
             reference = _publish_recovered(store, space, rescued, operation)
         return {
             "status": "Recovered Save"

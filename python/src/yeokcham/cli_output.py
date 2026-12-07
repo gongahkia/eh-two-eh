@@ -177,6 +177,8 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
         yield from terminal.wrap(
             "To recover one Save, run backup recover with the same pins and --save REFERENCE."
         )
+        if result.get("base_manifest"):
+            yield "Supply the required full archive to backup recover with --base."
 
 
 def _inbox_action(item: Fields, terminal: Terminal) -> Iterator[str]:
@@ -307,7 +309,12 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 "Selected shared record for review", selected, terminal
             )
         else:
-            yield from _identity("Accepted shared record", selected, terminal)
+            label = (
+                "Checkout base and selected review record"
+                if base is not None
+                else "Selected shared record for review"
+            )
+            yield from _identity(label, selected, terminal)
         heads = cast(list[str], accepted["heads"])
         if len(heads) > 1:
             yield from terminal.wrap(
@@ -941,6 +948,7 @@ def human(
                     "To open the offered version in a new checkout, use clone with this invitation."
                 )
                 yield "In a clean team checkout, preview with yeokcham-v2 update RECORD."
+                yield "Add --carry to preview keeping private edits in that checkout."
             heads = cast(list[str], result["heads"])
             if len(heads) > 1:
                 yield "Shared history has multiple accepted heads. Run yeokcham-v2 reconcile."
@@ -1099,7 +1107,11 @@ def human(
                 yield "Run backup create to freeze and verify an archive."
             yield "This preview does not create an archive or cover unsaved edits."
         case "backup" if result["status"] == "Recovered checkout":
-            yield "Opened the archived current Save in a new checkout."
+            yield (
+                "This checkout was already recovered from the archived Save."
+                if result.get("replayed")
+                else "Opened the archived current Save in a new checkout."
+            )
             yield from _identity("Checkout", result["path"], terminal)
             yield from _identity(
                 "Archived source", result["archive_reference"], terminal

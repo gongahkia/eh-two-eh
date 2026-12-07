@@ -172,6 +172,10 @@ def test_backup_rotation_keeps_needed_base_and_old_artifacts(tmp_path, monkeypat
         assert waiting["backup_requests"][1]["base_manifest"] == base["manifest"]
         blocked = invoke(work, state_home, *rotate, base["manifest"], code=1)
         assert b"request #1 still needs this full archive" in blocked.stderr
+        assert (
+            b"Complete the request and retire its incremental archive first."
+            in blocked.stderr
+        )
         delta.parent.mkdir(mode=0o700)
         dependent = result(work, state_home, *incremental)
         report = result(work, state_home, "backup", "storage")
@@ -208,6 +212,7 @@ def test_backup_rotation_keeps_needed_base_and_old_artifacts(tmp_path, monkeypat
         assert not result(work, state_home, *track)["recorded"]
         protected = invoke(work, state_home, *rotate, base["manifest"], code=1)
         assert b"still needs this full archive" in protected.stderr
+        assert b"Retire its verified incremental archive first." in protected.stderr
 
         assert result(work, state_home, *rotate, dependent["manifest"])["recorded"]
         assert not result(work, state_home, *rotate, dependent["manifest"])["recorded"]
