@@ -1854,6 +1854,8 @@ def main(argv: list[str] | None = None) -> int:
         "Conflicted",
         "ReviewRequired",
     )
+    if result.get("status") == "AlreadyAccepted":
+        choice = args.write_intent is not None or args.write_proposal is not None
     if args.json:
         repository = getattr(args, "repository", None)
         space = getattr(args, "space", None)

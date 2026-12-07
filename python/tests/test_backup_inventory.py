@@ -9,9 +9,101 @@ from contextlib import ExitStack
 
 from test_cli_backup import create_options, recovery_options
 from test_contextual_cli import invoke, project, result
-from test_team_conflict_pilot import Peer, accept, identity, share
+from test_team_conflict_pilot import Peer, accept, approve, identity, share
 from yeokcham.governed_workflow_store import GovernedWorkflowReader
 from yeokcham.save_reference import SaveReference
+
+
+def test_reviewer_recovers_archive_before_a_teammates_acceptance(tmp_path):
+    work, _, state = project(tmp_path)
+    (work / "gate").write_text("Use gate A.\n")
+    (work / "memo").write_text("Pack the manifest.\n")
+    (work / "private").write_text("Private shift note.\n")
+    original = result(work, state, "init")
+    archive, key = tmp_path / "archive", tmp_path / "offline"
+    checkpoint, newer = tmp_path / "checkpoint", tmp_path / "newer"
+    pending_offer, accepted_offer = tmp_path / "pending", tmp_path / "accepted"
+
+    with ExitStack() as signers:
+        publisher = Peer(work, state, *identity(tmp_path / "publisher", signers))
+        reviewer = Peer(work, state, *identity(tmp_path / "reviewer", signers))
+        reviewer.command(
+            "team",
+            "init",
+            "--publisher",
+            publisher.key,
+            "--reviewer",
+            reviewer.key,
+            "--signer-socket",
+            reviewer.socket,
+        )
+        pending = share(publisher, 0, pending_offer, "memo")
+        revision = share(publisher, 0, accepted_offer, "gate")
+        approve(reviewer, pending)
+        approve(reviewer, revision)
+        saved_invitation = reviewer.command("invite", checkpoint, *reviewer.sign)
+        receipt = reviewer.command(
+            "backup",
+            "create",
+            archive,
+            *create_options(key, reviewer.socket, reviewer.key),
+        )
+        options = recovery_options(receipt, key)
+        fresh = tmp_path / "replacement-state"
+        inventory = result(tmp_path, fresh, "backup", "inventory", archive, *options)
+        assert set(inventory["pending_review"]) == {pending, revision}
+        assert receipt["shared_record"] == inventory["shared_record"]
+
+        intent = tmp_path / "intent"
+        reviewer.command(
+            "preview", revision, "--author", reviewer.key, "--write-intent", intent
+        )
+        accepted = reviewer.command(
+            "accept", intent, "--key", "accept-gate", "--signer-socket", reviewer.socket
+        )
+        latest = reviewer.command("invite", newer, *reviewer.sign)
+        restored = result(
+            tmp_path,
+            fresh,
+            "backup",
+            "recover",
+            archive,
+            *options,
+            "--peer-checkpoint",
+            checkpoint,
+            "--trust",
+            saved_invitation["clone_trust"],
+        )
+        assert restored["shared_record"] == receipt["shared_record"]
+        result(
+            work.parent, fresh, "attach", "replacement", "--from", original["reference"]
+        )
+        replacement = Peer(
+            work.with_name("replacement"), fresh, reviewer.key, reviewer.socket
+        )
+        assert replacement.command("inbox")["proposals"] == []
+        replacement.command("receive", pending_offer, "--record", pending)
+        assert (
+            replacement.command("preview", pending)["review_status"] == "ReviewRequired"
+        )
+        replacement.command("receive", newer, "--trust", latest["clone_trust"])
+        already = replacement.command("preview", revision)
+        assert already["status"] == "AlreadyAccepted"
+        assert already["accepted_in"] == {revision: [accepted["record"]]}
+        replacement.command(
+            "catch-up", "--record", accepted["record"], *replacement.sign
+        )
+        fresh_intent = tmp_path / "replayed-intent"
+        replacement.refuse(
+            "preview",
+            revision,
+            "--author",
+            reviewer.key,
+            "--write-intent",
+            fresh_intent,
+        )
+        assert not fresh_intent.exists()
+        assert (replacement.work / "private").read_text() == "Private shift note.\n"
 
 
 def seed_archive(directory):

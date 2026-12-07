@@ -681,6 +681,11 @@ in the object closure. It creates no backup. `backup create` freezes its own
 snapshot when you start a new request, so later Saves can change the scope
 relative to the preview. Unsaved files need a Save before they can be archived.
 
+If creation prints **Archived shared record**, keep a signed invitation to that
+exact record with the archive. Export it with `invite --record RECORD` while
+you still have the archive's authority and accepted history. Keep its trust
+reference independently alongside the other recovery pins.
+
 New archives keep one signed, encrypted catalog and bounded encrypted segments
 in the destination directory. The current format supports up to 16,384 Saves,
 262,144 unique objects, 4 GiB of unique canonical object bytes, and 64 MiB of
@@ -834,6 +839,34 @@ An archive taken during an active native restore is one such case. You can recov
 Saves from different Spaces into one fresh Store and attach them in separate
 checkouts. Use the original volume and the interrupted restore workflow to
 resume a native operation.
+
+#### Resume team review on a replacement device
+
+Use the checkpoint matching the archive to recover accepted history. An
+invitation to a newer accepted record is a separate update. After attaching a
+recovered Save, ask a current teammate for the latest invitation and verify
+its independently supplied trust reference. Run the following before signing
+another decision.
+
+```sh
+yeokcham-v2 receive LATEST_INVITATION --trust-file LATEST_TRUST_FILE
+yeokcham-v2 catch-up
+```
+
+Follow the printed catch-up command if the selected record is behind. If
+there are multiple accepted heads, reconcile them before accepting another
+proposal. An offline Store may be missing an acceptance that another reviewer
+already signed.
+
+Recovery reinstates verified accepted history. Pending offers, local approval
+decisions and acceptance request receipts require separate handling. Ask
+publishers to resend original signed offers by exact revision ID. For each
+one, use `receive OFFER --record REVISION` and run `preview REVISION`. If
+preview lists the record that already accepted it, leave that revision out of
+the next selection. Re-review outstanding revisions against the current
+accepted record and prepare a fresh intent. Keep the original acceptance
+receipt if you need to prove that specific request completed on the lost
+device.
 
 After a Done restore, stop processes writing in the workspace and verify
 that the exact stage is in a completed backup. The following command

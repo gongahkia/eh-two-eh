@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from collections.abc import Iterator
 
 from .authority_bundle import Permission
 from .candidate_reference import BasisKind, CandidateIntent
@@ -19,15 +20,53 @@ from .review_workflow_store import _read_policy
 from .ssh_agent_signer import openssh_fingerprint
 
 
-def _peer_selections(db: sqlite3.Connection) -> set[bytes]:
-    selected: set[bytes] = set()
+def _peer_integrations(db: sqlite3.Connection) -> Iterator[tuple[bytes, bytes]]:
     for record, wire in db.execute("SELECT record,wire FROM workflow_peer_record"):
         parsed = parse_control(
             HistoryControl(RecordId(record), True, wire), reviewed=True
         )
         assert isinstance(parsed, AcceptedRecord)
-        selected.update(item.raw for item in parsed.selected)
-    return selected
+        for item in parsed.selected:
+            yield item.raw, record
+
+
+def known_integrations(
+    reader: ReferenceWorkflowReader, selection: tuple[RecordId, ...]
+) -> dict[str, list[str]]:
+    """Find signed acceptances already known to this governed Store."""
+    store = reader._metadata
+    found: dict[str, set[str]] = {}
+    with store._reader(), store._connection() as db:
+        db.execute("BEGIN")
+        for item in selection:
+            rows = db.execute(
+                """SELECT result FROM workflow_accepted WHERE candidate=?
+                   UNION ALL
+                   SELECT result FROM workflow_composed_selection WHERE candidate=?""",
+                (item.raw, item.raw),
+            )
+            for (record,) in rows:
+                found.setdefault(item.hex(), set()).add(RecordId(record).hex())
+        wanted = {item.raw: item.hex() for item in selection}
+        for candidate, record in _peer_integrations(db):
+            if candidate in wanted:
+                found.setdefault(wanted[candidate], set()).add(RecordId(record).hex())
+    return {candidate: sorted(records) for candidate, records in sorted(found.items())}
+
+
+def pending_revisions(db: sqlite3.Connection, *, after: bytes = b"") -> Iterator[bytes]:
+    integrated = {candidate for candidate, _ in _peer_integrations(db)}
+    for (record,) in db.execute(
+        """
+        SELECT c.record FROM workflow_candidate c WHERE c.record > ?
+          AND NOT EXISTS(SELECT 1 FROM workflow_accepted a WHERE a.candidate=c.record)
+          AND NOT EXISTS(SELECT 1 FROM workflow_composed_selection s WHERE s.candidate=c.record)
+         ORDER BY c.record
+        """,
+        (after,),
+    ):
+        if record not in integrated:
+            yield record
 
 
 def _details(intent: CandidateIntent) -> dict[str, object]:
@@ -123,18 +162,9 @@ def inbox(
                     else "InspectHandoff",
                 }
             )
-        peer_selected = _peer_selections(db)
-        for (record,) in db.execute(
-            """
-            SELECT c.record FROM workflow_candidate c WHERE c.record > ?
-              AND NOT EXISTS(SELECT 1 FROM workflow_accepted a WHERE a.candidate=c.record)
-              AND NOT EXISTS(SELECT 1 FROM workflow_composed_selection s WHERE s.candidate=c.record)
-             ORDER BY c.record
-            """,
-            (b"" if after_proposal is None else after_proposal.raw,),
+        for record in pending_revisions(
+            db, after=b"" if after_proposal is None else after_proposal.raw
         ):
-            if record in peer_selected:
-                continue
             if len(proposals) == limit + 1:
                 break
             identity = RecordId(record)

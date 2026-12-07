@@ -25,9 +25,11 @@ from .archive_coverage import (
     walk_segmented_objects,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
+from .archive_image import archive_image
 from .archive_install import (
     ArchivedLayout,
     ArchivedPeerHistory,
+    archived_shared_record,
     inspect_archive_layout,
     install_archive_history,
 )
@@ -588,6 +590,11 @@ def _create(
                 recheck=True,
                 base=base,
             )
+            image = read_archive_metadata(
+                completion.scope, readback.epoch_key, readback.catalog, artifact.read
+            )
+            with archive_image(image, repository) as (db, _):
+                shared = archived_shared_record(db)
     return {
         "status": "Backed up",
         "archive": str(archive),
@@ -596,6 +603,7 @@ def _create(
         "objects": verified.objects,
         "saves": len(readback.history.saves),
         "receipt_key": signer.public_key.hex(),
+        **({} if shared is None else {"shared_record": shared.hex()}),
         **(
             {}
             if base_manifest is None
@@ -698,7 +706,9 @@ def _exact_archived_save(
     return selected
 
 
-def _archive_layout(artifact: ArchiveArtifact, readback: _Readback) -> ArchivedLayout:
+def _archive_layout(
+    artifact: ArchiveArtifact, readback: _Readback, *, inspect_review: bool = False
+) -> ArchivedLayout:
     completion = artifact.completion
     metadata = read_archive_metadata(
         completion.scope, readback.epoch_key, readback.catalog, artifact.read
@@ -709,12 +719,13 @@ def _archive_layout(artifact: ArchiveArtifact, readback: _Readback) -> ArchivedL
         readback.history,
         set(readback.catalog.objects),
         completion.manifest,
+        inspect_review=inspect_review,
     )
 
 
 def _current_reference(
     artifact: ArchiveArtifact, readback: _Readback, space: WorkspaceId | None
-) -> SaveReference:
+) -> tuple[SaveReference, RecordId | None]:
     layout = _archive_layout(artifact, readback)
     cursors = {
         item.cursor
@@ -736,7 +747,10 @@ def _current_reference(
     )
     if row is None:
         raise ContentError(Code.INTEGRITY, "archived Space cursor lacks an exact Save")
-    return SaveReference(artifact.completion.scope.repository, row.capture, row.state)
+    return (
+        SaveReference(artifact.completion.scope.repository, row.capture, row.state),
+        layout.shared_record,
+    )
 
 
 def _publish_recovered(
@@ -824,7 +838,7 @@ def _inventory(
     repo = completion.scope.repository
     args.repository = repo
     history = readback.history
-    layout = _archive_layout(artifact, readback)
+    layout = _archive_layout(artifact, readback, inspect_review=True)
     cursors = {space.workspace: space.cursor for space in layout.spaces}
     require(
         args.space is None or args.space in cursors,
@@ -865,6 +879,8 @@ def _inventory(
         if layout.shared_record is None
         else layout.shared_record.hex(),
         "whole_history_limit": layout.whole_history_limit,
+        "pending_review": [record.hex() for record in layout.pending_review[:20]],
+        "more_pending_review": len(layout.pending_review) > 20,
         "object_data_verified": False,
         "saves": [
             {
@@ -949,13 +965,16 @@ def _recover(
     if selective and args.peer_checkpoint is not None:
         raise ValueError("recover a selected State separately from peer history")
     if args.current is not None:
-        source = _current_reference(artifact, readback, args.space)
+        source, shared = _current_reference(artifact, readback, args.space)
         if progress is not None:
             progress("Verifying the archived current Save.")
         packet = recover_archived_save(capture=source.capture, **recover_input)
         cli_context._private_directory(cli_context.state_root())
         cli_context._private_directory(context.store.parent)
-        return _recover_checkout(args, source, packet, progress)
+        checkout = _recover_checkout(args, source, packet, progress)
+        if shared is not None:
+            checkout["archived_shared_record"] = shared.hex()
+        return checkout
     cli_context._private_directory(cli_context.state_root())
     cli_context._private_directory(context.store.parent)
     if selective:
@@ -1011,6 +1030,7 @@ def _recover(
         "manifest": completion.manifest.hex(),
         "saves": list(originals.values()),
         "current": [originals[row.cursor] for row in spaces if row.cursor is not None],
+        **({} if args.record is None else {"shared_record": args.record.hex()}),
     }
 
 

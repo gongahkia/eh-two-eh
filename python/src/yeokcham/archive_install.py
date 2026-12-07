@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -49,6 +50,7 @@ from .reference_history import (
 )
 from .reference_history_db import control_at, head_set, load_graph
 from .reference_workflow_store import _accepted, _authority
+from .workflow_inbox import pending_revisions
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,7 @@ class ArchivedLayout:
     spaces: tuple[SpaceState, ...]
     shared_record: RecordId | None
     whole_history_limit: str | None
+    pending_review: tuple[RecordId, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -344,7 +347,7 @@ def _check_active_restore(db: sqlite3.Connection) -> None:
     )
 
 
-def _shared_record(db: sqlite3.Connection) -> RecordId | None:
+def archived_shared_record(db: sqlite3.Connection) -> RecordId | None:
     row = db.execute("SELECT current FROM workflow_branch WHERE singleton=1").fetchone()
     return None if row is None else RecordId(row[0])
 
@@ -355,12 +358,14 @@ def inspect_archive_layout(
     history: ArchiveHistory,
     objects: set[StoredObjectId],
     manifest: CiphertextId,
+    *,
+    inspect_review: bool = False,
 ) -> ArchivedLayout:
     """Describe the authenticated image without verifying or installing object files."""
     with archive_image(metadata, repo) as (db, profile):
         verify_archived_saves(db, history)
         spaces = _spaces(db)
-        shared = _shared_record(db)
+        shared = archived_shared_record(db)
         limitation = None
         try:
             _check_active_restore(db)
@@ -374,7 +379,14 @@ def inspect_archive_layout(
             if error.code is not Code.UNSUPPORTED:
                 raise
             limitation = str(error)
-        return ArchivedLayout(spaces, shared, limitation)
+        pending = (
+            tuple(RecordId(raw) for raw in islice(pending_revisions(db), 21))
+            if inspect_review
+            and shared is not None
+            and profile == governed_workflow_schema.PROFILE
+            else ()
+        )
+        return ArchivedLayout(spaces, shared, limitation, pending)
 
 
 def _installation_history(
@@ -419,7 +431,7 @@ def _read_image(
             _verify_peer(db, repo, peer)
         elif require_peers:
             require(
-                _shared_record(db) is None,
+                archived_shared_record(db) is None,
                 Code.UNAVAILABLE,
                 "shared archive requires its independently pinned peer checkpoint. "
                 "Use backup inventory to inspect this archive and list exact Saves.",

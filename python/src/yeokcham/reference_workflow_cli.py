@@ -54,7 +54,7 @@ from .ssh_agent_signer import (
     ssh_agent_signer,
 )
 from .transfer_progress import TransferProgress, progress_argument
-from .workflow_inbox import inbox
+from .workflow_inbox import inbox, known_integrations
 
 _AUTHOR_HELP = "signer's Ed25519 public key as hex or an OpenSSH .pub file"
 _SOCKET_HELP = "absolute path to the local SSH agent socket"
@@ -1065,6 +1065,18 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     if resolution is None
                     else resolution.choice_requests(),
                 )
+                if (
+                    governed
+                    and args.requested_command == "preview"
+                    and preview.normalized.status != "Ready"
+                    and (integrations := known_integrations(reader, preview.selected))
+                ):
+                    return {
+                        "status": "AlreadyAccepted",
+                        "parent": preview.parent.record.hex(),
+                        "selected": [identity.hex() for identity in preview.selected],
+                        "accepted_in": integrations,
+                    }
                 if resolution is not None:
                     require(
                         preview.parent == resolution.parent

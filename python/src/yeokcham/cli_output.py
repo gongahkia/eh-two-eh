@@ -154,6 +154,17 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
             "Whole-history recovery needs the matching --peer-checkpoint and an independent "
             "trust reference. Use --trust-file, --trust or the four individual peer pins."
         )
+        pending = cast(list[str], result.get("pending_review", []))
+        if pending:
+            yield "These revisions were outside accepted history at backup time."
+            for record in pending:
+                yield from _identity("Request the original offer for", record, terminal)
+            if result.get("more_pending_review"):
+                yield "Other unaccepted revisions were also recorded."
+        yield from terminal.wrap(
+            "Whole-history recovery restores accepted history. Get a current signed "
+            "invitation before resuming pending review or acceptance."
+        )
     else:
         yield "The metadata supports recovering the retained private history."
     saves = _rows(result["saves"])
@@ -728,6 +739,18 @@ def human(
                 yield from _render_changes(cast(Fields, result["comparison"]), terminal)
                 yield from _identity("Carry result", result["state"], terminal)
                 yield "Repeat with --to DIRECTORY --confirm STATE using the result above."
+        case "workflow-status" if result["status"] == "AlreadyAccepted":
+            yield "Signed shared history already includes these revisions."
+            for revision, records in cast(
+                dict[str, list[str]], result["accepted_in"]
+            ).items():
+                yield from _identity("Revision", revision, terminal)
+                for record in records:
+                    yield from _identity("Accepted in", record, terminal)
+            yield from terminal.wrap(
+                "Run catch-up to check your selected shared record. Preview any "
+                "remaining revisions separately before signing."
+            )
         case "workflow-status" if "selected" in result or "heads" in result:
             selection_conflict = result["status"] == "Conflicted" and bool(
                 result.get("selected")
@@ -1117,8 +1140,26 @@ def human(
                 "Archived source", result["archive_reference"], terminal
             )
             yield from _identity("Private Save #0", result["reference"], terminal)
+            if result.get("archived_shared_record") is not None:
+                yield from _identity(
+                    "Shared record in the archive",
+                    result["archived_shared_record"],
+                    terminal,
+                )
+                yield from terminal.wrap(
+                    "This checkout restores private work only. For team history, recover "
+                    "in separate fresh state with the matching peer checkpoint, or clone a trusted invitation."
+                )
         case "backup" if result["status"] == "Recovered history":
             yield f"Recovered {len(cast(list[str], result['saves']))} private Saves."
+            if result.get("shared_record") is not None:
+                yield from _identity(
+                    "Recovered shared record", result["shared_record"], terminal
+                )
+                yield from terminal.wrap(
+                    "Before signing, receive the team's latest trusted invitation and run catch-up. "
+                    "Ask publishers to resend outstanding offers. Check each with preview before approving."
+                )
             for reference in cast(list[str], result["current"]):
                 yield from _identity("Current at backup", reference, terminal)
             yield from terminal.wrap(
@@ -1189,6 +1230,17 @@ def human(
                     f"{result['reused_objects']} from the full archive."
                 )
                 yield "Keep both archives. Supply the full archive with --base during recovery."
+            if (
+                result["status"] == "Backed up"
+                and result.get("shared_record") is not None
+            ):
+                yield from _identity(
+                    "Archived shared record", result["shared_record"], terminal
+                )
+                yield from terminal.wrap(
+                    "For whole-history recovery, keep the signed checkpoint from invite "
+                    "--record RECORD and its independently stored trust reference."
+                )
             for saved in (
                 cast(list[str], result.get("saves", []))
                 if isinstance(result.get("saves"), list)
