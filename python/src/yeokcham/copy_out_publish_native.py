@@ -8,12 +8,11 @@ from contextlib import contextmanager
 from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import observation as obs
+from ._native_rename import rename_noreplace
 from .attachment_writer import _native_errors
 from .copy_out_stage_control import CopyOutStageBinding
 from .copy_out_stage_native import PrivateCopyOutStage
 from .object_files import StoreError
-
-_RENAME_NOREPLACE = 1
 
 
 class CopyOutPublisher(PrivateCopyOutStage):
@@ -114,14 +113,11 @@ class CopyOutPublisher(PrivateCopyOutStage):
                     self._image(current_source, self.leaf, seal),
                 ):
                     try:
-                        linux._checked(
-                            linux._LIBC.renameat2(
-                                current_source,
-                                self.leaf,
-                                current_destination,
-                                self.plan.leaf,
-                                _RENAME_NOREPLACE,
-                            )
+                        rename_noreplace(
+                            current_source,
+                            self.leaf,
+                            current_destination,
+                            self.plan.leaf,
                         )
                     except OSError as error:
                         if error.errno in (errno.EEXIST, errno.ENOTEMPTY):

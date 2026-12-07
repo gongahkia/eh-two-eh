@@ -9,7 +9,7 @@ from functools import partial
 
 from . import _observation_linux as linux
 from . import content
-from .attachment_writer import _RENAME_NOREPLACE
+from ._native_rename import rename_noreplace
 from .detached_store import DetachedStore
 from .errors import Code, require
 from .identities import SnapshotId, StoredObjectId
@@ -154,14 +154,11 @@ def reclaim_objects(
                 if purge:
                     os.unlink(source, dir_fd=files.objects)
                 else:
-                    linux._checked(
-                        linux._LIBC.renameat2(
-                            files.objects,
-                            os.fsencode(source),
-                            files.objects,
-                            os.fsencode(destination),
-                            _RENAME_NOREPLACE,
-                        )
+                    rename_noreplace(
+                        files.objects,
+                        os.fsencode(source),
+                        files.objects,
+                        os.fsencode(destination),
                     )
                 changed.append(identity)
                 files.event(

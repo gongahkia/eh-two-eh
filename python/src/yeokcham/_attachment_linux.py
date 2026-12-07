@@ -16,6 +16,7 @@ from uuid import UUID
 
 from . import _observation_linux as linux
 from . import observation as obs
+from ._libc import checked, libc
 from .attachment_control import (
     AttachmentBinding,
     AttachmentClaim,
@@ -73,13 +74,12 @@ def _mount_bytes(mount: int) -> bytes:
 
 
 def _key(fd: int, boot: bytes, *, allow_symlink: bool = False) -> NativeKey:
+    linux.require_linux_abi()
     # Linux x86-64 statx has a 256-byte, uint64-aligned result. Verify
     # the mask and cross-check the inode and device on the same descriptor.
     result = (ctypes.c_uint64 * 32)()
     mask = _STATX_INO | _STATX_MNT_ID_UNIQUE
-    linux._checked(
-        linux._LIBC.statx(fd, b"", _AT_EMPTY_PATH, mask, ctypes.byref(result))
-    )
+    checked(libc.statx(fd, b"", _AT_EMPTY_PATH, mask, ctypes.byref(result)))
     (found,) = struct.unpack_from("=I", result)
     (inode,) = struct.unpack_from("=Q", result, 0x20)
     major, minor, mount = struct.unpack_from("=IIQ", result, 0x88)
@@ -100,8 +100,8 @@ def _key(fd: int, boot: bytes, *, allow_symlink: bool = False) -> NativeKey:
     else:
         raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
     handle, mount_id = _FileHandle(size=128), ctypes.c_int()
-    linux._checked(
-        linux._LIBC.name_to_handle_at(
+    checked(
+        libc.name_to_handle_at(
             fd,
             b"",
             ctypes.byref(handle),

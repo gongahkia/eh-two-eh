@@ -10,12 +10,13 @@ from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import archive_lifecycle, codec
 from . import observation as obs
+from ._native_rename import rename_noreplace
 from .archive_coverage import ArchiveBase, CiphertextId, _verified_objects
 from .archive_image import archive_image
 from .archive_receipt import ArchiveCompletion
 from .archive_workflow_store import ArchiveWorkflowStore, _load
 from .attachment_control import NativeKey
-from .attachment_writer import _RENAME_NOREPLACE, _native_errors
+from .attachment_writer import _native_errors
 from .errors import Code, require
 from .identities import SnapshotId, StoredObjectId, WorkspaceId
 from .managed_rebind import _stable_restore_projection
@@ -275,15 +276,7 @@ def retire_restore_stage(
             for successor in steps:
                 if leaf != successor:
                     with private._generation(parent, leaf, generation):
-                        linux._checked(
-                            linux._LIBC.renameat2(
-                                parent,
-                                leaf,
-                                parent,
-                                successor,
-                                _RENAME_NOREPLACE,
-                            )
-                        )
+                        rename_noreplace(parent, leaf, parent, successor)
                 # A retry may see the new name before its parent was synced.
                 os.fsync(parent)
                 if leaf != successor:

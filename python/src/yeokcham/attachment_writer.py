@@ -15,6 +15,7 @@ from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import attachment_schema, codec, content
 from . import observation as obs
+from ._native_rename import rename_noreplace
 from .attachment_control import (
     CLAIM_DOMAIN,
     INITIAL_STATE,
@@ -42,8 +43,6 @@ from .private_store import _key, _rollback_after_error
 
 if TYPE_CHECKING:
     from .restore_stage import StageState
-
-_RENAME_NOREPLACE = 1
 
 
 @dataclass(frozen=True)
@@ -542,11 +541,7 @@ def _publish_staged(
             )
         with _exact_image(staging, stage_name, boot, seal, empty=empty):
             # RENAME_NOREPLACE arbitrates the destination slot across stores.
-            linux._checked(
-                linux._LIBC.renameat2(
-                    staging, stage_name, parent, claim.leaf, _RENAME_NOREPLACE
-                )
-            )
+            rename_noreplace(staging, stage_name, parent, claim.leaf)
         if not empty:
             metadata._event("attachment-seed-published")
 

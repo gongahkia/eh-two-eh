@@ -11,8 +11,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import _observation_linux as linux
 from . import archive_limits, archive_range, codec
+from ._native_rename import rename_noreplace
 from .archive_coverage import (
     ArchiveBase,
     CiphertextId,
@@ -31,7 +31,6 @@ from .archive_crypto import (
 from .archive_receipt import ArchiveCompletion
 from .archive_recovery_key import recover_epoch_key, wrap_epoch_key
 from .archive_workflow_store import ArchiveWorkflowStore, PreparedArchive
-from .attachment_writer import _RENAME_NOREPLACE
 from .errors import Code, require
 from .identities import RepositoryId, StoredObjectId
 from .object_files import StoreError, checked_path, private_stat
@@ -402,11 +401,7 @@ def _write_resumable(
                 "archive staging directory was replaced",
             )
             with suppress(FileExistsError):
-                linux._checked(
-                    linux._LIBC.renameat2(
-                        stage, b"archive", parent, leaf, _RENAME_NOREPLACE
-                    )
-                )
+                rename_noreplace(stage, b"archive", parent, leaf)
             os.fsync(stage)
             os.fsync(parent)
             # The published directory holds its own links to every verified blob.
@@ -470,14 +465,8 @@ def write_archive_artifact(
                 )
                 os.fsync(archive)
             try:
-                linux._checked(
-                    linux._LIBC.renameat2(
-                        stage,
-                        b"archive",
-                        parent,
-                        os.fsencode(destination.name),
-                        _RENAME_NOREPLACE,
-                    )
+                rename_noreplace(
+                    stage, b"archive", parent, os.fsencode(destination.name)
                 )
             except FileExistsError:
                 # Another publisher may have finished the exact same request.

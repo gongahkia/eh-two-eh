@@ -9,10 +9,11 @@ from dataclasses import dataclass, replace
 from . import _observation_linux as linux
 from . import content
 from . import observation as obs
+from ._native_rename import rename_exchange, rename_noreplace
 from .attached_observation import _attachment_binding, observe_attached
 from .attachment_control import NativeKey, _array
 from .attachment_reader import _AttachmentMetadata
-from .attachment_writer import _RENAME_NOREPLACE, _native_errors
+from .attachment_writer import _native_errors
 from .errors import Code, ContentError
 from .object_files import StoreError
 from .restore_apply_control import (
@@ -36,8 +37,6 @@ from .restore_staged_plan import (
     decode_observation,
     encode_observation,
 )
-
-_RENAME_EXCHANGE = 2
 
 
 class ApplySyncError(StoreError):
@@ -447,14 +446,10 @@ class NativeApplication:
             source, source_name, dest, dest_name = live, name, stage, action.slot
         else:
             source, source_name, dest, dest_name = stage, action.slot, live, name
-        flags = (
-            _RENAME_EXCHANGE
-            if action.kind is ActionKind.EXCHANGE
-            else _RENAME_NOREPLACE
+        rename = (
+            rename_exchange if action.kind is ActionKind.EXCHANGE else rename_noreplace
         )
-        linux._checked(
-            linux._LIBC.renameat2(source, source_name, dest, dest_name, flags)
-        )
+        rename(source, source_name, dest, dest_name)
 
     def _check_late_ignore_scope(
         self,

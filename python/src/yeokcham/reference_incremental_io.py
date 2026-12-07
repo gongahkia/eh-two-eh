@@ -10,9 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO
 
-from . import _observation_linux as linux
 from . import codec, content
-from .attachment_writer import _RENAME_NOREPLACE
+from ._native_rename import rename_noreplace
 from .errors import Code, ContentError, require
 from .identities import RecordId, StoredObjectId
 from .observation import _fd
@@ -344,15 +343,7 @@ def write_incremental(
                         bundle, "history", _write_header(header, addressed=True)
                     )
                     os.fsync(bundle)
-                linux._checked(
-                    linux._LIBC.renameat2(
-                        root,
-                        b"bundle",
-                        parent,
-                        os.fsencode(path.name),
-                        _RENAME_NOREPLACE,
-                    )
-                )
+                rename_noreplace(root, b"bundle", parent, os.fsencode(path.name))
                 os.fsync(root)
                 os.fsync(parent)
         return header.checkpoint

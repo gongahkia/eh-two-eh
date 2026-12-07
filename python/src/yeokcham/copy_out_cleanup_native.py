@@ -5,9 +5,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
+from ._native_rename import rename_noreplace
 from .attachment_writer import _native_errors
-from .copy_out_publish_native import _RENAME_NOREPLACE, CopyOutPublisher
+from .copy_out_publish_native import CopyOutPublisher
 from .copy_out_stage_control import CopyOutStageBinding
 from .object_files import StoreError
 
@@ -50,15 +50,7 @@ class CopyOutCleaner(CopyOutPublisher):
                     # Close the sampler before rename, which changes its ctime.
                     with self._claim_at(root, native._META, seal) as (metadata, _):
                         self._only_claim(metadata)
-                    linux._checked(
-                        linux._LIBC.renameat2(
-                            root,
-                            native._META,
-                            stage,
-                            self.retained_leaf,
-                            _RENAME_NOREPLACE,
-                        )
-                    )
+                    rename_noreplace(root, native._META, stage, self.retained_leaf)
                     self.files.event("copy-out-cleanup-moved")
                     self._retained(stage, root, seal)
 

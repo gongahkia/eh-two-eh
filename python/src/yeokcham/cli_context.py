@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING
 from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import codec
+from ._native_rename import rename_noreplace
 from .attachment_control import AttachmentToken
 from .attachment_reader import AttachmentEvidence, RecordedPhase
-from .attachment_writer import _RENAME_NOREPLACE, _native_errors
+from .attachment_writer import _native_errors
 from .authority_bundle import EpochId
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
@@ -304,11 +305,7 @@ def _initialize_store(context: Context) -> None:
             _fd(os.open(parent, _DIRECTORY)) as destination,
         ):
             try:
-                linux._checked(
-                    linux._LIBC.renameat2(
-                        source, b"store", destination, b"store", _RENAME_NOREPLACE
-                    )
-                )
+                rename_noreplace(source, b"store", destination, b"store")
             except FileExistsError:
                 pass
             os.fsync(destination)

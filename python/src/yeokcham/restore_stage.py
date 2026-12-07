@@ -10,8 +10,8 @@ from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import codec, content
 from . import observation as obs
+from ._native_rename import rename_noreplace
 from .attachment_control import NativeKey
-from .attachment_writer import _RENAME_NOREPLACE
 from .errors import Code, ContentError
 from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
 from .object_files import ObjectFiles, StoreError, private_stat
@@ -419,9 +419,5 @@ class PrivateStage:
         numbered = str(generation).encode("ascii")
         with self._owner() as parent, self._generation(parent, leaf, expected):
             if leaf != numbered:
-                linux._checked(
-                    linux._LIBC.renameat2(
-                        parent, leaf, parent, numbered, _RENAME_NOREPLACE
-                    )
-                )
+                rename_noreplace(parent, leaf, parent, numbered)
             os.fsync(parent)

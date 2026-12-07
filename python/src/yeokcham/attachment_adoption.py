@@ -9,6 +9,7 @@ from pathlib import Path
 from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import observation as obs
+from ._native_rename import rename_noreplace
 from .attachment_control import (
     AttachmentBinding,
     AttachmentSeal,
@@ -17,7 +18,6 @@ from .attachment_control import (
 )
 from .attachment_reader import AttachmentEvidence, RecordedPhase
 from .attachment_writer import (
-    _RENAME_NOREPLACE,
     AttachmentReceipt,
     AttachmentWriter,
     _capture_parent,
@@ -306,11 +306,7 @@ def resume_adoption(
                     ) as stage_marker,
                     native._sealed_marker(stage_marker, boot, seal),
                 ):
-                    linux._checked(
-                        linux._LIBC.renameat2(
-                            stage, stage_name, root, native._META, _RENAME_NOREPLACE
-                        )
-                    )
+                    rename_noreplace(stage, stage_name, root, native._META)
                 metadata._event("attachment-adoption-published")
         assert seal is not None
         _require_absent(stage, stage_name)

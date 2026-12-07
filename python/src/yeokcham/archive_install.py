@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
 from . import archive_limits, archive_range, codec, governed_workflow_schema
+from ._native_rename import rename_noreplace
 from .archive_coverage import (
     ArchiveBase,
     ArchivedSave,
@@ -25,7 +26,6 @@ from .archive_coverage import (
 from .archive_image import archive_image
 from .archive_portable import PortableHistory, install_portable_history, project_history
 from .archive_receipt import ArchiveCompletion, recover_archive_objects
-from .attachment_writer import _RENAME_NOREPLACE
 from .authority_bundle import AuthorityBundle, EpochId
 from .detached_store import DetachedStore, SpaceState
 from .errors import Code, ContentError, require
@@ -755,11 +755,7 @@ def install_archive_history(
                     with initialize(empty, repository):
                         pass
                     with _fd(os.open(scratch, linux.DIRECTORY)) as source:
-                        linux._checked(
-                            linux._LIBC.renameat2(
-                                source, b"history", stage, b"history", _RENAME_NOREPLACE
-                            )
-                        )
+                        rename_noreplace(source, b"history", stage, b"history")
                     os.fsync(stage)
             else:
                 resume = True
@@ -789,11 +785,7 @@ def install_archive_history(
                 Code.INTEGRITY,
                 "verified archive stage was replaced",
             )
-            linux._checked(
-                linux._LIBC.renameat2(
-                    stage, b"history", parent, leaf, _RENAME_NOREPLACE
-                )
-            )
+            rename_noreplace(stage, b"history", parent, leaf)
             os.fsync(parent)
             os.fsync(stage)
             verify_installed(chain)
