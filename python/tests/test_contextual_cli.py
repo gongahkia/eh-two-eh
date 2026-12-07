@@ -3,12 +3,13 @@
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from contextlib import contextmanager
 
 import pytest
-from yeokcham import local_inspection
+from yeokcham import codec, content, local_inspection
 from yeokcham.attachment_reader import _AttachmentMetadata
 from yeokcham.cli import main
 
@@ -48,6 +49,54 @@ def project(tmp_path):
     nested.mkdir()
     (work / "story").write_text("first\n")
     return work, nested, tmp_path / "xdg"
+
+
+def test_save_and_diff_reuse_chunk_checks_without_skipping_object_reads(
+    tmp_path, monkeypatch, capsys
+):
+    work, _, state = project(tmp_path)
+    (work / "asset").write_bytes(b"exact binary\0" * 12000)
+    result(work, state, "init")
+    (work / "story").write_text("second\n")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    original_chunks = content.chunk_bytes
+    walks = []
+
+    def tracked(feeds):
+        walks.append(True)
+        yield from original_chunks(feeds)
+
+    monkeypatch.setattr(content, "chunk_bytes", tracked)
+    assert main(["save", "--key", "one-scan", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["save"] == 1
+    assert len(walks) == 1
+
+    walks.clear()
+    assert main(["diff", "0", "1", "--json"]) == 0
+    comparison = json.loads(capsys.readouterr().out)["result"]
+    assert [row["path"] for row in comparison["changes"]] == ["story"]
+    assert len(walks) == 1
+
+    repository = next((state / "yeokcham-v2" / "repositories").iterdir())
+    file, frame = next(
+        (file, raw)
+        for file in (repository / "store" / "objects").iterdir()
+        if file.is_file() and codec.unpack(raw := file.read_bytes()).kind == 13
+    )
+    original_mode = stat.S_IMODE(file.stat().st_mode)
+    file.unlink()
+    assert main(["diff", "0", "1", "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["code"] == "Unavailable"
+    file.write_bytes(frame[:-1] + bytes([frame[-1] ^ 1]))
+    file.chmod(original_mode)
+    assert main(["diff", "0", "1", "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["code"] == "IntegrityFailure"
+    (work / "story").write_text("also private\n")
+    assert main(["save", "--key", "blocked", "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["code"] == "IntegrityFailure"
+    assert main(["status", "--recorded", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["cursor"]["save"] == 1
 
 
 def test_doctor_checks_paths_without_initializing_a_store(tmp_path):

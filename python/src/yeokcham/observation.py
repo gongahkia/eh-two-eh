@@ -134,6 +134,7 @@ class ObservedDirectory:
     objects: tuple[StoredObjectId, ...] | None = None
     _contents: _CapturedContents | None = None
     _reused_contents: bool = False
+    _encoded_manifests: frozenset[ContentId] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -469,6 +470,7 @@ class _Scan:
             None if known_contents is None else {}
         )
         self.reused_contents = False
+        self.encoded_manifests: set[ContentId] = set()
         self.rule_digests: dict[RawPath, bytes] = {}
         self.ignore_budget = IgnoreBudget()
         self.evidence: dict[RawPath, ObservedEntry] = {}
@@ -721,19 +723,20 @@ class _Scan:
     def _encode_file(
         self, stream: Iterable[bytes], size: int
     ) -> tuple[ContentId, tuple[tuple[StoredObjectId, int], ...]]:
-        if self.captured_contents is None:
-            return content.write_content(
-                stream, self.detached.put, expected_size=size
-            ), ()
         frames: dict[StoredObjectId, int] = {}
 
         def put(identity: StoredObjectId, raw: bytes) -> None:
             frames[identity] = len(raw)
             self.detached.put(identity, raw)
 
-        return content.write_content(stream, put, expected_size=size), tuple(
-            frames.items()
+        identity = content.write_content(
+            stream,
+            self.detached.put if self.captured_contents is None else put,
+            expected_size=size,
         )
+        if size > 65536:
+            self.encoded_manifests.add(identity)
+        return identity, tuple(frames.items())
 
     def _leaf(
         self,
@@ -967,6 +970,7 @@ def _observe_bound(
                 tuple(detached.offsets),
                 scan.captured_contents,
                 scan.reused_contents,
+                frozenset(scan.encoded_manifests),
             )
         except _Refusal as error:
             result = ObservationRefused(error.code, error.path, attempts, str(error))

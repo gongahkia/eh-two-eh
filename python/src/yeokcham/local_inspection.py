@@ -299,14 +299,14 @@ def compare_saves(
         with metadata._connection() as db:
             left = metadata._capture(db, before)
             right = metadata._capture(db, after)
-        old = metadata._tree(left.snapshot, max_file_bytes=0)
-        new = (
-            old
-            if left.snapshot == right.snapshot
-            else metadata._tree(right.snapshot, max_file_bytes=0)
-        )
-
-        verifier = Verifier(metadata._files.read_frame)
+        verifier = Verifier(metadata._files.read_frame, _canonical_manifests=set())
+        with metadata._closure_errors():
+            old = verifier.snapshot(left.snapshot, max_file_bytes=0)
+            new = (
+                old
+                if left.snapshot == right.snapshot
+                else verifier.snapshot(right.snapshot, max_file_bytes=0)
+            )
         page = _changes(old, new, verifier, verifier, limit, after_path, patches)
     return {
         "from": {

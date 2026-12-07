@@ -244,6 +244,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                         key=key,
                         reuse_existing=True,
                         observed_objects=observed.objects,
+                        canonical_manifests=set(observed._encoded_manifests),
                     )
             except ObservationBlocked as error:
                 refusal = error.refusal
