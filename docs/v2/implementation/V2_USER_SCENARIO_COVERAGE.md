@@ -724,6 +724,52 @@ after. The trial found that `space-list` wrapped raw rows and lacked checkout
 paths. The human view now prints exact IDs, recorded paths and Save numbers.
 [Foreground and shared-Store qualification](V2_FOREGROUND_AND_SHARED_STORE_QUALIFICATION.md)
 
+## Long-history backup, scoped restore and proposal resolution
+
+A disposable project used 4,102 synthetic Git commits to seed 4,102 exact
+Yeokcham Saves with the normal Save request constraints. The final two
+Saves contained distinct 68 MiB binary assets. `backup plan` reported
+4,102 Saves without a recorded verified backup, 14,347 unique objects and
+143,983,462 canonical object bytes. Its closure check took 35.90 seconds.
+The test killed the backup process after it staged 1,024 encrypted blobs.
+The requested destination was still absent and `backup status` reported
+Prepared. Repeating the same request reused all 1,024 blobs. The resumed
+create took 156.07 seconds and verified a receipt covering every Save.
+The fresh recovery operator's whole-history install took 4 minutes 27.252
+seconds. An independent check compared all 4,102 original Save references,
+parent links and the current Save in the recovered Store. The operator
+opened the first plan and the two binary editions in separate checkouts,
+then recorded a new private Save from the current plan. Both artwork hashes
+matched the corresponding Git blobs, and the source-only unsaved note was
+absent. The operator completed the workflow without a command retry. A separate
+selective recovery of Save 0 took 1.166 seconds before checkout, and the
+opened plan matched the earliest Git commit byte for byte. Segmented
+recovery now reports staged and reused object counts during installation.
+[Backup workflow](../CLI_WORKFLOWS.md#encrypted-backup-and-recovery) ·
+[Backup interruption and replay tests](../../../python/tests/test_cli_backup.py)
+
+A fresh user restored a deleted checklist while keeping two unsaved edits
+to a different file. Writing a second notes edit after preview caused the
+first confirmation to refuse. A new preview and confirmation restored the
+checklist byte for byte. Repeating the confirmation preserved both file
+contents, inodes, sizes and modification times. Recorded status marked the
+files unchecked and live status identified the remaining unsaved work.
+[Scoped restore workflow](../CLI_WORKFLOWS.md#local-history-and-handoff)
+
+A second fresh user set up two publishers and two reviewer identities. Both
+publishers proposed a delivery day and a separate independent file. The user
+prepared a resolution selecting Friday, obtained independent approval of the
+exact proposal and opened its accepted record in a fresh Store. Byte checks
+verified both independent files and the Friday schedule. The unresolved
+preview exited 1, which stopped the user's strict shell script. The guide
+now states that exit status, and the preview points directly to `--choose`.
+[Resolution workflow](../CLI_WORKFLOWS.md#resolve-conflicts-between-signed-proposals)
+
+The paired CLI startup runs verified identical JSON and reduced the median
+for `status --recorded` on both the one-file and 10,000-file fixtures. The
+fresh-process p95 remains above the interactive target.
+[CLI startup measurements](V2_CLI_READ_STARTUP_QUALIFICATION.md)
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
