@@ -11,6 +11,12 @@ hosted_commands = hosted.fetch('steps').filter_map { |step| step['run'] }.join("
 %w[lint test-portable docs-check workflow-security-test build].each do |target|
   abort "hosted CI is missing #{target}" unless hosted_commands.split.include?(target)
 end
+macos = jobs.fetch('macos')
+abort 'expected a hosted macOS job' unless macos.fetch('runs-on') == 'macos-15'
+macos_commands = macos.fetch('steps').filter_map { |step| step['run'] }.join("\n")
+%w[test-portable test-platform build].each do |target|
+  abort "macOS CI is missing #{target}" unless macos_commands.split.include?(target)
+end
 native = jobs.fetch('native')
 abort 'native suite requires the qualified runner' unless native.fetch('runs-on').include?('yeokcham-native')
 abort 'native runner requires opt-in dispatch from main' unless native.fetch('if') == "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.native"

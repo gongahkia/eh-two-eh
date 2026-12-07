@@ -80,9 +80,14 @@ Confirm the service is enabled and active. Edit a tracked file and check
 
 From the checkout root, run `make setup` to install an editable package and its test, build and development dependencies in `.venv`. Override `PYTHON` for the base interpreter or `VENV` for an existing environment path.
 
-- `make test-portable` exercises encoding, content identities, composition, public path selection, snapshot packets, review policy, terminal output and fixture generation on a hosted Linux runner.
+- `make test-portable` exercises encoding, content identities, composition, public path selection, snapshot packets, review policy, terminal output and fixture generation.
+- `make test-platform` exercises atomic renames, signing with a disposable OpenSSH agent and archive encryption. Run it on Linux with `libsodium.so.26` or macOS with `brew install libsodium` under the standard Homebrew prefix.
 - `make test` runs the full suite on the qualified host. It creates short-lived fixtures on Btrfs under your home directory. The integration fixtures use Git, OpenSSL, OpenSSH tools, a C compiler and Bubblewrap. Install Jujutsu (`jj`) for the comparative handoff cases.
 - `make ci` also runs Ruff, strict mypy, documentation and workflow checks, and builds the source distribution and wheel under `python/dist/`. The workflow checks use Ruby.
-- GitHub-hosted CI runs the portable tests and installs the wheel in a fresh environment. Once a self-hosted runner labeled `yeokcham-native` has the qualified runtime above, select the `native` option when dispatching CI from `main` to run the full suite there.
+- GitHub-hosted Linux and macOS CI run the portable tests and install the wheel in a fresh environment. The macOS job also exercises the platform primitives. Select the `native` option when dispatching CI from `main` to run the full suite on a self-hosted runner labeled `yeokcham-native` with the qualified Linux runtime above.
+
+## macOS port status
+
+The native Store still requires the qualified Linux profile. The macOS checks cover the wheel entry point, atomic renames, signing, archive encryption and the portable content library. The first native macOS milestone is `init`, `save`, `diff` and `restore` on local APFS. It needs descriptor-relative observation with path and mount checks, workspace identity across restarts, case and Unicode collision handling, and interrupted restore verification. Automatic Saves also need a macOS watcher and login service.
 
 For an existing OCaml V1 store, use the [archived build and platform instructions](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/INSTALL.md).

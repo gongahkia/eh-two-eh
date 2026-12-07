@@ -6,7 +6,7 @@ PORTABLE_TESTS := python/tests/test_core.py python/tests/test_normalization.py \
 	python/tests/test_public_composition.py python/tests/test_public_projection.py \
 	python/tests/test_review_policy.py python/tests/test_snapshot_packet.py python/tests/test_terminal_output.py
 
-.PHONY: setup deps build test test-portable lint format ci docs-check workflow-security-test workflow-ci-test
+.PHONY: setup deps build test test-portable test-platform lint format ci docs-check workflow-security-test workflow-ci-test
 
 setup:
 	$(PYTHON) -m venv "$(VENV)"
@@ -28,6 +28,9 @@ test:
 
 test-portable:
 	"$(VENV_PYTHON)" -m pytest $(PORTABLE_TESTS) test/test_benchmark_fixture.py
+
+test-platform:
+	"$(VENV_PYTHON)" -m pytest python/tests/test_native_rename.py python/tests/test_platform_signing.py
 
 lint:
 	"$(VENV_PYTHON)" -m ruff check python
