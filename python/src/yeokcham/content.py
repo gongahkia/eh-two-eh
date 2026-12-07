@@ -9,7 +9,7 @@ import hashlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from enum import IntEnum
-from itertools import chain
+from itertools import batched, chain
 
 from . import codec
 from .codec import Value
@@ -24,6 +24,7 @@ for _ in range(256):
     state = (state * 6364136223846793005 + 1442695040888963407) & MASK
     _table.append(state)
 TABLE = tuple(_table)
+PREFETCH_WINDOW = 4
 
 
 def chunk_bytes(feeds: Iterable[bytes]) -> Iterator[bytes]:
@@ -206,10 +207,23 @@ class Verifier:
         *,
         limits: Limits = Limits(),
         _canonical_manifests: set[ContentId] | None = None,
+        _prefetch: Callable[[Iterable[StoredObjectId]], None] | None = None,
     ):
         self.resolver = resolver
         self.limits = limits
         self._canonical_manifests = _canonical_manifests
+        self._prefetch = _prefetch
+
+    def _read_ahead[T](
+        self, items: Iterable[T], identity: Callable[[T], StoredObjectId]
+    ) -> Iterator[T]:
+        if self._prefetch is None:
+            yield from items
+            return
+        for group in batched(items, PREFETCH_WINDOW):
+            # the receiver uses its primary connection for the next read
+            self._prefetch(map(identity, group[1:]))
+            yield from group
 
     def _get(
         self, identity: StoredObjectId, seen: set[StoredObjectId]
@@ -322,7 +336,9 @@ class Verifier:
         output = bytearray()
 
         def feeds() -> Iterator[bytes]:
-            for rid, n in zip(identities, lengths):
+            for rid, n in self._read_ahead(
+                zip(identities, lengths), lambda ref: ref[0]
+            ):
                 k, v = self._get(rid, seen)
                 require(k == 13, C.INVALID_CONTENT, "manifest reference is not chunk")
                 schema, data = array(v, 2)
@@ -523,7 +539,12 @@ class Verifier:
                 len(path) <= self.limits.depth, C.RESOURCE_LIMIT, "tree depth budget"
             )
             require(rid not in ancestors, C.INVALID_CONTENT, "tree cycle")
-            for name, mode, target in self._children(rid, seen):
+            children = self._children(rid, seen)
+            if self._prefetch is not None and not metadata_only:
+                children = self._read_ahead(
+                    children, lambda child: StoredObjectId(child[2])
+                )
+            for name, mode, target in children:
                 new_path = path + (name,)
                 entries += 1
                 path_bytes += sum(map(len, new_path))

@@ -24,9 +24,10 @@ from .reference_history import (
     HistoryCheckpoint,
     HistoryControl,
     HistoryHeader,
+    ReadAheadResolver,
     Resolver,
 )
-from .reference_https import HTTPSArtifacts
+from .reference_https import HTTPSArtifacts, HTTPSObjectReads
 from .reference_workflow_store import ReferenceWorkflowStore
 from .signing_provider import ExternalEd25519Signer
 
@@ -215,14 +216,8 @@ def open_incremental(
                 max_bytes=MAX_INCREMENTAL_METADATA,
             )
 
-            def fetch(identity: StoredObjectId) -> bytes:
-                return artifacts.fetch(
-                    lambda stream: stream.read(),
-                    suffix="/objects/" + identity.hex(),
-                    max_bytes=codec.MAX_OBJECT,
-                )
-
-            yield header, fetch
+            with closing(HTTPSObjectReads(artifacts)) as reads:
+                yield header, ReadAheadResolver(reads.fetch, reads.prefetch)
         return
 
     with _fd(os.open(source, _DIR)) as root:

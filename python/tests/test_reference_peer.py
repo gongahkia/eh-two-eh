@@ -1,12 +1,14 @@
 """Exercise pinned bootstrap and bounded HTTPS receipt on disposable peers."""
 
 import functools
+import hashlib
 import http.server
 import signal
 import ssl
 import subprocess
 import sys
 import threading
+from collections import Counter
 from contextlib import closing
 
 import pytest
@@ -19,10 +21,14 @@ from yeokcham.acceptance_reference import AcceptanceIntent, SignedAcceptance
 from yeokcham.authority_bundle import verify_authority_bundle
 from yeokcham.candidate_reference import BasisKind, TopicId, VerifiedBasis
 from yeokcham.errors import Code, ContentError
-from yeokcham.identities import RecordId
+from yeokcham.identities import RecordId, StoredObjectId
 from yeokcham.public_projection import Selection
 from yeokcham.reference_history_io import write_history
-from yeokcham.reference_incremental_io import write_incremental
+from yeokcham.reference_incremental_io import (
+    _write_header,
+    open_incremental,
+    write_incremental,
+)
 from yeokcham.reference_offer_io import (
     read_bootstrap,
     read_bootstrap_stream,
@@ -32,6 +38,36 @@ from yeokcham.reference_offer_io import (
 from yeokcham.reference_reconcile import ReconcileIntent, SignedReconciliation
 from yeokcham.reference_workflow_store import ReferenceWorkflowStore
 from yeokcham.snapshot_packet import freeze_snapshot
+
+
+def _https_context(tmp_path):
+    cert, key = tmp_path / "fixture.crt", tmp_path / "fixture.key"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    return context, cert
 
 
 def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
@@ -92,33 +128,12 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
         assert all(b"private scratch" not in raw for _, raw in history.packet.objects)
         write_history(remote / "history", history)
         write_incremental(remote / "incremental", source, accepted.record, member)
+        inline_header = _write_header(
+            source.offer_incremental(accepted.record, member, lambda *_: None),
+            addressed=False,
+        )
 
-    cert, key = tmp_path / "fixture.crt", tmp_path / "fixture.key"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            key,
-            "-out",
-            cert,
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-        ],
-        capture_output=True,
-        check=True,
-        timeout=20,
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
+    context, cert = _https_context(tmp_path)
     stalled = threading.Event()
     release = threading.Event()
     object_requests = []
@@ -130,7 +145,9 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
-            if self.path.startswith("/incremental/"):
+            if self.path == "/incremental/history" or self.path.startswith(
+                "/incremental/controls/"
+            ):
                 incremental_connections.append(self.client_address)
             if self.path.startswith("/incremental/objects/"):
                 object_requests.append(self.path)
@@ -362,6 +379,19 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
             control.unlink()
             assert cli(incremental, *mode)["record"] == accepted.record.hex()
             assert object_requests == control_requests == []
+            (remote / "incremental" / "history").write_bytes(inline_header)
+            legacy = tmp_path / "inline-clone"
+            cli(legacy, "init")
+            receipt = cli(legacy, *mode)
+            assert receipt["record"] == accepted.record.hex()
+            assert Counter(object_requests) == {
+                f"/incremental/objects/{identity.hex()}": 1
+                for identity, _ in history.packet.objects
+            }
+            assert control_requests == []
+            object_requests.clear()
+            assert cli(legacy, *mode) == receipt
+            assert object_requests == control_requests == []
             assert (
                 cli(recipient, *clone_args, accepted.record.hex())["record"]
                 == genesis.record.hex()
@@ -396,5 +426,136 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
             with ReferenceWorkflowStore.open(recipient, REPO) as synced:
                 assert synced.offer_history(accepted.record, member) == history
         finally:
+            server.shutdown()
+            daemon.join(timeout=10)
+
+
+def test_https_read_ahead_retries_only_missing_exact_objects(tmp_path):
+    root, member = (external_signer(tmp_path / name) for name in ("root", "member"))
+    authority = authority_epoch(root, REPO, 0, None, [[member.public_key, 7]])
+    epoch = verify_authority_bundle(
+        repository=REPO, trusted_root=root.public_key, records=(authority,)
+    ).heads[0]
+    entries = {
+        f"{index:02}".encode(): (content.Mode.REGULAR, bytes([index]) * 100)
+        for index in range(1, 10)
+    }
+    entries[b"chunked"] = (
+        content.Mode.REGULAR,
+        hashlib.shake_256(b"fixture").digest(393216),
+    )
+    snapshot, frames = state(entries)
+    basis = VerifiedBasis(REPO, BasisKind.ACCEPTED, RecordId(b"g" * 32), snapshot)
+    offer = tmp_path / "offer"
+    with ReferenceWorkflowStore.initialize(tmp_path / "source", REPO) as source:
+        source.set_authority(root.public_key, (authority,))
+        source.seed(basis, freeze_snapshot(snapshot, frames.get))
+        write_incremental(offer, source, basis.record, member)
+
+    paths = content.Verifier(frames.get).snapshot_structure(snapshot)
+    first, cut, wrong, slow, other = (
+        StoredObjectId(paths[(name,)].content.raw)
+        for name in (b"01", b"02", b"03", b"04", b"09")
+    )
+    requests = []
+    interrupt_body = True
+    wrong_bytes = True
+    delayed = threading.Event()
+    release = threading.Event()
+    delay_expired = threading.Event()
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            if not self.path.startswith("/objects/"):
+                super().do_GET()
+                return
+            identity = StoredObjectId.from_hex(self.path.removeprefix("/objects/"))
+            requests.append(identity)
+            if interrupt_body and identity == slow:
+                delayed.set()
+                if not release.wait(timeout=10):
+                    delay_expired.set()
+                self.close_connection = True
+            elif interrupt_body and identity == cut:
+                if not delayed.wait(timeout=10):
+                    delay_expired.set()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(frames[cut])))
+                self.end_headers()
+                self.wfile.write(frames[cut][:10])
+                self.close_connection = True
+            elif wrong_bytes and identity == wrong:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(frames[other])))
+                self.end_headers()
+                self.wfile.write(frames[other])
+            else:
+                super().do_GET()
+
+    context, cert = _https_context(tmp_path)
+    handler = functools.partial(Handler, directory=str(offer))
+    destination = tmp_path / "peer"
+    ReferenceWorkflowStore.initialize(destination, REPO).close()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        daemon = threading.Thread(target=server.serve_forever, daemon=True)
+        daemon.start()
+        url = f"https://127.0.0.1:{server.server_port}"
+
+        def receive(peer):
+            with open_incremental(url, ca_file=cert) as (header, fetch):
+                return peer.receive_incremental(
+                    header,
+                    fetch,
+                    root=root.public_key,
+                    record=basis.record,
+                    epoch=epoch,
+                )
+
+        try:
+            with ReferenceWorkflowStore.open(destination, REPO) as peer:
+                with pytest.raises(ContentError) as interrupted:
+                    receive(peer)
+                assert interrupted.value.code is Code.UNAVAILABLE
+            assert delayed.is_set() and not delay_expired.is_set()
+            release.set()
+            interrupt_body = False
+            requests.clear()
+
+            with ReferenceWorkflowStore.open(destination, REPO) as peer:
+                assert peer._metadata._files.read(first) == frames[first]
+                assert peer._metadata._files.read(cut) is None
+                with pytest.raises(ContentError) as rejected:
+                    receive(peer)
+                assert rejected.value.code is Code.INTEGRITY
+            assert first not in requests and cut in requests and wrong in requests
+            wrong_bytes = False
+            requests.clear()
+
+            with ReferenceWorkflowStore.open(destination, REPO) as peer:
+                assert peer._metadata._files.read(cut) == frames[cut]
+                assert peer._metadata._files.read(wrong) is None
+                assert peer._metadata._files.read(slow) is None
+                with peer._metadata._connection() as db:
+                    assert (
+                        db.execute("SELECT 1 FROM workflow_branch").fetchone() is None
+                    )
+                retained = {
+                    identity
+                    for identity in frames
+                    if peer._metadata._files.read(identity) is not None
+                }
+                for identity in retained:
+                    (offer / "objects" / identity.hex()).unlink()
+                receipt = receive(peer)
+                assert receipt.current == basis and receipt.heads == (basis.record,)
+                assert Counter(requests) == dict.fromkeys(frames.keys() - retained, 1)
+                requests.clear()
+                assert receive(peer) == receipt
+                assert requests == []
+        finally:
+            release.set()
             server.shutdown()
             daemon.join(timeout=10)

@@ -439,6 +439,17 @@ class ObjectFiles:
     def object_name(identity: StoredObjectId, *, quarantined: bool = False) -> str:
         return (".quarantine-" if quarantined else "") + identity.hex()
 
+    def missing_name(self, identity: StoredObjectId) -> bool:
+        """Check for an absent name before speculative IO. Reads still verify it."""
+        try:
+            os.stat(
+                self.object_name(identity), dir_fd=self.objects, follow_symlinks=False
+            )
+        except OSError as error:
+            # defer all other filesystem errors to the ordered read
+            return isinstance(error, FileNotFoundError)
+        return False
+
     @staticmethod
     def _frame_size(fd: int, max_bytes: int) -> int:
         info = os.fstat(fd)

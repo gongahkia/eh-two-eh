@@ -2,7 +2,7 @@
 
 import hashlib
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
@@ -78,6 +78,7 @@ from .reference_history import (
     HistoryGraph,
     HistoryHeader,
     HistoryOffer,
+    ReadAheadResolver,
     Resolver,
     SignedAccepted,
     accepted_envelope,
@@ -1039,7 +1040,20 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 if on_object is not None:
                     on_object(reused)
 
-            verify_incremental_content(graph, read, sync)
+            def prefetch(identities: Iterable[StoredObjectId]) -> None:
+                assert isinstance(fetch, ReadAheadResolver)
+                fetch.prefetch(
+                    identity
+                    for identity in identities
+                    if store._files.missing_name(identity)
+                )
+
+            verify_incremental_content(
+                graph,
+                read,
+                sync,
+                prefetch=prefetch if isinstance(fetch, ReadAheadResolver) else None,
+            )
             if needs_directory_sync:
                 store._files.sync_existing_directory()
             # Each verifier reads exact frames from disk and checks their addresses.

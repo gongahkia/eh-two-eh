@@ -509,15 +509,25 @@ The inbox reports when review is behind or has several accepted heads.
 Receive offers before looking for them in the inbox. Use the printed
 cursor options to page through a larger queue.
 
-When independently delivered trust references arrive as files, use
-`clone SOURCE DIRECTORY --trust-file FILE` or `receive SOURCE --trust-file FILE`.
-Keep the file separate from the offer you are verifying.
-Add `--progress` to `clone` or `receive` to see verification stages and
-counts of downloaded and locally reused objects on stderr.
-If an HTTPS invitation transfer is interrupted, repeat the same command
-with its URL, trust reference and CA file. Verified objects retained by
-an incremental transfer can be reused. After receipt, `catch-up` shows the
-accepted record available for review.
+For remote catch-up, create an invitation with `invite` and serve the complete
+directory at an HTTPS base URL. Give the peer the URL and deliver the printed
+trust reference separately over an authenticated channel. For a server using
+a private certificate authority, give the peer that trusted CA certificate
+in PEM format through the authenticated channel as well.
+
+From an existing checkout, put the trust reference in `TRUST_FILE` and run
+the following. Use `clone "$OFFER_URL" DIRECTORY` with the same options to
+open a new checkout. Omit `--ca-file` when the system already trusts the CA.
+
+```sh
+yeokcham-v2 receive "$OFFER_URL" --trust-file "$TRUST_FILE" --ca-file "$CA_FILE" --progress
+yeokcham-v2 catch-up
+```
+
+Progress goes to stderr and counts downloads and locally reused objects.
+If transfer stops, repeat the same receive or clone command. Yeokcham reuses
+verified objects retained by an earlier attempt. After receipt, `catch-up`
+shows the verified record available for review.
 
 ### Bring a checkout forward
 

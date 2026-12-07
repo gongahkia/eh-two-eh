@@ -57,6 +57,15 @@ Resolver = Callable[[StoredObjectId], bytes | None]
 SignedAccepted = SignedAcceptance | SignedComposition | SignedReconciliation
 
 
+@dataclass(frozen=True)
+class ReadAheadResolver:
+    read: Resolver
+    prefetch: Callable[[Iterable[StoredObjectId]], None]
+
+    def __call__(self, identity: StoredObjectId) -> bytes | None:
+        return self.read(identity)
+
+
 def ordered(ids: Iterable[RecordId]) -> tuple[RecordId, ...]:
     return tuple(sorted(ids, key=lambda record: record.raw))
 
@@ -347,6 +356,8 @@ def verify_incremental_content(
     graph: "HistoryGraph",
     read: Resolver,
     retain: Callable[[StoredObjectId, bytes], None],
+    *,
+    prefetch: Callable[[Iterable[StoredObjectId]], None] | None = None,
 ) -> None:
     """Walk verified State references and retain each addressed object once."""
     seen: set[StoredObjectId] = set()
@@ -389,8 +400,14 @@ def verify_incremental_content(
         )
         return cached(identity)
 
+    def read_ahead(identities: Iterable[StoredObjectId]) -> None:
+        assert prefetch is not None
+        prefetch(identity for identity in identities if identity not in seen)
+
     verify = content.Verifier(
-        bounded, limits=content.Limits(entries=_MAX_HISTORY_PATHS)
+        bounded,
+        limits=content.Limits(entries=_MAX_HISTORY_PATHS),
+        _prefetch=read_ahead if prefetch is not None else None,
     )
     states = dict.fromkeys(
         (graph.genesis.state, *(record_state(item) for _, item in graph.records))
