@@ -288,7 +288,8 @@ def _project_root(root: Path) -> None:
     if root.parent in state.parents or state in (root, *root.parents):
         raise ContentError(
             Code.INVALID_CONTENT,
-            "keep the workspace parent separate from XDG_STATE_HOME",
+            "Keep the workspace parent separate from XDG_STATE_HOME. "
+            "Use sibling directories such as checkouts/ and state/.",
         )
     with _fd(os.open(root.parent, _DIRECTORY)) as parent:
         try:

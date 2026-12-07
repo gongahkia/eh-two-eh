@@ -728,10 +728,17 @@ the Save that was current in each Space when the backup was taken. Use
 next-page reference to keep browsing. Recovery reads and verifies the
 archive object data before installing it.
 
+Choose a private workspace parent separate from `XDG_STATE_HOME`. This
+example uses a new `state` directory and a sibling `checkouts` directory.
+
 ```sh
+mkdir -p -m 700 "$HOME/yeokcham-recovery"
+mkdir -m 700 "$HOME/yeokcham-recovery/state" "$HOME/yeokcham-recovery/checkouts"
+export XDG_STATE_HOME="$HOME/yeokcham-recovery/state"
 yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
   --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --progress
-yeokcham-v2 attach NEW_DIRECTORY --from RECOVERED_REFERENCE
+# After recovery prints the reference:
+yeokcham-v2 attach "$HOME/yeokcham-recovery/checkouts/project" --from RECOVERED_REFERENCE
 ```
 
 If power loss or an interruption stops recovery, repeat the same command
