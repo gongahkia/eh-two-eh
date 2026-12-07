@@ -87,10 +87,12 @@ class RestorePreviewStale(StoreError):
         target: CaptureId,
         paths: tuple[RawPath, ...] = (),
         record: RecordId | None = None,
+        carry: bool = False,
     ) -> None:
         self.target = target
         self.paths = paths
         self.record = record
+        self.carry = carry
         super().__init__("Stale", "Space preimage changed")
 
 
@@ -258,6 +260,7 @@ def _stale_preview(operation: RestoreOperation) -> None:
         intent.target,
         operation.plan.paths,
         None if intent.accepted is None else intent.accepted[0],
+        intent.carry is not None,
     )
 
 
@@ -277,6 +280,27 @@ def _scope(metadata: _AttachmentMetadata, inputs: StageInputs) -> _Scope:
         if exact != checkpoint.target:
             raise StoreError(
                 "InvalidStore", "scoped restore result differs from the selected files"
+            )
+    elif plan.intent.carry is not None:
+        from .checkout_update import UpdateConflicts, merge_update
+
+        choices = plan.carry_choices
+        assert choices is not None
+        try:
+            result = merge_update(
+                plan.intent.carry[0],
+                plan.intent.materialization_state,
+                checkpoint.working,
+                resolve,
+                choices,
+            )
+        except UpdateConflicts as error:
+            raise StoreError(
+                "InvalidStore", "staged update has unresolved choices"
+            ) from error
+        if result.state != checkpoint.target:
+            raise StoreError(
+                "InvalidStore", "staged update differs from its exact merge"
             )
     working = load_state(checkpoint.working, resolve, limits=inputs.limits)
     target = load_state(
@@ -824,6 +848,7 @@ class RestorePreparedStore(RestoreRetentionStore):
                     intent.target,
                     op.plan.paths,
                     None if intent.accepted is None else intent.accepted[0],
+                    intent.carry is not None,
                 ) from error
             progress = OperationProgress(
                 expected_serial + 1, OperationAction.PREPARE, OperationPhase.PREPARED

@@ -255,6 +255,8 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 if base is not None and working != "modified":
                     yield "Use update RECORD to preview an exact accepted successor."
                 else:
+                    if base is not None:
+                        yield "To keep private edits, preview with update RECORD --carry."
                     yield from terminal.wrap(
                         "To work on that version separately, use checkout RECORD DIRECTORY."
                     )
@@ -299,6 +301,8 @@ def _render_changes(result: Fields, terminal: Terminal) -> Iterator[str]:
 def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
     update = "target_record" in result
     target = "the accepted record" if update else f"Save #{result['target']}"
+    if result.get("carried"):
+        target = "the previewed merge"
     title = (
         "Update this checkout"
         if update
@@ -309,6 +313,20 @@ def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator
     yield terminal.paint(title, "1;36")
     if update:
         yield from _identity("Accepted record", result["target_record"], terminal)
+    for field, label in (
+        ("team_changes", "Team changes"),
+        ("private_changes", "Private edits"),
+        ("conflicts", "Conflicting files"),
+    ):
+        paths = cast(list[str], result.get(field, []))
+        if paths:
+            yield label
+            for path in paths:
+                yield from terminal.wrap(_safe(path), prefix="  ", continuation="  ")
+    if result["status"] == "ChoiceRequired":
+        yield "Repeat the update --carry preview with --keep-team PATH or"
+        yield "--take-private PATH for each conflict."
+        return
     if result["actions"]:
         for row in _rows(result["actions"]):
             path = _safe(row["path"])
@@ -324,6 +342,9 @@ def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator
             yield from terminal.wrap(action, prefix="  ", continuation="  ")
     else:
         yield "No path changes."
+    if result.get("carried"):
+        yield from _render_changes(cast(Fields, result["comparison"]), terminal)
+        yield from _identity("Result snapshot", result["target_state"], terminal)
     yield from _identity(
         "Working State kept", result["retained_working_state"], terminal
     )

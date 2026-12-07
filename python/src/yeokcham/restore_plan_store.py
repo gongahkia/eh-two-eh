@@ -22,7 +22,7 @@ from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, Workspace
 from .object_files import StoreError
 from .observation import RawPath
 from .private_store import MAX_SEQUENCE, CaptureResult, Resolver, _key, _workspace_id
-from .restore_plan_intent import RestorePlanIntent, RestorePlanIntentId
+from .restore_plan_intent import RestorePlanIntent, RestorePlanIntentId, UpdateChoices
 from .restore_selection import decode_selection, selection_identity, selection_wire
 
 
@@ -31,6 +31,7 @@ class RecordedRestorePlanIntent:
     key: bytes
     intent: RestorePlanIntent
     paths: tuple[RawPath, ...] = ()
+    carry_choices: UpdateChoices | None = None
 
     @property
     def identity(self) -> RestorePlanIntentId:
@@ -85,6 +86,7 @@ def _lookup(
     if row is None:
         return None
     paths: tuple[RawPath, ...] = ()
+    carry_choices = None
     try:
         intent = RestorePlanIntent.decode(row[-1])
         if (
@@ -129,11 +131,20 @@ def _lookup(
                 raise StoreError(
                     "InvalidStore", "checkout update target binding changed"
                 )
+        if intent.carry is not None:
+            from .checkout_update import choice_identity, decode_choices
+
+            selection = db.execute(
+                "SELECT choices FROM restore_update_carry WHERE intent=?", (row[0],)
+            ).fetchone()
+            if selection is None or choice_identity(selection[0]) != intent.carry[1]:
+                raise StoreError("InvalidStore", "checkout update choices changed")
+            carry_choices = decode_choices(selection[0])
     except ContentError as error:
         raise StoreError(
             "InvalidStore", f"invalid stored restore intent: {error}"
         ) from error
-    return RecordedRestorePlanIntent(key, intent, paths)
+    return RecordedRestorePlanIntent(key, intent, paths, carry_choices)
 
 
 def _current_intent(
@@ -145,6 +156,7 @@ def _current_intent(
     target_state: SnapshotId,
     selection: bytes | None,
     accepted: RecordId | None,
+    choices: bytes | None,
     key: bytes,
 ) -> tuple[RestorePlanIntent, AttachmentEvidence]:
     space = expected.workspace
@@ -176,7 +188,14 @@ def _current_intent(
     update = (
         None
         if accepted is None
-        else _update_target(metadata, db, source.identity, source.snapshot, accepted)
+        else _update_target(
+            metadata,
+            db,
+            source.identity,
+            source.snapshot,
+            accepted,
+            carry=choices is not None,
+        )
     )
     if update is not None and (
         expected.next_sequence is None or expected.version >= MAX_SEQUENCE - 1
@@ -195,7 +214,8 @@ def _current_intent(
         target_state=target_state,
         rebind=rebind,
         selection=selection,
-        accepted=None if update is None else (*update, _update_key(key)),
+        accepted=None if update is None else (update[0], update[1], _update_key(key)),
+        carry=None if update is None or choices is None else (update[2], choices),
     ), evidence
 
 
@@ -205,7 +225,9 @@ def _update_target(
     source: CaptureId,
     snapshot: SnapshotId,
     record: RecordId,
-) -> tuple[RecordId, SnapshotId]:
+    *,
+    carry: bool,
+) -> tuple[RecordId, SnapshotId, SnapshotId]:
     from .reference_workflow_store import _checkout_basis
 
     if not metadata._governed_history:
@@ -216,11 +238,11 @@ def _update_target(
             Code.UNAVAILABLE,
             "This workspace has no team starting record. Open the accepted files with checkout.",
         )
-    if base.state != snapshot:
+    if base.state != snapshot and not carry:
         raise StoreError(
             "PrivateChanges",
             "Current Save contains private changes relative to its team base. "
-            "Open the newer team record with checkout and use carry to bring selected edits.",
+            "Preview update RECORD --carry to keep them in this checkout.",
         )
     if base.record == record:
         raise StoreError(
@@ -246,7 +268,7 @@ def _update_target(
             "That record is outside this checkout's forward history. "
             "Use reconcile for diverging heads or checkout to open a separate directory.",
         )
-    return record, SnapshotId(row[0])
+    return record, SnapshotId(row[0]), base.state
 
 
 class RestorePlanReader(AttachmentReader):
@@ -316,6 +338,7 @@ class RestorePlanStore(AttachmentWriter):
         key: bytes,
         paths: tuple[RawPath, ...] = (),
         accepted: RecordId | None = None,
+        carry_choices: UpdateChoices | None = None,
     ) -> RecordedRestorePlanIntent:
         """Record the exact inputs for later planning and replay them by original key."""
         _key(key)
@@ -323,6 +346,14 @@ class RestorePlanStore(AttachmentWriter):
         selection = (
             None if raw_selection is None else selection_identity(key, raw_selection)
         )
+        raw_choices = choices = None
+        if carry_choices is not None:
+            from .checkout_update import choice_identity, choice_wire
+
+            if accepted is None or paths:
+                raise ValueError("carried choices require an accepted checkout update")
+            raw_choices = choice_wire(carry_choices)
+            choices = choice_identity(raw_choices)
         if (
             type(expected) is not SpaceState
             or type(attachment) is not AttachmentReceipt
@@ -353,6 +384,7 @@ class RestorePlanStore(AttachmentWriter):
                         target_state,
                         selection,
                         accepted,
+                        choices,
                         key,
                     )
                     if db.execute(
@@ -372,6 +404,7 @@ class RestorePlanStore(AttachmentWriter):
                     target_state,
                     selection,
                     accepted,
+                    choices,
                 )
                 with metadata._files.locked(
                     "metadata-access", exclusive=True, read_only=True
@@ -402,6 +435,7 @@ class RestorePlanStore(AttachmentWriter):
                     target_state,
                     selection,
                     accepted,
+                    choices,
                     key,
                 ) != (intent, evidence):
                     raise StoreError(
@@ -410,7 +444,7 @@ class RestorePlanStore(AttachmentWriter):
                 if raw_selection is not None:
                     restore_selection_schema.install(db)
                 if intent.accepted is not None:
-                    restore_update_schema.install(db)
+                    restore_update_schema.install(db, carry=intent.carry is not None)
                 db.execute(
                     "INSERT INTO restore_plan_intent VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (projection[0], space.raw, key, *projection[1:]),
@@ -426,12 +460,22 @@ class RestorePlanStore(AttachmentWriter):
                         "INSERT INTO restore_update_intent VALUES(?,?,?)",
                         (projection[0], record.raw, state.raw),
                     )
+                if raw_choices is not None:
+                    db.execute(
+                        "INSERT INTO restore_update_carry VALUES(?,?)",
+                        (projection[0], raw_choices),
+                    )
                 metadata._record_restore_binding(
                     db, space, intent.identity.raw, intent.rebind
                 )
             with metadata._connection() as db:
                 result = _lookup(metadata, db, space, key)
-            if result != RecordedRestorePlanIntent(key, intent, tuple(sorted(paths))):
+            if result != RecordedRestorePlanIntent(
+                key,
+                intent,
+                tuple(sorted(paths)),
+                None if carry_choices is None else tuple(sorted(carry_choices)),
+            ):
                 raise StoreError(
                     "RecoveryRequired", "durable restore intent could not be confirmed"
                 )
@@ -446,6 +490,7 @@ class RestorePlanStore(AttachmentWriter):
         target_state: SnapshotId,
         selection: bytes | None,
         accepted: RecordId | None,
+        choices: bytes | None,
     ) -> None:
         if (
             (intent.version, intent.source, intent.next_sequence)
@@ -455,6 +500,7 @@ class RestorePlanStore(AttachmentWriter):
             or (intent.target, intent.target_state) != (target, target_state)
             or intent.selection != selection
             or (None if intent.accepted is None else intent.accepted[0]) != accepted
+            or (None if intent.carry is None else intent.carry[1]) != choices
         ):
             raise StoreError(
                 "RequestMismatch", "original restore request inputs changed"

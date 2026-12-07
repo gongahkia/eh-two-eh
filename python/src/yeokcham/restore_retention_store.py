@@ -15,7 +15,7 @@ from .errors import Code, ContentError
 from .identities import RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
 from .object_files import StoreError
 from .observation import ObservationRefused, RawPath
-from .private_store import _key, _workspace_id
+from .private_store import MAX_SEQUENCE, _key, _workspace_id
 from .restore_ignore import check_rule_visibility, hidden_paths, retained_rules
 from .restore_operation_progress import MAX_SERIAL, OperationPhase, RestoreOperationId
 from .restore_operation_store import (
@@ -76,9 +76,15 @@ def _checkpoint(
             and 0 <= serial <= operation.progress.serial
             and baseline == intent.source_state.raw
             and (
-                bool(operation.plan.paths) or target == intent.materialization_state.raw
+                bool(operation.plan.paths)
+                or intent.carry is not None
+                or target == intent.materialization_state.raw
             )
-            and (intent.accepted is None or working == baseline)
+            and (
+                intent.accepted is None
+                or intent.carry is not None
+                or working == baseline
+            )
         ):
             raise ValueError("retention scope differs from its original Plan")
         target_snapshot = SnapshotId(target)
@@ -275,6 +281,7 @@ class RestoreRetentionStore(RestoreOperationStore):
             baseline = operation.plan.intent.source_state
             target = operation.plan.intent.materialization_state
             updating = operation.plan.intent.accepted is not None
+            carry = operation.plan.intent.carry
             paths = operation.plan.paths
             metadata._verify(baseline)
             if target != baseline:
@@ -325,11 +332,11 @@ class RestoreRetentionStore(RestoreOperationStore):
                         f"attached observation {observed.code}: {observed.detail}",
                     )
                 working = observed.snapshot
-                if updating and working != baseline:
+                if updating and carry is None and working != baseline:
                     raise StoreError(
                         "DirtyCheckout",
                         "Working files have unsaved changes. Run diff to inspect them. "
-                        "Save them privately, open the newer record with checkout and use carry.",
+                        "Preview update RECORD --carry to keep them in this checkout.",
                     )
                 if rules is not None:
                     before = retained_rules(
@@ -348,14 +355,32 @@ class RestoreRetentionStore(RestoreOperationStore):
                         if error.code is not Code.INTEGRITY:
                             raise
                         raise StoreError("RecoveryRequired", str(error)) from error
-                if paths:
+                if paths or carry is not None:
 
                     def resolve(identity: StoredObjectId) -> bytes | None:
                         return observed.resolve(identity) or metadata._files.read(
                             identity
                         )
 
-                    target, trees = compose_restore(working, target, resolve, paths)
+                    if carry is None:
+                        target, trees = compose_restore(working, target, resolve, paths)
+                    else:
+                        from .checkout_update import merge_update
+
+                        choices = operation.plan.carry_choices
+                        assert choices is not None
+                        if (
+                            working != baseline
+                            and operation.plan.intent.next_sequence == MAX_SEQUENCE - 1
+                        ):
+                            raise StoreError(
+                                "Exhausted",
+                                "update needs room for a safety Save and its result",
+                            )
+                        merged = merge_update(
+                            carry[0], target, working, resolve, choices
+                        )
+                        target, trees = merged.state, merged.frames
                     metadata._publish(
                         target,
                         lambda identity: trees.get(identity) or resolve(identity),

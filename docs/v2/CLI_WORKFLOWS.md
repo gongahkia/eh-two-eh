@@ -468,10 +468,20 @@ record and keeps the earlier private Saves with their original team bases.
 Even when the bytes already match, the new Save records the new basis.
 A received invitation and a review selection leave the working files alone.
 
-Update requires working files and the current Save to match the checkout's
-team base. For private edits, save them and use `checkout RECORD DIRECTORY`
-with [carry](#carry-selected-private-edits-onto-a-newer-version). Use a fresh
-preview if files change before confirmation. If the operation is interrupted,
+For a checkout with private edits, use `yeokcham-v2 update RECORD --carry`.
+The preview lists the team's changes, the private changes, and any
+conflicting files. Compatible edits are carried automatically. For each
+overlapping file, repeat the preview with `--keep-team PATH` or
+`--take-private PATH`. These choices take the whole version of that file,
+including removal. Once the preview is ready, review its working diff and
+run the printed confirmation. The update records a new private Save based
+on the incoming accepted record. Earlier private Saves keep their original
+bases, and the journal makes a safety Save for displaced unsaved work.
+
+For an overlapping directory layout, use `checkout RECORD DIRECTORY` with
+[carry](#carry-selected-private-edits-onto-a-newer-version) in a separate
+checkout. Use a fresh preview if files change before confirmation. If the
+operation is interrupted,
 run `status` and follow its `restore-status` command. The original
 confirmation resumes an operation whose file moves still match the journal.
 Follow the recovery preview when Yeokcham reports a file conflict.

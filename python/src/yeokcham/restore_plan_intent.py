@@ -15,11 +15,14 @@ from .identities import (
     WorkspaceId,
 )
 
+type UpdateChoices = tuple[tuple[tuple[bytes, ...], bool], ...]
+
 MAX_INTENT_BYTES = 512
 _DOMAIN = b"yeokcham/restore-plan-intent/v1\0"
 _REBOUND_DOMAIN = b"yeokcham/restore-plan-intent/v2\0"
 _SELECTED_DOMAIN = b"yeokcham/restore-plan-intent/v3\0"
 _UPDATE_DOMAIN = b"yeokcham/restore-plan-intent/v4\0"
+_CARRY_DOMAIN = b"yeokcham/restore-plan-intent/v5\0"
 _TAG = 13
 _VERSION = 1
 _MAX_VERSION = 2**63 - 1
@@ -59,6 +62,7 @@ class RestorePlanIntent:
     rebind: bytes | None = None
     selection: bytes | None = None
     accepted: tuple[RecordId, SnapshotId, bytes] | None = None
+    carry: tuple[SnapshotId, bytes] | None = None
 
     def __post_init__(self) -> None:
         require(
@@ -99,6 +103,14 @@ class RestorePlanIntent:
                 Code.INVALID_CONTENT,
                 "checkout update must start from its exact private base",
             )
+        if self.carry is not None:
+            base, choices = self.carry
+            _raw(choices, 32)
+            require(
+                self.accepted is not None and type(base) is SnapshotId,
+                Code.INVALID_CONTENT,
+                "carry requires an exact accepted update and previous team State",
+            )
 
     @property
     def workspace(self) -> WorkspaceId:
@@ -121,11 +133,14 @@ class RestorePlanIntent:
             2: _REBOUND_DOMAIN,
             3: _SELECTED_DOMAIN,
             4: _UPDATE_DOMAIN,
+            5: _CARRY_DOMAIN,
         }[self._wire_version]
         return RestorePlanIntentId(hashlib.sha256(domain + self.encode()).digest())
 
     @property
     def _wire_version(self) -> int:
+        if self.carry is not None:
+            return 5
         if self.accepted is not None:
             return 4
         if self.selection is not None:
@@ -155,12 +170,15 @@ class RestorePlanIntent:
         if self.accepted is not None:
             record, state, key = self.accepted
             value.append([record.raw, state.raw, key])
+        if self.carry is not None:
+            base, choices = self.carry
+            value.append([base.raw, choices])
         return codec.encode(value)
 
     @classmethod
     def decode(cls, raw: bytes) -> Self:
-        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=20, max_depth=2)
-        if type(value) is not list or len(value) not in (13, 14, 15, 16):
+        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=24, max_depth=2)
+        if type(value) is not list or len(value) not in (13, 14, 15, 16, 17):
             raise ContentError(Code.INVALID_ENCODING, "restore intent array shape")
         (
             tag,
@@ -187,7 +205,7 @@ class RestorePlanIntent:
         )
         workspace = WorkspaceId(_raw(space, 16))
         accepted = None
-        if version == 4:
+        if len(value) >= 16:
             coordinates = value[15]
             require(
                 type(coordinates) is list and len(coordinates) == 3,
@@ -200,6 +218,12 @@ class RestorePlanIntent:
                 SnapshotId(_raw(coordinates[1], 32)),
                 _raw(coordinates[2], 32),
             )
+        carry = None
+        if version == 5:
+            coordinates = value[16]
+            if type(coordinates) is not list or len(coordinates) != 2:
+                raise ContentError(Code.INVALID_ENCODING, "checkout update carry scope")
+            carry = SnapshotId(_raw(coordinates[0], 32)), _raw(coordinates[1], 32)
         intent = cls(
             repository=RepositoryId(_raw(repository, 32)),
             attachment_claim=_raw(claim, 32),
@@ -220,6 +244,7 @@ class RestorePlanIntent:
             if len(value) < 15 or value[14] is None
             else _raw(value[14], 32),
             accepted=accepted,
+            carry=carry,
         )
         require(intent.encode() == raw, Code.NONCANONICAL, "restore intent bytes")
         return intent

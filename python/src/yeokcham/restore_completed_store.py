@@ -135,6 +135,8 @@ def _read_update_result(
     if intent.accepted is None:
         return None
     sequence = intent.next_sequence
+    if context.prepared.reserved_sequence is not None and sequence is not None:
+        sequence += 1
     row = db.execute(
         """SELECT r.space,r.save,s.parent,s.snapshot FROM restore_update_result r
            JOIN save s ON s.space=r.space AND s.seq=r.save AND s.key=r.key
@@ -145,7 +147,7 @@ def _read_update_result(
         intent.workspace.raw,
         sequence,
         intent.source.sequence,
-        intent.materialization_state.raw,
+        context.inputs.checkpoint.target.raw,
     ):
         raise StoreError(
             "InvalidStore", "completed checkout update lacks its exact Save"
@@ -157,6 +159,7 @@ def _finish_update(
     metadata: _WritableMetadata, db: sqlite3.Connection, context: _Application
 ) -> None:
     intent = context.operation.plan.intent
+    target = context.inputs.checkpoint.target
     state = metadata._state(db, intent.workspace)
     assert state.next_sequence is not None
     # A completed update starts a new Save even if its bytes match the old Save.
@@ -171,7 +174,7 @@ def _finish_update(
             key,
         ),
     )
-    metadata._insert_pending(db, state, key, intent.materialization_state)
+    metadata._insert_pending(db, state, key, target)
     db.execute(
         """UPDATE save_request SET state='completed',changed=1,result_seq=?,result_version=?
            WHERE space=? AND key=?""",

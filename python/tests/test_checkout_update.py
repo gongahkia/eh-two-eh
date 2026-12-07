@@ -12,6 +12,126 @@ from test_contextual_cli import invoke, project, result
 from test_team_conflict_pilot import Peer, accept, clone, identity, share
 
 
+def test_update_carries_private_edits_with_a_confirmed_merge(tmp_path):
+    with ExitStack() as signers:
+        publisher = identity(tmp_path / "p", signers)
+        reviewer_keys = identity(tmp_path / "r", signers)
+        work, _, state = project(tmp_path)
+        reviewer = Peer(work, state, *reviewer_keys)
+        author = Peer(work, state, *publisher)
+        (work / "checklist").write_text("First\nKeep sealed packaging\nLast\n")
+        (work / "old-map").write_text("The original map\n")
+        reviewer.command("init")
+        reviewer.command(
+            "team",
+            "init",
+            "--publisher",
+            publisher[0],
+            "--reviewer",
+            reviewer.key,
+            "--signer-socket",
+            reviewer.socket,
+        )
+        original = accept(
+            reviewer,
+            tmp_path / "first-intent",
+            share(author, 0, tmp_path / "baseline", "story", "checklist", "old-map"),
+        )
+        invite = tmp_path / "first"
+        trust = reviewer.command("invite", invite, *reviewer.sign)["clone_trust"]
+        peer = clone(tmp_path, "peer", invite, trust, *publisher)
+        draft = peer.work / "private-note"
+        draft.write_text("Original draft\n")
+        before = peer.command("save")
+        draft.write_text("Original draft\nUnsaved handoff\n")
+        (peer.work / "checklist").write_text(
+            "First\nKeep sealed packaging\nLocal last\n"
+        )
+        (peer.work / "story").write_text("Private wording\n")
+        (peer.work / "old-map").write_text("Annotated old map\n")
+
+        (work / "checklist").write_text("Team first\nKeep sealed packaging\nLast\n")
+        (work / "story").write_text("Team wording\n")
+        (work / "old-map").unlink()
+        saved = author.command("save")["save"]
+        revision = author.command(
+            "share",
+            str(saved),
+            "story",
+            "checklist",
+            "--delete",
+            "old-map",
+            *author.sign,
+            "--key",
+            "latest",
+            "--offer",
+            tmp_path / "latest-offer",
+        )["record"]
+        latest = accept(reviewer, tmp_path / "latest-intent", revision)
+        offer = tmp_path / "latest"
+        trust = reviewer.command("invite", offer, *reviewer.sign)["clone_trust"]
+        peer.command("receive", offer, "--trust", trust)
+        record = latest["record"]
+        attempt = ("update", record, "--carry")
+        refused = invoke(peer.work, peer.state, *attempt, "--json", code=1)
+        conflict = json.loads(refused.stdout)
+        assert conflict["outcome"] == "choice_required"
+        assert conflict["result"]["conflicts"] == ["old-map", "story"]
+        assert (peer.work / "old-map").read_text() == "Annotated old map\n"
+        assert peer.command("history")["cursor"] == before["save"]
+
+        selected = (*attempt, "--keep-team", "old-map", "--take-private", "story")
+        preview = peer.command(*selected)
+        assert preview["team_changes"] == ["checklist", "old-map", "story"]
+        assert preview["private_changes"] == ["checklist", "private-note", "story"]
+        assert preview["target_state"] != latest["state"]
+        assert peer.command("status")["checkout_base"] == original["record"]
+        confirm = (
+            "update",
+            "--key-hex",
+            preview["key_hex"],
+            "--confirm",
+            preview["confirm"],
+        )
+        draft.write_text("Original draft\nUnsaved handoff\nLater edit\n")
+        stale = invoke(peer.work, peer.state, *confirm, code=1)
+        assert b"--carry" in stale.stderr and draft.read_text().endswith("Later edit\n")
+        assert (peer.work / "old-map").is_file()
+
+        preview = peer.command(*selected)
+        confirm = (
+            "update",
+            "--key-hex",
+            preview["key_hex"],
+            "--confirm",
+            preview["confirm"],
+        )
+        _interrupt_update(peer, confirm)
+        applied = peer.command(*confirm)
+        assert (
+            applied["updated_save"] == 3
+            and applied["target_state"] == preview["target_state"]
+        )
+        assert peer.command(*confirm) == {**applied, "replayed": True}
+        status = peer.command("status")
+        assert status["checkout_base"] == record and status["working_state"] == "clean"
+        assert status["accepted"]["record"] == original["record"]
+        assert (
+            peer.work / "checklist"
+        ).read_text() == "Team first\nKeep sealed packaging\nLocal last\n"
+        assert (peer.work / "story").read_text() == "Private wording\n"
+        assert not (peer.work / "old-map").exists()
+        assert draft.read_text() == "Original draft\nUnsaved handoff\nLater edit\n"
+        safety = peer.command("diff", "1", "2")
+        assert {change["path"] for change in safety["changes"]} == {
+            "checklist",
+            "old-map",
+            "private-note",
+            "story",
+        }
+        assert peer.command("history")["cursor"] == 3
+
+
 def test_update_preview_guards_private_work_and_resumes_exact_record(tmp_path):
     with ExitStack() as signers:
         publisher = identity(tmp_path / "p", signers)

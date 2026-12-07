@@ -61,6 +61,7 @@ from .reference_workflow_store import ReferenceWorkflowStore
 from .restore_apply_control import RestoreConfirmation, decode_action
 from .restore_operation_progress import OperationAction, OperationPhase
 from .restore_operation_store import RestoreOperation, _at_serial, _lookup_operation
+from .restore_plan_intent import UpdateChoices
 from .restore_prepared_store import RestorePreviewStale
 from .restore_recovery_control import RecoveryConfirmation, RecoveryIntentId
 from .restore_staged_plan import StagedPlanId
@@ -349,6 +350,18 @@ def _parser(
             help="exact accepted record from a verified invitation or catch-up",
         )
         update.add_argument("--confirm", type=StagedPlanId.from_hex, metavar="PLAN")
+        update.add_argument(
+            "--carry",
+            action="store_true",
+            help="preview keeping compatible private edits in place",
+        )
+        for flag, label in (
+            ("--keep-team", "use the incoming team's version of a conflicting file"),
+            ("--take-private", "use the working copy of a conflicting file"),
+        ):
+            update.add_argument(
+                flag, action="append", default=[], metavar="PATH", help=label
+            )
     command("restore-status", "inspect a restore by its original key", key=True)
 
     draft = command(
@@ -610,6 +623,7 @@ def _restore_plan(
     paths: tuple[tuple[bytes, ...], ...] = (),
     detailed: bool = False,
     record: RecordId | None = None,
+    carry: UpdateChoices | None = None,
 ) -> JsonLine:
     prior = reader.inspect_plan(space, key)
     if prior is None:
@@ -637,13 +651,17 @@ def _restore_plan(
             key=key,
             paths=paths,
             accepted=record,
+            carry_choices=carry,
         )
     elif (
-        record is None
-        and (prior.intent.target, prior.paths) != (target, tuple(sorted(paths)))
-    ) or (
-        None if prior.intent.accepted is None else prior.intent.accepted[0]
-    ) != record:
+        (
+            record is None
+            and (prior.intent.target, prior.paths) != (target, tuple(sorted(paths)))
+        )
+        or (None if prior.intent.accepted is None else prior.intent.accepted[0])
+        != record
+        or prior.carry_choices != carry
+    ):
         raise StoreError(
             "RequestMismatch",
             "original key targets a different Save, path selection or accepted record",
@@ -652,12 +670,32 @@ def _restore_plan(
     checkpoint = hashlib.sha256(b"yeokcham-v2/restore-checkpoint\0" + key).digest()
     staged = reader.inspect_staged(space, key)
     if staged is None:
-        store.retain_state(
-            space,
-            key=key,
-            capture_key=checkpoint,
-            expected_serial=operation.progress.serial,
-        )
+        if carry is None:
+            store.retain_state(
+                space,
+                key=key,
+                capture_key=checkpoint,
+                expected_serial=operation.progress.serial,
+            )
+        else:
+            from .checkout_update import UpdateConflicts
+
+            try:
+                store.retain_state(
+                    space,
+                    key=key,
+                    capture_key=checkpoint,
+                    expected_serial=operation.progress.serial,
+                )
+            except UpdateConflicts as conflicts:
+                assert record is not None
+                return {
+                    "status": "ChoiceRequired",
+                    "target_record": record.hex(),
+                    "team_changes": _path_names(conflicts.team),
+                    "private_changes": _path_names(conflicts.private),
+                    "conflicts": _path_names(conflicts.conflicts),
+                }
         staged = store.stage_restore(
             space,
             key=key,
@@ -690,14 +728,45 @@ def _restore_plan(
             {
                 "key_hex": key.hex(),
                 "retained_working_state": retained.working.hex(),
-                "target_state": prior.intent.materialization_state.hex(),
+                "target_state": retained.target.hex()
+                if carry is not None
+                else prior.intent.materialization_state.hex(),
             }
         )
         if paths:
             result["result_state"] = retained.target.hex()
+        if carry is not None:
+            from . import content
+            from .checkout_update import changed_paths
+
+            assert prior.intent.carry is not None
+            with reader._metadata._reader():
+                verifier = content.Verifier(reader._metadata._files.read_frame)
+                base, team, merged = map(
+                    verifier.snapshot_structure,
+                    (
+                        prior.intent.carry[0],
+                        prior.intent.materialization_state,
+                        retained.target,
+                    ),
+                )
+            result.update(
+                {
+                    "carried": True,
+                    "team_changes": _path_names(changed_paths(base, team)),
+                    "private_changes": _path_names(changed_paths(team, merged)),
+                    "comparison": compare_observed_states(
+                        reader, retained.working, retained.target, None, 50, ()
+                    ),
+                }
+            )
     if record is not None:
         result["target_record"] = record.hex()
     return result
+
+
+def _path_names(paths: tuple[tuple[bytes, ...], ...]) -> list[str]:
+    return [os.fsdecode(b"/".join(path)) for path in paths]
 
 
 def _restore_status(
@@ -751,6 +820,8 @@ def _restore_status(
             )
         status["plan"] = staged.identity.hex()
         status["retained_working_state"] = retained.working.hex()
+        if intent.carry is not None:
+            status["target_state"] = retained.target.hex()
         if operation.plan.paths:
             status["result_state"] = retained.target.hex()
     return status
@@ -1227,6 +1298,18 @@ def _write(
                 None,
                 record=args.record,
                 detailed=args.detailed,
+                carry=tuple(
+                    sorted(
+                        (ignore_path(os.fsencode(path)), private)
+                        for values, private in (
+                            (args.keep_team, False),
+                            (args.take_private, True),
+                        )
+                        for path in values
+                    )
+                )
+                if args.carry
+                else None,
             )
         case "update":
             return _restore(store, reader, space, key, args.confirm, update=True)
@@ -1518,6 +1601,14 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
             )
         if args.confirm is not None and args.key is None:
             parser.error("--confirm requires the original --key or --key-hex")
+        if args.confirm is not None and (
+            args.carry or args.keep_team or args.take_private
+        ):
+            parser.error(
+                "carry choices are part of the preview, not confirmation arguments"
+            )
+        if (args.keep_team or args.take_private) and not args.carry:
+            parser.error("file choices require an update --carry preview")
         if args.confirm is None:
             args.command = "update-plan"
     return args
@@ -1721,7 +1812,7 @@ def main(argv: list[str] | None = None) -> int:
                 for path in failure.paths
             )
             command = (
-                f"update {failure.record.hex()}"
+                f"update {failure.record.hex()}" + (" --carry" if failure.carry else "")
                 if failure.record is not None
                 else f"restore {target.sequence}"
             )

@@ -82,6 +82,38 @@ BEGIN SELECT RAISE(ABORT,'checkout update requires its completed exact Save'); E
 )
 _MEMBERS = _TABLES + _TRIGGERS
 
+_CARRY: Schema = (
+    (
+        "table",
+        "restore_update_carry",
+        "restore_update_carry",
+        """CREATE TABLE restore_update_carry(
+    intent BLOB PRIMARY KEY REFERENCES restore_update_intent(intent),
+    choices BLOB NOT NULL CHECK(length(choices) BETWEEN 1 AND 65536)
+) STRICT""",
+    ),
+    (
+        "trigger",
+        "restore_update_carry_scope",
+        "restore_update_carry",
+        """CREATE TRIGGER restore_update_carry_scope BEFORE INSERT ON restore_update_carry
+WHEN NOT EXISTS(SELECT 1 FROM restore_plan_intent i WHERE i.id=NEW.intent AND substr(i.wire,1,3)=x'910d05')
+BEGIN SELECT RAISE(ABORT,'carry requires a version-five checkout update'); END""",
+    ),
+    *(
+        (
+            "trigger",
+            f"restore_update_carry_no_{verb.lower()}",
+            "restore_update_carry",
+            (
+                f"CREATE TRIGGER restore_update_carry_no_{verb.lower()} BEFORE {verb} ON restore_update_carry\n"
+                "BEGIN SELECT RAISE(ABORT,'immutable checkout update choices'); END"
+            ),
+        )
+        for verb in ("UPDATE", "DELETE")
+    ),
+)
+
 _CHANGES = {
     "restore_retention_scope": (
         "(p.target_state=NEW.target OR EXISTS(SELECT 1 FROM restore_selection s WHERE s.intent=p.id))",
@@ -106,12 +138,38 @@ _CHANGES = {
     ),
 }
 
+_CARRY_CHANGES = {
+    "restore_update_intent_scope": (
+        "substr(i.wire,1,3)=x'900d04'",
+        "substr(i.wire,1,3) IN (x'900d04',x'910d05')",
+    ),
+    "restore_retention_scope": (
+        "AND u.snapshot=NEW.target AND NEW.working=NEW.baseline",
+        """AND ((u.snapshot=NEW.target AND NEW.working=NEW.baseline)
+                         OR EXISTS(SELECT 1 FROM restore_update_carry x WHERE x.intent=u.intent))""",
+    ),
+    "restore_update_result_scope": (
+        "AND w.next_seq=i.expected_next AND w.next_seq=NEW.save",
+        """AND w.next_seq=NEW.save
+      AND EXISTS(SELECT 1 FROM restore_prepared p WHERE p.operation=o.id
+                 AND w.next_seq=i.expected_next+(p.reserved_seq IS NOT NULL))""",
+    ),
+    "request_complete": (
+        "AND u.snapshot=OLD.snapshot",
+        """AND EXISTS(SELECT 1 FROM restore_staged s JOIN restore_retention h
+                          ON h.operation=s.operation AND h.key=s.capture_key
+                         WHERE s.operation=o.id AND h.target=OLD.snapshot)""",
+    ),
+}
 
-def _updated(rows: Schema, *, reverse: bool = False) -> Schema | None:
+
+def _updated(
+    rows: Schema, changes: dict[str, tuple[str, str]], *, reverse: bool = False
+) -> Schema | None:
     result = []
     changed = set()
     for kind, name, table, sql in rows:
-        change = _CHANGES.get(name)
+        change = changes.get(name)
         if change is not None:
             previous, replacement = change[::-1] if reverse else change
             if sql.count(previous) != 1:
@@ -119,19 +177,27 @@ def _updated(rows: Schema, *, reverse: bool = False) -> Schema | None:
             sql = sql.replace(previous, replacement)
             changed.add(name)
         result.append((kind, name, table, sql))
-    return tuple(result) if changed == _CHANGES.keys() else None
+    return tuple(result) if changed == changes.keys() else None
+
+
+def _without_extension(
+    rows: Schema, members: Schema, changes: dict[str, tuple[str, str]]
+) -> Schema:
+    if not all(item in rows for item in members):
+        return rows
+    members_removed = tuple(item for item in rows if item not in members)
+    previous = _updated(members_removed, changes, reverse=True)
+    return (
+        previous
+        if previous is not None and _updated(previous, changes) == members_removed
+        else rows
+    )
 
 
 @lru_cache(maxsize=16)
 def base_schema(rows: Schema) -> Schema:
-    if not all(item in rows for item in _MEMBERS):
-        return rows
-    members_removed = tuple(item for item in rows if item not in _MEMBERS)
-    previous = _updated(members_removed, reverse=True)
-    return (
-        previous
-        if previous is not None and _updated(previous) == members_removed
-        else rows
+    return _without_extension(
+        _without_extension(rows, _CARRY, _CARRY_CHANGES), _MEMBERS, _CHANGES
     )
 
 
@@ -144,25 +210,38 @@ def installed(db: sqlite3.Connection) -> bool:
     )
 
 
-def install(db: sqlite3.Connection) -> None:
+def install(db: sqlite3.Connection, *, carry: bool = False) -> None:
     from . import restore_selection_schema
 
-    if installed(db):
-        return
-    restore_selection_schema.install(db)
+    if not installed(db):
+        restore_selection_schema.install(db)
+        _install(db, _MEMBERS, _CHANGES)
+    if (
+        carry
+        and db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='restore_update_carry'"
+        ).fetchone()
+        is None
+    ):
+        _install(db, _CARRY, _CARRY_CHANGES)
+
+
+def _install(
+    db: sqlite3.Connection, members: Schema, changes: dict[str, tuple[str, str]]
+) -> None:
     rows = tuple(schema_rows(db))
-    replacement = _updated(rows)
+    replacement = _updated(rows, changes)
     if replacement is None or not any(
-        kind == "table" and name == "workflow_checkout" for kind, name, _, _ in rows
+        name == "workflow_checkout" for _, name, _, _ in rows
     ):
         raise ContentError(
             Code.UNSUPPORTED, "this Store does not support checkout updates"
         )
-    for _, _, _, sql in _MEMBERS:
+    for _, _, _, sql in members:
         db.execute(sql)
     for kind, name, _, sql in replacement:
-        if name in _CHANGES:
+        if name in changes:
             db.execute(f"DROP {kind} {name}")
             db.execute(sql)
-    if base_schema(tuple(schema_rows(db))) != rows:
+    if _without_extension(tuple(schema_rows(db)), members, changes) != rows:
         raise StoreError("InvalidStore", "checkout update schema extension differs")
