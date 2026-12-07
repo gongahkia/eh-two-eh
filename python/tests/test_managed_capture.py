@@ -310,6 +310,44 @@ def test_managed_save_rebuilds_a_missing_cached_chunk_under_the_same_request(
     assert tree[(b"retained",)].data == kept
 
 
+def test_managed_save_reuses_chunk_boundaries_and_checks_resolved_bytes(
+    space, monkeypatch
+):
+    store, path, work, _ = space
+    store.register_managed(SPACE)
+    asset = bytes(range(251)) * 1200
+    frames = {}
+    manifest = content.write_content(
+        (asset,), frames.__setitem__, expected_size=len(asset)
+    )
+    (work / "asset.bin").write_bytes(asset)
+    first = store.reconcile_managed(SPACE)
+    assert first.failure is None and first.last_capture is not None
+
+    def unexpected_walk(_):
+        pytest.fail("the retained manifest already proved its chunk boundaries")
+
+    (work / "notes").write_bytes(b"small edit")
+    with monkeypatch.context() as patch:
+        patch.setattr(content, "chunk_bytes", unexpected_walk)
+        second = store.reconcile_managed(SPACE)
+        assert second.failure is None and second.last_capture is not None
+        assert second.last_capture.parent == first.last_capture.identity
+
+    chunk, frame = next(
+        (oid, raw) for oid, raw in frames.items() if oid.raw != manifest.raw
+    )
+    stored = path / "objects" / chunk.hex()
+    stored.chmod(0o600)
+    stored.write_bytes(frame[:-1] + bytes([frame[-1] ^ 1]))
+    stored.chmod(0o400)
+    (work / "notes").write_bytes(b"another edit")
+    blocked = store.reconcile_managed(SPACE)
+    assert blocked.failure is not None and blocked.failure[0] == str(Code.INTEGRITY)
+    assert blocked.last_capture == second.last_capture
+    assert executor.rows(path, "SELECT count(*) FROM save") == [(2,)]
+
+
 @pytest.mark.parametrize(
     "failed_at", ("existing-object-synced", "existing-object-dir-synced")
 )

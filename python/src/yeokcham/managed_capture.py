@@ -379,6 +379,11 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
             and cached.state == current
             else {}
         )
+        # These exact manifests were verified before the previous observation
+        # was recorded. Publication still rechecks every chunk and full digest.
+        retained_manifests = {
+            captured.identity for captured in reusable.values() if captured.size > 65536
+        }
 
         def remember(capture: CaptureId, observed: ObservedDirectory) -> CaptureId:
             assert attachment is not None and observed._contents is not None
@@ -398,6 +403,7 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                 key=request_key,
                 reuse_existing=True,
                 observed_objects=observed.objects,
+                canonical_manifests=retained_manifests | observed._encoded_manifests,
             )
             return remember(result.capture, observed)
 
@@ -415,7 +421,9 @@ class ManagedCaptureStore(CopyOutRecoveryStore):
                     )
             else:
                 if expected.cursor is not None and current == observed.snapshot:
-                    metadata._verify(current)
+                    metadata._verify(
+                        current, retained_manifests | observed._encoded_manifests
+                    )
                     return remember(expected.cursor, observed)
                 key = os.urandom(32)
                 with metadata._transaction("managed-attempt") as db:
