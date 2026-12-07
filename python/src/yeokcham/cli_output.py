@@ -400,7 +400,7 @@ def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator
             yield label
             for path in paths:
                 yield from terminal.wrap(_safe(path), prefix="  ", continuation="  ")
-    if result["status"] == "ChoiceRequired":
+    if result.get("status") == "ChoiceRequired":
         yield "Repeat the update --carry preview with --keep-team PATH or"
         yield "--take-private PATH for each conflict."
         return
