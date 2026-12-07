@@ -14,7 +14,7 @@ from .detached_reclaim import plan_reclamation, reclaim_objects
 from .errors import Code, ContentError, require
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import StoredObjectId
-from .object_files import StoreError, checked_path
+from .object_files import StoreError
 from .private_store import _errors
 
 
@@ -178,7 +178,7 @@ def inspect(args: argparse.Namespace) -> dict[str, object]:
             "object_scan": None,
         }
         if args.destination is not None:
-            destination = checked_path(args.destination.absolute())
+            destination = args.destination.resolve()
             result["destination"] = str(destination)
             try:
                 result["destination_available_bytes"] = _free_bytes(

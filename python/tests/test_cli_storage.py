@@ -51,6 +51,9 @@ def test_storage_reports_near_full_and_rechecks_exact_unrooted_objects(
         )
     assert report["retained_saves"] == report["saves_without_active_receipt"] == 1
     assert report["object_scan"] is None
+    sibling = result(work, state_home, "backup", "storage", "--destination", "../..")
+    assert sibling["destination"] == str(tmp_path)
+    assert sibling["destination_available_bytes"] is not None
     assert (
         (
             result(
