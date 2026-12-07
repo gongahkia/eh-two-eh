@@ -1,13 +1,17 @@
 """Use an explicitly selected local OpenSSH signing capability."""
 
 import base64
+import ctypes
+import errno
 import hashlib
 import os
 import socket
 import struct
+import sys
 from pathlib import Path
 from time import monotonic
 
+from ._libc import checked, libc
 from .errors import Code, require
 from .signing_provider import ExternalEd25519Signer
 
@@ -27,6 +31,27 @@ def openssh_fingerprint(public_key: bytes) -> str:
     return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _peer_uid(agent: socket.socket) -> int:
+    if sys.platform == "linux":
+        peer = struct.Struct("3i")
+        _, peer_uid, _ = peer.unpack(
+            agent.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, peer.size)
+        )
+        return int(peer_uid)
+    if sys.platform == "darwin":
+        getpeereid = libc.getpeereid
+        identity = ctypes.c_uint32
+        getpeereid.argtypes = [
+            ctypes.c_int,
+            ctypes.POINTER(identity),
+            ctypes.POINTER(identity),
+        ]
+        uid, gid = identity(), identity()
+        checked(getpeereid(agent.fileno(), ctypes.byref(uid), ctypes.byref(gid)))
+        return uid.value
+    raise OSError(errno.ENOSYS, "signer peer credentials unavailable")
+
+
 def ssh_agent_signer(path: Path, public_key: bytes) -> ExternalEd25519Signer:
     """Sign raw Ed25519 messages over the local agent protocol."""
     require(path.is_absolute(), Code.INVALID_CONTENT, "signer socket must be absolute")
@@ -41,11 +66,11 @@ def ssh_agent_signer(path: Path, public_key: bytes) -> ExternalEd25519Signer:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as agent:
             agent.settimeout(30)
             agent.connect(str(path))
-            peer = struct.Struct("3i")
-            _, uid, _ = peer.unpack(
-                agent.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, peer.size)
+            require(
+                _peer_uid(agent) == os.geteuid(),
+                Code.UNAVAILABLE,
+                "signer socket peer owner",
             )
-            require(uid == os.geteuid(), Code.UNAVAILABLE, "signer socket peer owner")
             agent.sendall(_string(body))
 
             def read(size: int) -> bytes:

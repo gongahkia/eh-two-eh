@@ -1,6 +1,8 @@
 """Verify exact bytes returned by an externally held Ed25519 signer."""
 
 import ctypes
+import platform
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
@@ -12,15 +14,22 @@ _MAX_SIGNING_INPUT = 8 * 1024 * 1024 + 128
 
 @cache
 def _sodium() -> ctypes.CDLL:
+    if sys.platform == "darwin":
+        prefix = "/opt/homebrew" if platform.machine() == "arm64" else "/usr/local"
+        library = f"{prefix}/opt/libsodium/lib/libsodium.dylib"
+        install = f"Run brew install libsodium. Expected {library}."
+    else:
+        library = "libsodium.so.26"
+        install = "Install the libsodium build providing libsodium.so.26."
     try:
-        provider = ctypes.CDLL("libsodium.so.26")
+        provider = ctypes.CDLL(library)
         provider.sodium_init.argtypes = []
         provider.sodium_init.restype = ctypes.c_int
         verify = provider.crypto_sign_verify_detached
     except (OSError, AttributeError) as error:
         raise ContentError(
             Code.UNAVAILABLE,
-            "Ed25519 verifier unavailable. Install the libsodium build providing libsodium.so.26.",
+            f"Ed25519 verifier unavailable. {install}",
         ) from error
     require(
         provider.sodium_init() >= 0, Code.UNAVAILABLE, "Ed25519 verifier refused init"
