@@ -1,8 +1,9 @@
 # Fresh CLI startup for contextual reads
 
 On the qualified fixture, `status --recorded --json` median elapsed time
-fell 35% for one file and 36% for 10,000 files. The candidate still missed
-the 100 ms warm metadata target in both cases.
+fell 35% for one file and 36% for 10,000 files in the original fresh-process
+trial. The later [snapshot reuse measurements](#snapshot-reuse) report
+warm reads separately.
 [Foreground latency target](../D2_PYTHON_ARCHITECTURE_RFC.md#17-nonfunctional-goals-and-fair-evaluation)
 
 Contextual `status`, `history`, `history-verify`, `space-list` and `diff`
@@ -100,3 +101,62 @@ The generated console entry point matched the baseline JSON and human
 recorded-status output and both top-level help variants. Ruff, strict mypy
 and documentation link checks passed. The command-selective fixture was
 smoke-tested on one file for recorded status and history.
+
+## Snapshot reuse
+
+Status reads the private Save, restore ownership, managed activity, rebound
+attachment and accepted records from the same metadata image. A bounded
+history page reads its cursor and reference from the image supplying the
+page. Store admission checks the profile and contextual discovery verifies
+attachment ownership.
+Live status and diff observe working files independently and check a fresh
+metadata image for the Save, restore ownership and binding after observation.
+A regression test commits another Save during observation and confirms that
+status leaves working files unchecked with a stale-inspection reason.
+[Inspection implementation](../../../python/src/yeokcham/local_inspection.py)
+· [Contextual regression](../../../python/tests/test_contextual_cli.py)
+
+On Linux 7.3.6-11-omarchy, Btrfs with `noatime`, CPython 3.14.8, and
+SQLite 3.54.0, the baseline was `67ca393` and the candidate added the
+inspection changes in `58cbbc3`. Each warm workload ran 30 calls to
+`cli.main` after one untimed call in each version's pre-imported process
+on CPU 7. The timings include the parser, attachment discovery, Store
+admission and JSON rendering to memory. Both fixture sizes had one Save.
+The warm results matched across versions.
+
+| Fixture | Warm command | Baseline median / p95 | Candidate median / p95 |
+| --- | --- | ---: | ---: |
+| One file | `status --recorded` | 56.22 / 59.19 ms | 40.58 / 42.63 ms |
+| 10,000 files | `status --recorded` | 62.40 / 64.74 ms | 44.67 / 49.39 ms |
+| One file | `history --limit 50` | 61.27 / 64.96 ms | 33.78 / 35.12 ms |
+| 10,000 files | `history --limit 50` | 65.76 / 68.49 ms | 36.18 / 38.53 ms |
+
+Both versions met the warm targets for these fixtures. On the one-file
+fixture, the recorded status profile opened five metadata images on the
+baseline and three on the candidate. History went from six to three, live
+status from nine to four, and working diff from seven to four.
+
+The fresh CLI pairs used CPU 5, warmed bytecode and alternating version
+order. Each workload discarded its first pair and retained 20 pairs.
+Every sample matched the expected Save and, where relevant, the live
+working State. Recorded status and history also returned byte-identical
+JSON in separate parity checks for both sizes.
+
+| Fixture | Fresh command | Baseline median / p95 | Candidate median / p95 |
+| --- | --- | ---: | ---: |
+| One file | `status --recorded` | 0.690 / 0.704 s | 0.663 / 0.698 s |
+| 10,000 files | `status --recorded` | 0.629 / 0.691 s | 0.610 / 0.646 s |
+| One file | `history --limit 50` | 0.800 / 0.841 s | 0.766 / 0.799 s |
+| 10,000 files | `history --limit 50` | 0.619 / 0.646 s | 0.600 / 0.624 s |
+| One file | Live `status` | 0.760 / 0.884 s | 0.715 / 0.849 s |
+| One file | Working `diff`, edited | 0.722 / 0.774 s | 0.681 / 0.750 s |
+
+The p95 values use the nearest-rank statistic for each workload. Fresh
+command time includes Python and CLI startup. Live command time also
+includes scanning working files. These runs used the shared workstation
+while other work continued. The one-minute load average was 4.56 at the
+start, 5.65 after the one-file runs, and 3.93 at the end.
+
+The qualified contextual, restoration inspection, parser and attachment
+suites passed. The separate concurrent-Save test passed, as did the peer
+history checks, strict mypy, Ruff and documentation link checks.
