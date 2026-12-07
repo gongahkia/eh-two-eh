@@ -114,6 +114,38 @@ def installed_service_state(store: Path, repository: RepositoryId) -> str | None
     return None
 
 
+def _same_definition(path: Path, definition: bytes) -> bool:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd, "rb") as source:
+        private_stat(source.fileno(), directory=False)
+        return source.read(len(definition) + 1) == definition
+
+
+def _install_definition(path: Path, definition: bytes, active_state: str) -> None:
+    _private_directory(path.parent)
+    if _same_definition(path, definition):
+        return
+    with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        staged = Path(temp.name)
+        try:
+            temp.write(definition)
+            temp.flush()
+            os.fsync(temp.fileno())
+            # a retry after replacing the definition must never see the old runner active
+            if active_state not in ("inactive", "failed"):
+                _control("stop", path.name)
+            os.replace(staged, path)
+            with _fd(
+                os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+            ) as parent:
+                os.fsync(parent)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
 def manage(store: Path, repository: RepositoryId, action: str) -> dict[str, object]:
     path, config = unit(store, repository)
     with _fd(os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)) as directory:
@@ -121,22 +153,7 @@ def manage(store: Path, repository: RepositoryId, action: str) -> dict[str, obje
         fcntl.flock(directory, fcntl.LOCK_EX if action != "status" else fcntl.LOCK_SH)
         fields = _status(path)
         if action == "enable":
-            _private_directory(path.parent)
-            with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-                staged = Path(temp.name)
-                try:
-                    temp.write(config.encode())
-                    temp.flush()
-                    os.fsync(temp.fileno())
-                    os.replace(staged, path)
-                    with _fd(
-                        os.open(
-                            path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
-                        )
-                    ) as parent:
-                        os.fsync(parent)
-                finally:
-                    staged.unlink(missing_ok=True)
+            _install_definition(path, config.encode(), fields["ActiveState"])
             _control("daemon-reload")
             _control("enable", "--now", str(path))
             fields = _status(path)

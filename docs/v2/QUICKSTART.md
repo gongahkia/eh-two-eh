@@ -48,7 +48,14 @@ Save and other working changes in place.
 
 `status`, `history`, `diff`, and `restore` also work from a child
 directory. Use `--space ID` to explicitly choose another Space in the same
-repository. See `space-list` for IDs. On a systemd user session, run `yeokcham-v2 auto-saves enable` once in the project. It starts the supervisor now and at future logins for all registered Spaces in this repository. Check it with `yeokcham-v2 auto-saves status` and stop it with `yeokcham-v2 auto-saves disable`. Keep the CLI installation at its current path, or rerun enable after reinstalling.
+repository. See `space-list` for IDs. On a systemd user session, run `yeokcham-v2 auto-saves enable` once in the project. It starts the supervisor now and at future logins for all registered Spaces in this repository. Check it with `yeokcham-v2 auto-saves status` and stop it with `yeokcham-v2 auto-saves disable`.
+
+After installing in a different virtual environment, run the new executable's
+`auto-saves enable` in the project. It stops the current supervisor, replaces
+the unit and waits for the new supervisor to finish its initial check. Rerun
+the command if the switch is interrupted. For an in-place upgrade at the same
+path, stop Automatic Saves with `auto-saves disable` before reinstalling and
+run `auto-saves enable` afterward.
 
 To find earlier work without a Save number, use `history --path note.txt`.
 Name a milestone with `label before-review 1` and look it up later with

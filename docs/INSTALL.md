@@ -67,10 +67,12 @@ contents.
 ## Verify Automatic Saves after an upgrade
 
 From a managed project, run `yeokcham-v2 auto-saves enable` using the interpreter
-you intend to keep at login. If switching an already enabled service to the
-user-local environment, run `auto-saves disable` then `auto-saves enable` using
-that environment's CLI. After a system upgrade and reboot, log in and run
-`yeokcham-v2 doctor` and `yeokcham-v2 auto-saves status` using the same CLI.
+you intend to keep at login. To switch to a different virtual environment,
+run `auto-saves enable` from the new environment. If the service is running,
+the command stops it and starts it with the new interpreter. For an in-place
+upgrade at the same path, run `auto-saves disable` before reinstalling and
+`auto-saves enable` afterward. After a system upgrade and reboot, log in and
+run `yeokcham-v2 doctor` and `yeokcham-v2 auto-saves status` using the same CLI.
 Confirm the service is enabled and active. Edit a tracked file and check
 `yeokcham-v2 status --recorded` for the resulting Automatic Save.
 
