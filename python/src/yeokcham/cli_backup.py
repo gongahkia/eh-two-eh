@@ -127,7 +127,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     retire = operations.add_parser(
         "retire",
-        help="replace a local archive receipt with a newer verified full backup",
+        help="replace a local archive receipt with a newer full backup or Save ranges",
     )
     retire.add_argument(
         "--retire-manifest",
@@ -135,6 +135,14 @@ def configure(parser: argparse.ArgumentParser) -> None:
         required=True,
         metavar="OLD",
         help="exact manifest to retire from this Store's active backup coverage",
+    )
+    retire.add_argument(
+        "--also-replace-with",
+        action="append",
+        nargs=2,
+        default=[],
+        metavar=("RANGE_ARCHIVE", "MANIFEST"),
+        help="include another standalone range and its pinned manifest (repeatable)",
     )
     plan.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     for operation in (plan, create):
@@ -338,11 +346,15 @@ def _readback(
 
 
 def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
-    archive = checked_path(args.archive.absolute())
     key = checked_path(args.recovery_key.absolute())
+    return _archive_path(args.archive, key), key
+
+
+def _archive_path(path: Path, key: Path) -> Path:
+    archive = checked_path(path.absolute())
     if key in (archive, *archive.parents) or archive in key.parents:
         raise ValueError("keep the recovery key outside the archive directory")
-    return archive, key
+    return archive
 
 
 @contextmanager
@@ -1178,9 +1190,21 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         if args.backup_mode in ("track", "retire"):
             from . import cli_storage
 
-            return cli_storage.maintain_archive(
-                args, artifact, readback.catalog, readback.epoch_key
-            )
+            if args.backup_mode == "track":
+                return cli_storage.track_archive(args, artifact, readback.catalog)
+            replacements = [(artifact, readback.catalog, readback.epoch_key)]
+            for path, manifest in args.also_replace_with:
+                extra = stack.enter_context(
+                    open_archive(_archive_path(Path(path), key))
+                )
+                checked = _readback(
+                    extra,
+                    manifest=CiphertextId.from_hex(manifest),
+                    receipt_key=args.receipt_key,
+                    key_path=key,
+                )
+                replacements.append((extra, checked.catalog, checked.epoch_key))
+            return cli_storage.retire_archive(args, replacements)
         manifest = readback.catalog.base_manifest
         if args.base is not None and manifest is None:
             raise ValueError("this archive has no backup base")

@@ -100,7 +100,13 @@ def _storage_report(result: Fields, terminal: Terminal) -> Iterator[str]:
             yield "Dependency unknown. Resume this request or use backup track."
         if row["depending_requests"]:
             yield f"  Active backup requests depending on this archive: {row['depending_requests']}."
-        if row["replacement_generation"] is not None:
+        if "replacement_generations" in row:
+            requests = ", ".join(
+                f"#{generation}"
+                for generation in cast(list[int], row["replacement_generations"])
+            )
+            yield f"  Replaced by backup requests {requests}."
+        elif row["replacement_generation"] is not None:
             yield f"  Replaced by backup request #{row['replacement_generation']}."
     if result["next_before"] is not None:
         yield f"Use --before {result['next_before']} to see earlier requests."
@@ -1123,9 +1129,11 @@ def human(
                 else "Backup already retired locally."
             )
             yield from _identity("Retired manifest", result["manifest"], terminal)
-            yield from _identity(
-                "Replacement manifest", result["replacement_manifest"], terminal
-            )
+            for manifest in cast(
+                list[str],
+                result.get("replacement_manifests", [result["replacement_manifest"]]),
+            ):
+                yield from _identity("Replacement manifest", manifest, terminal)
             yield "Archive files stay in place."
         case "backup" if result["status"] == "BackupPlan":
             yield f"Planned archive includes {result['save_count']} retained private Saves."

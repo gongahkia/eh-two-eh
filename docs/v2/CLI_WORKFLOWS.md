@@ -1024,9 +1024,9 @@ that needs them. Purge removes the selected quarantined objects. Repeating
 the same command makes no additional changes. These operations preserve
 private Saves and objects still required by pending work or restore stages.
 
-To rotate a backup, create a newer full archive first. Run `backup track`
-and `backup retire` from a checkout in the Store that recorded the original
-receipts. Use
+To rotate a backup, first create a newer full archive or newer standalone
+Save ranges. Run `backup track` and `backup retire` from a checkout in the
+Store that recorded the original receipts. Use
 `backup track ARCHIVE --manifest MANIFEST --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY`
 to learn the base of older verified backups whose dependencies are unknown.
 The original Store receipt authenticates the recorded manifest.
@@ -1034,11 +1034,22 @@ The original Store receipt authenticates the recorded manifest.
 ```sh
 yeokcham-v2 backup retire NEW_FULL_ARCHIVE --manifest NEW_MANIFEST \
   --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --retire-manifest OLD_MANIFEST
+yeokcham-v2 backup retire RANGE_1 --manifest RANGE_1_MANIFEST \
+  --also-replace-with RANGE_2 RANGE_2_MANIFEST \
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --retire-manifest OLD_MANIFEST
 ```
 
-Retirement verifies the replacement and checks that it covers every Save
-from the old archive. It refuses when an active request may still need the
-old archive. Resolve unknown dependencies first and retire dependent
-incrementals before their base. Retired manifests stop counting toward
-local coverage and can still be used for exact recovery. Archive directories
-stay in place. Dependencies held in other Stores remain with those operators.
+A single range uses the first command form. Repeat `--also-replace-with`
+when several ranges are needed, including ranges from different Spaces.
+Use the same receipt key and offline key for all replacements in the
+command. Retirement reads back each replacement and checks that the set
+covers every exact Save in the old archive. Retry with the original set.
+Ranges provide selective Save recovery. Keep a full archive for shared
+history, restore and copy-out operations, pending Saves, other recovery
+roots outside completed Saves, or whole-Store installation.
+
+Retirement refuses when an active request may still need the old archive.
+Resolve unknown dependencies first and retire dependent incrementals before
+their base. Retired manifests stop counting toward local coverage and can
+still be used for recovery. Archive directories stay in place. Dependencies
+held in other Stores remain with those operators.

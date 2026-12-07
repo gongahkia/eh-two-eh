@@ -6,9 +6,10 @@ import sqlite3
 from itertools import islice
 from pathlib import Path
 
-from . import archive_lifecycle
+from . import archive_lifecycle, archive_range
 from .archive_artifact import ArchiveArtifact
 from .archive_coverage import ArchiveCatalog, CiphertextId
+from .archive_image import archive_image
 from .archive_receipt import verify_completed_history_coverage
 from .detached_reclaim import plan_reclamation, reclaim_objects
 from .errors import Code, ContentError, require
@@ -84,8 +85,19 @@ def _backup_rows(
              ORDER BY r.generation DESC LIMIT ?""",
         (before, before, limit),
     )
-    return [
-        {
+    result = []
+    for (
+        generation,
+        key,
+        saves,
+        manifest,
+        verified,
+        dependency,
+        base,
+        replacement,
+        dependents,
+    ) in rows:
+        row: dict[str, object] = {
             "generation": generation,
             "key_hex": key.hex(),
             "saves": saves,
@@ -104,8 +116,14 @@ def _backup_rows(
             "depending_requests": dependents,
             "replacement_generation": replacement,
         }
-        for generation, key, saves, manifest, verified, dependency, base, replacement, dependents in rows
-    ]
+        if replacement is not None:
+            replacements = archive_lifecycle.replacements_for(
+                db, generation, replacement
+            )
+            if len(replacements) > 1:
+                row["replacement_generations"] = list(replacements)
+        result.append(row)
+    return result
 
 
 def _objects(
@@ -223,11 +241,10 @@ def _reclaim(
         }
 
 
-def maintain_archive(
+def track_archive(
     args: argparse.Namespace,
     artifact: ArchiveArtifact,
     catalog: ArchiveCatalog,
-    epoch_key: bytes,
 ) -> dict[str, object]:
     completion = artifact.completion
     require(
@@ -237,64 +254,128 @@ def maintain_archive(
     )
     with GovernedWorkflowStore.open(args.store, args.repository) as store:
         metadata = store._metadata
-        if args.backup_mode == "track":
-            base = catalog.base_manifest
-            with metadata._reader(), metadata._transaction("archive-track") as db:
-                _require_local_receipt(db, artifact, args.receipt_key)
-                recorded = archive_lifecycle.remember_dependency(
-                    db, completion.generation, None if base is None else base.raw
-                )
-            return {
-                "status": "ArchiveTracked",
-                "manifest": completion.manifest.hex(),
-                "base_manifest": None if base is None else base.hex(),
-                "recorded": recorded,
-            }
-
-        require(
-            catalog.version == 3 and catalog.base_manifest is None,
-            Code.INVALID_CONTENT,
-            "Replacement must be a full segmented archive. Use backup create without --base.",
-        )
-        retired: CiphertextId = args.retire_manifest
-        with metadata._reader(), metadata._connection() as db:
+        base = catalog.base_manifest
+        with metadata._reader(), metadata._transaction("archive-track") as db:
             _require_local_receipt(db, artifact, args.receipt_key)
+            recorded = archive_lifecycle.remember_dependency(
+                db, completion.generation, None if base is None else base.raw
+            )
+    return {
+        "status": "ArchiveTracked",
+        "manifest": completion.manifest.hex(),
+        "base_manifest": None if base is None else base.hex(),
+        "recorded": recorded,
+    }
+
+
+def retire_archive(
+    args: argparse.Namespace,
+    candidates: list[tuple[ArchiveArtifact, ArchiveCatalog, bytes]],
+) -> dict[str, object]:
+    candidates.sort(key=lambda candidate: candidate[0].completion.generation)
+    ranges = all(
+        catalog.version == archive_range.CATALOG_VERSION for _, catalog, _ in candidates
+    )
+    for artifact, catalog, _ in candidates:
+        require(
+            catalog.base_manifest is None
+            and (ranges or (len(candidates) == 1 and catalog.version == 3)),
+            Code.INVALID_CONTENT,
+            "Supply a full segmented replacement or standalone Save ranges. "
+            "Create replacements without --base.",
+        )
+        require(
+            artifact.completion.scope.repository == args.repository,
+            Code.INTEGRITY,
+            "Backup names a different repository.",
+        )
+
+    retired: CiphertextId = args.retire_manifest
+    replacements = tuple(
+        artifact.completion.generation for artifact, _, _ in candidates
+    )
+    with GovernedWorkflowStore.open(args.store, args.repository) as store:
+        metadata = store._metadata
+        with metadata._reader(), metadata._connection() as db:
+            db.execute("BEGIN")
+            for artifact, _, _ in candidates:
+                _require_local_receipt(db, artifact, args.receipt_key)
             old = db.execute(
-                """SELECT u.generation FROM archive_upload u
-                     JOIN archive_receipt c USING(generation) WHERE u.manifest=?""",
+                """SELECT generation,r.key FROM archive_upload u
+                     JOIN archive_receipt c USING(generation)
+                     JOIN archive_request r USING(generation) WHERE u.manifest=?""",
                 (retired.raw,),
             ).fetchall()
             if len(old) != 1:
                 raise ContentError(
                     Code.UNAVAILABLE, "No unique verified archive to retire."
                 )
-            selection = (int(old[0][0]), retired.raw, completion.generation)
+            generation, old_key = old[0]
+            selection = (int(generation), retired.raw, replacements)
             needed = archive_lifecycle.check_retirement(db, *selection)
         changed = False
         if needed:
-            verify_completed_history_coverage(
-                expected_completion=completion,
-                trusted_receipt_key=args.receipt_key,
-                signature=artifact.signature,
-                key=epoch_key,
-                expected=catalog.history,
-                encrypted_manifest=artifact.encrypted_manifest,
-                read=artifact.read,
-            )
+            if ranges:
+                _require_save_only(store, old_key)
+            for artifact, catalog, epoch_key in candidates:
+                verify_completed_history_coverage(
+                    expected_completion=artifact.completion,
+                    trusted_receipt_key=args.receipt_key,
+                    signature=artifact.signature,
+                    key=epoch_key,
+                    expected=catalog.history,
+                    encrypted_manifest=artifact.encrypted_manifest,
+                    read=artifact.read,
+                )
             with (
                 _errors(),
                 metadata._files.locked("publication", exclusive=True),
                 metadata._transaction("archive-retire") as db,
             ):
-                _require_local_receipt(db, artifact, args.receipt_key)
-                archive_lifecycle.remember_dependency(db, completion.generation, None)
+                for artifact, _, _ in candidates:
+                    _require_local_receipt(db, artifact, args.receipt_key)
                 changed = archive_lifecycle.retire(db, *selection)
-        return {
-            "status": "ArchiveRetired",
-            "manifest": retired.hex(),
-            "replacement_manifest": completion.manifest.hex(),
-            "recorded": changed,
-        }
+    manifests = [artifact.completion.manifest.hex() for artifact, _, _ in candidates]
+    return {
+        "status": "ArchiveRetired",
+        "manifest": retired.hex(),
+        "replacement_manifest": manifests[0],
+        **({"replacement_manifests": manifests} if len(manifests) > 1 else {}),
+        "recorded": changed,
+    }
+
+
+def _require_save_only(store: GovernedWorkflowStore, key: bytes) -> None:
+    # Inspect the frozen scope of the receipt being retired. Work performed
+    # since it was issued cannot add recovery obligations to that receipt.
+    image = store.read_archive_image(key)
+    if archive_range.is_range(image):
+        return
+    with archive_image(image, store._metadata.repository) as (db, _):
+        outside_saves = db.execute(
+            """SELECT
+               EXISTS(SELECT 1 FROM workflow_authority)
+               OR EXISTS(SELECT 1 FROM workflow_basis)
+               OR EXISTS(SELECT 1 FROM workflow_candidate)
+               OR EXISTS(SELECT 1 FROM workflow_outbox)
+               OR EXISTS(SELECT 1 FROM restore_draft)
+               OR EXISTS(SELECT 1 FROM restore_plan_intent)
+               OR EXISTS(SELECT 1 FROM restore_operation)
+               OR EXISTS(SELECT 1 FROM copy_out_plan)
+               OR EXISTS(SELECT 1 FROM save_request WHERE state='pending')
+               OR EXISTS(
+                   SELECT snapshot FROM root
+                   UNION SELECT state FROM attachment_claim
+                   UNION SELECT snapshot FROM archive_save_pin
+                   EXCEPT SELECT snapshot FROM save
+               )"""
+        ).fetchone()[0]
+    require(
+        not outside_saves,
+        Code.UNAVAILABLE,
+        "Save ranges cannot replace this archive's shared history, operation data "
+        "or other recovery roots outside completed Saves. Keep a full archive.",
+    )
 
 
 def _require_local_receipt(
