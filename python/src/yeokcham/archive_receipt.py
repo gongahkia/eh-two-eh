@@ -1,6 +1,6 @@
 """Verify isolated archive completion receipts before authenticated readback."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from . import codec
@@ -8,7 +8,11 @@ from .archive_coverage import (
     ArchiveHistory,
     CiphertextId,
     VerifiedHistoryCoverage,
+    _read_manifest,
     _verified_objects,
+    archived_object_reader,
+    read_archive_metadata,
+    verify_archived_saves,
     verify_history_coverage,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
@@ -91,18 +95,18 @@ def recover_archived_save(
     read: Callable[[CiphertextId], bytes | None],
 ) -> SnapshotPacket:
     """Recover one exact Save using a pinned receipt and a separately held key."""
-    coverage, objects, _ = recover_archive_objects(
-        expected_completion=expected_completion,
-        trusted_receipt_key=trusted_receipt_key,
-        signature=signature,
-        recovery_key=recovery_key,
-        wrapped_key=wrapped_key,
-        expected=expected,
-        encrypted_manifest=encrypted_manifest,
-        read=read,
+    scope, key = _unseal_receipt(
+        expected_completion, trusted_receipt_key, signature, recovery_key, wrapped_key
+    )
+    manifest = expected_completion.manifest
+    catalog = _read_manifest(scope, key, manifest, encrypted_manifest, read)
+    require(
+        catalog.history == expected,
+        Code.INTEGRITY,
+        "archive history differs from exact backup",
     )
     selected = next(
-        (saved for saved in coverage.history.saves if saved.capture == capture), None
+        (saved for saved in expected.saves if saved.capture == capture), None
     )
     require(
         selected is not None,
@@ -110,6 +114,23 @@ def recover_archived_save(
         "exact Save absent from completed archive",
     )
     assert selected is not None
+    if catalog.version == 3:
+        # The receipt pins the catalog and metadata. Verify only the closure
+        # of this exact Save, keeping recovery independent of other segments.
+        image = read_archive_metadata(scope, key, catalog, read)
+        with archive_image(image, scope.repository) as (db, _):
+            verify_archived_saves(db, expected)
+        return freeze_snapshot(
+            selected.state, archived_object_reader(scope, key, catalog, read).get
+        )
+    _, objects, _ = _verified_objects(
+        scope=scope,
+        key=key,
+        expected=expected,
+        acknowledged_manifest=manifest,
+        encrypted_manifest=encrypted_manifest,
+        read=read,
+    )
     return freeze_snapshot(selected.state, objects.get)
 
 
@@ -162,12 +183,10 @@ def recover_archive_objects(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
-) -> tuple[VerifiedHistoryCoverage, dict[StoredObjectId, bytes], bytes]:
+) -> tuple[VerifiedHistoryCoverage, Mapping[StoredObjectId, bytes], bytes]:
     """Recover authenticated metadata and immutable objects without installing a store."""
-    verify_ed25519(trusted_receipt_key, expected_completion.signing_bytes(), signature)
-    scope = expected_completion.scope
-    key = recover_epoch_key(
-        replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, wrapped_key
+    scope, key = _unseal_receipt(
+        expected_completion, trusted_receipt_key, signature, recovery_key, wrapped_key
     )
     return _verified_objects(
         scope=scope,
@@ -176,4 +195,18 @@ def recover_archive_objects(
         acknowledged_manifest=expected_completion.manifest,
         encrypted_manifest=encrypted_manifest,
         read=read,
+    )
+
+
+def _unseal_receipt(
+    expected: ArchiveCompletion,
+    public_key: bytes,
+    signature: bytes,
+    recovery_key: bytes,
+    wrapped_key: bytes,
+) -> tuple[ArchiveScope, bytes]:
+    verify_ed25519(public_key, expected.signing_bytes(), signature)
+    scope = expected.scope
+    return scope, recover_epoch_key(
+        replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY), recovery_key, wrapped_key
     )

@@ -2,10 +2,11 @@
 
 import hashlib
 import sqlite3
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 
-from . import codec, content
+from . import archive_limits, codec, content
 from .archive_crypto import ArchiveBlobKind, ArchiveScope, open_archive_blob
 from .archive_image import archive_image
 from .errors import Code, ContentError, require
@@ -20,8 +21,8 @@ from .identities import (
 )
 from .retained_roots import retained_roots
 
-_MAX_SAVES = 4096
-_MAX_OBJECTS = 32768
+_MAX_SAVES = archive_limits.LEGACY_SAVES
+_MAX_OBJECTS = archive_limits.LEGACY_OBJECTS
 _MAX_READ_BYTES = 512 * 1024 * 1024
 _MAX_READS = 1_000_000
 
@@ -53,14 +54,31 @@ class VerifiedHistoryCoverage:
     objects: int
 
 
+@dataclass(frozen=True)
+class ArchiveCatalog:
+    version: int
+    history: ArchiveHistory
+    metadata: tuple[CiphertextId, ...]
+    metadata_size: int | None
+    objects: dict[StoredObjectId, CiphertextId]
+
+
+@dataclass(frozen=True)
+class ArchiveFootprint:
+    objects: int
+    unique_bytes: int
+
+
 def _identity(value: codec.Value) -> bytes:
     if type(value) is not bytes or len(value) != 32:
         raise ContentError(Code.INVALID_CONTENT, "invalid archive identity")
     return value
 
 
-def _history(data: codec.Value, digest: MetadataDigest) -> ArchiveHistory:
-    if type(data) is not list or len(data) > _MAX_SAVES:
+def _history(
+    data: codec.Value, digest: MetadataDigest, *, limit: int = _MAX_SAVES
+) -> ArchiveHistory:
+    if type(data) is not list or len(data) > limit:
         raise ContentError(Code.RESOURCE_LIMIT, "archive Save inventory limit")
     saves = []
     last = (b"", -1)
@@ -87,15 +105,17 @@ def _history(data: codec.Value, digest: MetadataDigest) -> ArchiveHistory:
     return ArchiveHistory(digest, tuple(saves))
 
 
-def _objects(data: codec.Value) -> dict[StoredObjectId, CiphertextId]:
-    if type(data) is not list or len(data) > _MAX_OBJECTS:
+def _objects(
+    data: codec.Value, *, limit: int = _MAX_OBJECTS
+) -> dict[StoredObjectId, CiphertextId]:
+    if type(data) is not list or len(data) > limit:
         raise ContentError(Code.RESOURCE_LIMIT, "archive object inventory limit")
     result = {}
     before = b""
     for row in data:
         if type(row) is not list or len(row) != 2:
             raise ContentError(Code.INVALID_CONTENT, "invalid archive object inventory")
-        raw, ciphertext = map(_identity, row)
+        raw, ciphertext = map(_identity, content.array(row, 2))
         require(raw > before, Code.INVALID_CONTENT, "archive object inventory order")
         before = raw
         result[StoredObjectId(raw)] = CiphertextId(ciphertext)
@@ -105,7 +125,7 @@ def _objects(data: codec.Value) -> dict[StoredObjectId, CiphertextId]:
 def verify_archived_saves(db: sqlite3.Connection, history: ArchiveHistory) -> None:
     rows = db.execute(
         "SELECT space,seq,snapshot FROM save ORDER BY space,seq LIMIT ?",
-        (_MAX_SAVES + 1,),
+        (len(history.saves) + 1,),
     ).fetchall()
     require(
         rows
@@ -166,6 +186,64 @@ def _collect_objects(
     return verified
 
 
+def walk_segmented_objects(
+    roots: tuple[SnapshotId | ContentId, ...],
+    fetch: Callable[[StoredObjectId], bytes | None],
+    visit: Callable[[StoredObjectId, bytes], None],
+) -> tuple[ArchiveFootprint, set[StoredObjectId]]:
+    """Verify retained roots, visiting each immutable frame once with bounded memory."""
+    seen: set[StoredObjectId] = set()
+    cache: OrderedDict[StoredObjectId, bytes] = OrderedDict()
+    cache_bytes = reads = read_bytes = unique_bytes = 0
+
+    def resolve(identity: StoredObjectId) -> bytes | None:
+        nonlocal cache_bytes, reads, read_bytes, unique_bytes
+        reads += 1
+        require(
+            reads <= archive_limits.CLOSURE_READS,
+            Code.RESOURCE_LIMIT,
+            "archive closure read limit",
+        )
+        data = cache.get(identity)
+        if data is None:
+            data = fetch(identity)
+            if data is None:
+                return None
+            cache[identity] = data
+            cache_bytes += len(data)
+            while cache_bytes > 16 * 1024 * 1024:
+                cache_bytes -= len(cache.popitem(last=False)[1])
+        else:
+            cache.move_to_end(identity)
+        read_bytes += len(data)
+        require(
+            read_bytes <= archive_limits.CLOSURE_BYTES,
+            Code.RESOURCE_LIMIT,
+            "archive closure byte limit",
+        )
+        if identity not in seen:
+            unique_bytes += len(data)
+            require(
+                unique_bytes <= archive_limits.OBJECT_BYTES
+                and len(seen) < archive_limits.OBJECTS,
+                Code.RESOURCE_LIMIT,
+                "segmented archive object inventory budget",
+            )
+            # Check the address before making any frame reusable on interruption.
+            codec.unpack(data, identity)
+            visit(identity, data)
+            seen.add(identity)
+        return data
+
+    verifier = content.Verifier(resolve)
+    for root in roots:
+        if isinstance(root, SnapshotId):
+            verifier.verify_snapshot(root)
+        else:
+            verifier.content(root, max_bytes=0)
+    return ArchiveFootprint(len(seen), unique_bytes), seen
+
+
 def verify_history_coverage(
     *,
     scope: ArchiveScope,
@@ -192,7 +270,8 @@ def _read_manifest(
     key: bytes,
     identity: CiphertextId,
     encrypted: bytes,
-) -> tuple[int, ArchiveHistory, CiphertextId, dict[StoredObjectId, CiphertextId]]:
+    read: Callable[[CiphertextId], bytes | None],
+) -> ArchiveCatalog:
     require(
         len(encrypted) <= 8 * 1024 * 1024 + 512,
         Code.RESOURCE_LIMIT,
@@ -212,9 +291,82 @@ def _read_manifest(
         raise ContentError(Code.INVALID_ENCODING, "invalid private history manifest")
     version, digest, metadata_ref, saves, objects = manifest
     assert type(version) is int
+    if version == 3:
+        size, segments = content.array(metadata_ref, 2)
+        require(
+            type(size) is int and 0 < size <= archive_limits.IMAGE_BYTES,
+            Code.RESOURCE_LIMIT,
+            "archive metadata size",
+        )
+        assert isinstance(size, int)
+        require(
+            isinstance(segments, list)
+            and len(segments)
+            == (size + archive_limits.SEGMENT_BYTES - 1)
+            // archive_limits.SEGMENT_BYTES,
+            Code.INVALID_CONTENT,
+            "archive metadata segment count differs",
+        )
+        assert isinstance(segments, list)
+        return ArchiveCatalog(
+            version,
+            _history(
+                _read_pages(scope, key, saves, archive_limits.SAVES, read),
+                MetadataDigest(_identity(digest)),
+                limit=archive_limits.SAVES,
+            ),
+            tuple(CiphertextId(_identity(ref)) for ref in segments),
+            size,
+            _objects(
+                _read_pages(scope, key, objects, archive_limits.OBJECTS, read),
+                limit=archive_limits.OBJECTS,
+            ),
+        )
+
     require(version in (1, 2), Code.UNSUPPORTED, "private history manifest version")
     history = _history(saves, MetadataDigest(_identity(digest)))
-    return version, history, CiphertextId(_identity(metadata_ref)), _objects(objects)
+    return ArchiveCatalog(
+        version,
+        history,
+        (CiphertextId(_identity(metadata_ref)),),
+        None,
+        _objects(objects),
+    )
+
+
+def _read_pages(
+    scope: ArchiveScope,
+    key: bytes,
+    refs: codec.Value,
+    limit: int,
+    read: Callable[[CiphertextId], bytes | None],
+) -> list[codec.Value]:
+    require(
+        isinstance(refs, list)
+        and len(refs)
+        <= (limit + archive_limits.PAGE_ROWS - 1) // archive_limits.PAGE_ROWS,
+        Code.RESOURCE_LIMIT,
+        "archive catalog page limit",
+    )
+    assert isinstance(refs, list)
+    rows: list[codec.Value] = []
+    for offset, ref in enumerate(refs):
+        page = codec.decode(
+            _open_ciphertext(
+                scope, key, ArchiveBlobKind.INDEX, CiphertextId(_identity(ref)), read
+            ),
+            max_items=1 + 4 * archive_limits.PAGE_ROWS,
+            max_depth=3,
+        )
+        minimum = 1 if offset == len(refs) - 1 else archive_limits.PAGE_ROWS
+        require(
+            isinstance(page, list) and minimum <= len(page) <= archive_limits.PAGE_ROWS,
+            Code.NONCANONICAL,
+            "archive catalog page size",
+        )
+        assert isinstance(page, list)
+        rows.extend(page)
+    return rows
 
 
 def _open_ciphertext(
@@ -246,17 +398,73 @@ def _open_ciphertext(
 def read_archive_metadata(
     scope: ArchiveScope,
     key: bytes,
-    identity: CiphertextId,
-    history: ArchiveHistory,
+    catalog: ArchiveCatalog,
     read: Callable[[CiphertextId], bytes | None],
 ) -> bytes:
-    metadata = _open_ciphertext(scope, key, ArchiveBlobKind.INDEX, identity, read)
+    pieces: list[bytes] = []
+    for offset, identity in enumerate(catalog.metadata):
+        piece = _open_ciphertext(scope, key, ArchiveBlobKind.INDEX, identity, read)
+        if catalog.metadata_size is not None:
+            size = min(
+                archive_limits.SEGMENT_BYTES,
+                catalog.metadata_size - offset * archive_limits.SEGMENT_BYTES,
+            )
+            require(
+                len(piece) == size,
+                Code.INTEGRITY,
+                "archive metadata segment size differs",
+            )
+        pieces.append(piece)
+    metadata = b"".join(pieces)
     require(
-        hashlib.sha256(metadata).digest() == history.metadata_digest.raw,
+        hashlib.sha256(metadata).digest() == catalog.history.metadata_digest.raw,
         Code.INTEGRITY,
         "archive metadata differs from completed backup",
     )
     return metadata
+
+
+class SegmentedObjects(Mapping[StoredObjectId, bytes]):
+    def __init__(
+        self,
+        refs: dict[StoredObjectId, CiphertextId],
+        fetch: Callable[[StoredObjectId], bytes | None],
+    ):
+        self.refs = refs
+        self.fetch = fetch
+
+    def __getitem__(self, identity: StoredObjectId) -> bytes:
+        if identity not in self.refs:
+            raise KeyError(identity)
+        data = self.fetch(identity)
+        if data is None:
+            raise ContentError(
+                Code.UNAVAILABLE, f"missing archived object {identity.hex()}"
+            )
+        return data
+
+    def __len__(self) -> int:
+        return len(self.refs)
+
+    def __iter__(self) -> Iterator[StoredObjectId]:
+        return iter(self.refs)
+
+
+def archived_object_reader(
+    scope: ArchiveScope,
+    key: bytes,
+    catalog: ArchiveCatalog,
+    read: Callable[[CiphertextId], bytes | None],
+) -> SegmentedObjects:
+    def fetch(identity: StoredObjectId) -> bytes | None:
+        ref = catalog.objects.get(identity)
+        return (
+            None
+            if ref is None
+            else _open_ciphertext(scope, key, ArchiveBlobKind.OBJECT, ref, read)
+        )
+
+    return SegmentedObjects(catalog.objects, fetch)
 
 
 def _verified_objects(
@@ -267,7 +475,7 @@ def _verified_objects(
     acknowledged_manifest: CiphertextId,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
-) -> tuple[VerifiedHistoryCoverage, dict[StoredObjectId, bytes], bytes]:
+) -> tuple[VerifiedHistoryCoverage, Mapping[StoredObjectId, bytes], bytes]:
     if (
         type(scope) is not ArchiveScope
         or scope.kind is not ArchiveBlobKind.MANIFEST
@@ -276,31 +484,31 @@ def _verified_objects(
         or type(encrypted_manifest) is not bytes
     ):
         raise TypeError("exact archive history and acknowledged manifest required")
-    version, history, metadata_ref, inventory = _read_manifest(
-        scope, key, acknowledged_manifest, encrypted_manifest
+    catalog = _read_manifest(
+        scope, key, acknowledged_manifest, encrypted_manifest, read
     )
+    history, inventory = catalog.history, catalog.objects
     require(
         history == expected, Code.INTEGRITY, "archive history differs from exact backup"
     )
 
-    metadata = read_archive_metadata(scope, key, metadata_ref, history, read)
-
-    def fetch(identity: StoredObjectId) -> bytes | None:
-        ref = inventory.get(identity)
-        return (
-            None
-            if ref is None
-            else _open_ciphertext(scope, key, ArchiveBlobKind.OBJECT, ref, read)
-        )
+    metadata = read_archive_metadata(scope, key, catalog, read)
 
     roots: tuple[SnapshotId | ContentId, ...] = (
         tuple(dict.fromkeys(save.state for save in history.saves))
-        if version == 1
+        if catalog.version == 1
         else _managed_roots(metadata, scope.repository, history)
     )
-    verified = _collect_objects(roots, fetch)
+    reader = archived_object_reader(scope, key, catalog, read)
+    verified: Mapping[StoredObjectId, bytes]
+    if catalog.version == 3:
+        _, seen = walk_segmented_objects(roots, reader.get, lambda *_: None)
+        verified = reader
+    else:
+        verified = _collect_objects(roots, reader.get)
+        seen = set(verified)
     require(
-        verified.keys() == inventory.keys(),
+        seen == inventory.keys(),
         Code.INVALID_CONTENT,
         "archive inventory contains unrelated objects",
     )

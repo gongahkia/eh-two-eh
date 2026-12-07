@@ -2,7 +2,7 @@
 
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -48,7 +48,7 @@ def _read_backup(
     epoch_key: bytes,
     manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
-) -> tuple[CiphertextId, dict[StoredObjectId, bytes], bytes]:
+) -> tuple[CiphertextId, Mapping[StoredObjectId, bytes], bytes]:
     metadata = store._metadata
     with metadata._reader(), metadata._connection() as db:
         prior = _load(db, metadata.repository, key)

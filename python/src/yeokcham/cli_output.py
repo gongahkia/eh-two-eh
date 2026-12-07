@@ -882,6 +882,24 @@ def human(
             yield from _identity("User service", result["service"], terminal)
         case "backup" if result["status"] == "ArchiveInventory":
             yield from _archive_inventory(result, terminal)
+        case "backup" if result["status"] == "BackupPlan":
+            yield f"Planned archive includes {result['save_count']} retained private Saves."
+            yield f"Saves without a recorded verified backup: {result['unprotected']}."
+            for row in _rows(result["planned_spaces"]):
+                yield from _identity("Space", row["space"], terminal)
+                yield f"  {row['count']} Saves, #{row['first']} through #{row['last']}."
+            if result["objects"] is not None:
+                yield from terminal.wrap(
+                    f"Verified closure: {cast(int, result['objects']):,} unique objects, "
+                    f"{cast(int, result['object_bytes']):,} canonical bytes."
+                )
+            if result["blocked"] is not None:
+                yield from terminal.wrap(
+                    "Backup would be blocked. " + _safe(result["blocked"])
+                )
+            else:
+                yield "Run backup create to freeze and verify an archive."
+            yield "This preview does not create an archive or cover unsaved edits."
         case "backup" if result["status"] == "Recovered history":
             yield f"Recovered {len(cast(list[str], result['saves']))} private Saves."
             for reference in cast(list[str], result["current"]):

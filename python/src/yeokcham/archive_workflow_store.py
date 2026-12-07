@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
+from . import archive_limits, content
 from . import archive_workflow_schema as schema
-from . import content
 from .archive_coverage import (
     ArchivedSave,
     ArchiveHistory,
@@ -35,7 +35,7 @@ from .private_store import _key
 from .reference_workflow_store import ReferenceWorkflowStore
 from .reference_workflow_store import _Metadata as _ReferenceMetadata
 
-_IMAGE_LIMIT = 8 * 1024 * 1024
+_IMAGE_LIMIT = archive_limits.IMAGE_BYTES
 
 
 class _Metadata(_ReferenceMetadata):
@@ -43,6 +43,42 @@ class _Metadata(_ReferenceMetadata):
     _marker_prefix = schema.MARKER
     _expected_schema = staticmethod(schema.expected_schema)
     _install_schema = staticmethod(schema.install)
+
+    def _known_schema(self, rows: tuple[tuple[str, str, str, str], ...]) -> bool:
+        return super()._known_schema(schema.base_schema(rows))
+
+
+def _extend_archive_tables(db: sqlite3.Connection) -> None:
+    # Rebuild the four related tables in foreign-key order, preserving every row.
+    tables = (
+        "archive_request",
+        "archive_save_pin",
+        "archive_upload",
+        "archive_receipt",
+    )
+    definitions = {
+        name: sql
+        for name, sql in db.execute(
+            "SELECT name,sql FROM sqlite_schema WHERE name LIKE 'archive_%'"
+        )
+    }
+    request = definitions["archive_request"]
+    if request == schema.segmented_row("archive_request", request):
+        return
+    for table in reversed(tables):
+        db.execute(f"CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}")
+        db.execute(f"DROP TABLE {table}")
+    for table in tables:
+        db.execute(schema.segmented_row(table, definitions[table]))
+        db.execute(f"INSERT INTO {table} SELECT * FROM saved_{table}")
+        db.execute(f"DROP TABLE temp.saved_{table}")
+        for operation in ("update", "delete"):
+            db.execute(definitions[f"{table}_no_{operation}"])
+    require(
+        db.execute("PRAGMA foreign_key_check").fetchone() is None,
+        Code.INTEGRITY,
+        "archive table migration changed a reference",
+    )
 
 
 @dataclass(frozen=True)
@@ -56,9 +92,14 @@ class PreparedArchive:
 
 def _saved_rows(db: sqlite3.Connection) -> tuple[ArchivedSave, ...]:
     rows = db.execute(
-        "SELECT space,seq,snapshot FROM save ORDER BY space,seq LIMIT 4097"
+        "SELECT space,seq,snapshot FROM save ORDER BY space,seq LIMIT ?",
+        (archive_limits.SAVES + 1,),
     ).fetchall()
-    require(len(rows) <= 4096, Code.RESOURCE_LIMIT, "archive Save count")
+    require(
+        len(rows) <= archive_limits.SAVES,
+        Code.RESOURCE_LIMIT,
+        "archive Save count exceeds the segmented limit",
+    )
     return tuple(
         ArchivedSave(CaptureId(WorkspaceId(space), seq), SnapshotId(snapshot))
         for space, seq, snapshot in rows
@@ -81,9 +122,9 @@ def _load(
     pins = db.execute(
         """
         SELECT space,seq,snapshot FROM archive_save_pin WHERE generation=?
-         ORDER BY space,seq LIMIT 4097
+         ORDER BY space,seq LIMIT ?
     """,
-        (generation,),
+        (generation, archive_limits.SAVES + 1),
     ).fetchall()
     if len(pins) != count:
         raise StoreError("InvalidStore", "archive history pin count differs")
@@ -177,6 +218,8 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                 prior = _load(db, store.repository, key)
                 if prior is not None:
                     return replay(prior)
+                if len(saves) > archive_limits.LEGACY_SAVES:
+                    _extend_archive_tables(db)
                 generation = db.execute(
                     "SELECT coalesce(max(generation)+1,0) FROM archive_request"
                 ).fetchone()[0]
@@ -278,6 +321,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
         epoch_key: bytes,
         encrypted_manifest: bytes,
         read: Callable[[CiphertextId], bytes | None],
+        recheck: bool = False,
     ) -> VerifiedHistoryCoverage:
         _key(key)
         store = self._metadata
@@ -307,8 +351,9 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                     raise StoreError(
                         "RequestMismatch", "original archive receipt differs"
                     )
-                store._seal()
-                return VerifiedHistoryCoverage(manifest, prior.history, row[2])
+                if not recheck:
+                    store._seal()
+                    return VerifiedHistoryCoverage(manifest, prior.history, row[2])
             verified = verify_completed_history_coverage(
                 expected_completion=ArchiveCompletion(
                     prior.scope, prior.generation, manifest
@@ -326,6 +371,8 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                     (prior.generation,),
                 ).fetchone()
                 if existing is None:
+                    if verified.objects > archive_limits.LEGACY_OBJECTS:
+                        _extend_archive_tables(db)
                     db.execute(
                         "INSERT INTO archive_receipt VALUES(?,?,?)",
                         (prior.generation, signature, verified.objects),

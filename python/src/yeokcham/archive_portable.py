@@ -1,9 +1,15 @@
 """Project authenticated private history without activating old native state."""
 
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .archive_coverage import ArchiveHistory, CiphertextId, verify_archived_saves
+from .archive_coverage import (
+    ArchiveHistory,
+    CiphertextId,
+    SegmentedObjects,
+    verify_archived_saves,
+)
 from .detached_store import DetachedStore, SpaceState
 from .errors import Code, require
 from .identities import CaptureId, SnapshotId, StoredObjectId, WorkspaceId
@@ -138,7 +144,9 @@ def project_history(
 
 
 def install_portable_history(
-    store: DetachedStore, history: PortableHistory, objects: dict[StoredObjectId, bytes]
+    store: DetachedStore,
+    history: PortableHistory,
+    objects: Mapping[StoredObjectId, bytes],
 ) -> None:
     with store._connection() as db:
         existing = db.execute("SELECT manifest FROM archive_install").fetchone()
@@ -149,8 +157,17 @@ def install_portable_history(
                 "archive stage pins differ",
             )
             return
-    for snapshot in sorted(history.roots(), key=lambda identity: identity.raw):
-        store._publish(snapshot, objects.get, reuse_existing=True)
+    if isinstance(objects, SegmentedObjects):
+        # The authenticated catalog has already proved the entire closure. Stage
+        # each immutable frame once before publishing the verified projection.
+        for identity in objects:
+            if not store._files.sync_present_frame(identity):
+                raw = objects[identity]
+                store._files.put(identity, len(raw), iter((raw,)))
+        store._files.sync_existing_directory()
+    else:
+        for snapshot in sorted(history.roots(), key=lambda identity: identity.raw):
+            store._publish(snapshot, objects.get, reuse_existing=True)
     with store._transaction("archive-install") as db:
         require(
             db.execute("SELECT 1 FROM space LIMIT 1").fetchone() is None,

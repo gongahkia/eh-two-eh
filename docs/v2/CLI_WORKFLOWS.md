@@ -598,9 +598,25 @@ separate owner-only mode `0700` directory outside the project and the
 archive. The first backup provisions this recovery key at mode `0600`.
 
 ```sh
+yeokcham-v2 backup plan
 yeokcham-v2 backup create ARCHIVE --key BACKUP_REQUEST \
-  --signer-socket SOCKET --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY
+  --signer-socket SOCKET --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --progress
 ```
+
+`backup plan` reads your retained history and reports the Save range in each
+Space, how many Saves lack a recorded verified backup, and the unique bytes
+in the object closure. It creates no backup. `backup create` freezes its own
+snapshot when you start a new request, so later Saves can change the scope
+relative to the preview. Unsaved files need a Save before they can be archived.
+
+New archives keep one signed, encrypted catalog and bounded encrypted segments
+in the destination directory. The current format supports up to 16,384 Saves,
+262,144 unique objects, 4 GiB of unique canonical object bytes, and 64 MiB of
+Store metadata. The preview reports a blocked plan if the closure exceeds its
+work budget. Keep the entire archive directory for recovery. Previously
+created archives can still be read using their original pins and key.
+Use a release with segmented archive support to open these archives and any
+Store whose archive catalog has grown past the earlier Save or object limit.
 
 ### Check a backup or an interrupted restore
 
@@ -612,6 +628,10 @@ still needs a verified receipt. When the original destination is back,
 repeat `backup create` with the original paths and request key. Use
 `--key-hex` to pass the exact key printed by status. A newer Save may need
 a separate backup request because retries keep the first request's scope.
+Keep the hidden `.yeokcham-backup-*` directory next to the destination after an
+interruption. The retry verifies and reuses the encrypted data already staged
+for this request. `--progress` reports the reused blobs. Coverage advances
+after the final receipt and archive contents have been verified.
 If the destination runs out of space, free space there and retry the
 original request. After verifying it, run `backup status` again to see
 whether your current Save needs a new archive.

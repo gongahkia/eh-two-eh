@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from functools import cache
 
-from . import detached_schema, reference_workflow_schema
+from . import archive_limits, detached_schema, reference_workflow_schema
 from .private_schema import schema_rows
 
 PROFILE = "attached-archive-workflow-v1"
@@ -64,3 +64,42 @@ def expected_schema() -> tuple[tuple[str, str, str, str], ...]:
     with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
         install(db)
         return tuple(schema_rows(db))
+
+
+_TABLE_LIMITS = {
+    "archive_request": ("saves", archive_limits.LEGACY_SAVES, archive_limits.SAVES),
+    "archive_receipt": (
+        "objects",
+        archive_limits.LEGACY_OBJECTS,
+        archive_limits.OBJECTS,
+    ),
+}
+
+
+def segmented_row(name: str, sql: str) -> str:
+    limits = _TABLE_LIMITS.get(name)
+    if limits is None:
+        return sql
+    field, original, limit = limits
+    return sql.replace(
+        f"{field} BETWEEN 0 AND {original}", f"{field} BETWEEN 0 AND {limit}"
+    )
+
+
+def base_schema(
+    rows: tuple[tuple[str, str, str, str], ...],
+) -> tuple[tuple[str, str, str, str], ...]:
+    result = []
+    expanded = 0
+    for kind, name, table, sql in rows:
+        limits = _TABLE_LIMITS.get(name)
+        if limits is not None and kind == "table":
+            field, original, limit = limits
+            legacy = sql.replace(
+                f"{field} BETWEEN 0 AND {limit}", f"{field} BETWEEN 0 AND {original}"
+            )
+            expanded += legacy != sql
+            sql = legacy
+        result.append((kind, name, table, sql))
+    # Treat the extension as a pair so a partially modified catalog stays unknown.
+    return tuple(result) if expanded == len(_TABLE_LIMITS) else rows

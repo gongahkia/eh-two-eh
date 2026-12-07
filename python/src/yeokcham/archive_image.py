@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from . import (
     archive_workflow_schema,
     governed_workflow_schema,
+    restore_selection_schema,
     review_composed_schema,
     review_workflow_schema,
 )
@@ -42,7 +43,9 @@ def archive_image(
                 "archive is not a qualified SQLite image",
             )
             found = db.execute("SELECT singleton,id,profile FROM repository").fetchall()
-            rows = tuple(schema_rows(db))
+            rows = archive_workflow_schema.base_schema(
+                restore_selection_schema.base_schema(tuple(schema_rows(db)))
+            )
             require(
                 len(found) == 1
                 and found[0][:2] == (1, repo.raw)

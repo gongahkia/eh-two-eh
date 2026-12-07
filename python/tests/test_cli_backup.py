@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -12,6 +13,9 @@ from contextlib import contextmanager
 
 import pytest
 from test_contextual_cli import invoke, project, result
+from yeokcham.archive_workflow_store import _extend_archive_tables
+from yeokcham.governed_workflow_store import GovernedWorkflowStore
+from yeokcham.save_reference import SaveReference
 
 
 @contextmanager
@@ -85,6 +89,9 @@ def test_backup_replays_and_installs_a_managed_history_from_independent_storage(
     result(work, state, "init")
     (work / "story").write_bytes(b"archive exact\n")
     saved = result(work, state, "save", "--key", "edit")
+    plan = result(work, state, "backup", "plan")
+    assert plan["save_count"] == plan["unprotected"] == 2
+    assert plan["blocked"] is None and plan["object_bytes"] > 0
     archive, offline = tmp_path / "archive", tmp_path / "offline"
     offline.mkdir(mode=0o700)
     key_file = offline / "key"
@@ -125,6 +132,40 @@ raise SystemExit(main(sys.argv[1:]))
         assert pending["request"]["state"] == "Prepared"
         assert pending["covering_manifest"] is None
 
+        during_write = """
+import os, signal, sys
+from yeokcham import archive_artifact
+from yeokcham.cli import main
+original = archive_artifact._write_stage_file
+def interrupted(directory, name, raw):
+    original(directory, name, raw)
+    if len(name) == 64:
+        os.kill(os.getpid(), signal.SIGKILL)
+archive_artifact._write_stage_file = interrupted
+main(sys.argv[1:])
+"""
+        cut_early = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                during_write,
+                "backup",
+                "create",
+                str(archive),
+                *options,
+            ],
+            cwd=work,
+            env={**os.environ, "XDG_STATE_HOME": str(state)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert cut_early.returncode == -signal.SIGKILL, cut_early.stderr
+        assert not archive.exists()
+        assert len(list(tmp_path.glob(".yeokcham-backup-*/memo/*"))) == 1
+
         cut = """
 import os, signal, sys
 from yeokcham import cli_backup
@@ -146,6 +187,7 @@ main(sys.argv[1:])
                 "create",
                 str(archive),
                 *options,
+                "--progress",
             ],
             cwd=work,
             env={**os.environ, "XDG_STATE_HOME": str(state)},
@@ -155,6 +197,7 @@ main(sys.argv[1:])
             check=False,
         )
         assert worker.returncode == -signal.SIGKILL and archive.is_dir(), worker.stderr
+        assert re.search(rb"\([1-9][0-9]* reused\)", worker.stderr)
         pending = result(work, state, "backup", "status", "--key", "archive")
         assert (
             pending["request"]["state"] == "Prepared"
@@ -168,6 +211,15 @@ main(sys.argv[1:])
             current["request"]["state"] == "Verified"
             and current["covering_manifest"] == created["manifest"]
         )
+        assert result(work, state, "backup", "plan")["unprotected"] == 0
+        repo = SaveReference.parse(saved["reference"]).repository
+        store_path = state / "yeokcham-v2/repositories" / repo.hex() / "store"
+        with (
+            GovernedWorkflowStore.open(store_path, repo) as store,
+            store._metadata._transaction("archive-prepare") as db,
+        ):
+            _extend_archive_tables(db)
+        assert result(work, state, "backup", "status") == current
         (work / "story").write_bytes(b"after the archive")
         result(work, state, "save", "--key", "after")
         newer = result(work, state, "backup", "status")

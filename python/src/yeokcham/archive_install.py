@@ -4,18 +4,19 @@ import fcntl
 import hashlib
 import os
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
-from . import codec, governed_workflow_schema
+from . import archive_limits, codec, governed_workflow_schema
 from .archive_coverage import (
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
+    SegmentedObjects,
     verify_archived_saves,
 )
 from .archive_image import archive_image
@@ -404,6 +405,7 @@ def _read_image(
     *,
     require_peers: bool = False,
     manifest: CiphertextId | None = None,
+    segmented: bool = False,
 ) -> _History | PortableHistory:
     with archive_image(raw, repo) as (db, profile):
         _check_active_restore(db)
@@ -421,6 +423,9 @@ def _read_image(
                 "shared archive requires its independently pinned peer checkpoint. "
                 "Use backup inventory to inspect this archive and list exact Saves.",
             )
+        if segmented and profile == governed_workflow_schema.PROFILE:
+            assert manifest is not None and objects is not None
+            return project_history(db, expected, manifest, objects)
         return _installation_history(db, profile, expected, objects, manifest)
 
 
@@ -462,7 +467,7 @@ def _resume_request(store: DetachedStore, item: _SaveRequest) -> bool:
 def _install_requests(
     store: DetachedStore,
     history: _History,
-    objects: dict[StoredObjectId, bytes],
+    objects: Mapping[StoredObjectId, bytes],
     *,
     resume: bool,
     progress: Callable[[str], None] | None,
@@ -550,6 +555,11 @@ def install_archive_history(
         inventory,
         require_peers=managed,
         manifest=expected_completion.manifest if managed else None,
+        segmented=(
+            managed
+            and isinstance(objects, SegmentedObjects)
+            and len(expected.saves) > archive_limits.LEGACY_SAVES
+        ),
     )
     states = (
         history.cursors() if isinstance(history, PortableHistory) else history.states

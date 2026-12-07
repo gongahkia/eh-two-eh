@@ -10,14 +10,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
 
-from . import cli_context, codec
+from . import archive_limits, cli_context, codec
 from .archive_artifact import ArchiveArtifact, open_archive, write_archive
 from .archive_coverage import (
+    ArchiveCatalog,
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
     _read_manifest,
     read_archive_metadata,
+    walk_segmented_objects,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
 from .archive_install import (
@@ -29,7 +31,6 @@ from .archive_receipt import (
     ArchiveCompletion,
     recover_archived_restore,
     recover_archived_save,
-    verify_completed_history_coverage,
 )
 from .archive_recovery_key import (
     load_recovery_key,
@@ -45,7 +46,6 @@ from .identities import (
     RecordId,
     RepositoryId,
     SnapshotId,
-    StoredObjectId,
     WorkspaceId,
 )
 from .object_files import StoreError, check_runtime_build, checked_path
@@ -55,6 +55,7 @@ from .reference_incremental_io import _DIR, open_incremental
 from .reference_workflow_cli import _public_key, trust_arguments
 from .restore_operation_progress import RestoreOperationId
 from .restore_stage_retirement import retire_restore_stage
+from .retained_roots import retained_roots
 from .save_reference import SaveReference
 from .signing_provider import verify_ed25519
 from .ssh_agent_signer import ssh_agent_signer
@@ -75,9 +76,11 @@ class _RecoveryInputs(TypedDict):
 class _Readback:
     recovery_key: bytes
     epoch_key: bytes
-    history: ArchiveHistory
-    metadata: CiphertextId
-    objects: dict[StoredObjectId, CiphertextId]
+    catalog: ArchiveCatalog
+
+    @property
+    def history(self) -> ArchiveHistory:
+        return self.catalog.history
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -100,6 +103,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
     status = operations.add_parser(
         "status", help="inspect local backup receipts and coverage for the current Save"
     )
+    plan = operations.add_parser(
+        "plan", help="preview current backup coverage, work and archive limits"
+    )
+    plan.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     status.add_argument(
         "--space",
         type=WorkspaceId.from_hex,
@@ -153,6 +160,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
         type=Path,
         required=True,
         help="absolute SSH agent socket path",
+    )
+    create.add_argument(
+        "--progress",
+        action="store_true",
+        help="show encrypted backup progress on stderr",
     )
     for operation in (recover, inventory, purge):
         operation.add_argument(
@@ -240,10 +252,14 @@ def _readback(
         recovery,
         artifact.wrapped,
     )
-    _, history, metadata, objects = _read_manifest(
-        completion.scope, epoch_key, manifest, artifact.encrypted_manifest
+    catalog = _read_manifest(
+        completion.scope,
+        epoch_key,
+        manifest,
+        artifact.encrypted_manifest,
+        artifact.read,
     )
-    return _Readback(recovery, epoch_key, history, metadata, objects)
+    return _Readback(recovery, epoch_key, catalog)
 
 
 def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
@@ -380,7 +396,15 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
         if not archive.exists():
             recovery = _recovery_key(key, scope, create=True)
             try:
-                write_archive(archive, store, prepared, args.key, recovery, signer)
+                write_archive(
+                    archive,
+                    store,
+                    prepared,
+                    args.key,
+                    recovery,
+                    signer,
+                    _report if args.progress else None,
+                )
             except OSError as error:
                 if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                     raise
@@ -410,22 +434,14 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
                 Code.INTEGRITY,
                 "backup differs from pinned history",
             )
-            verified = verify_completed_history_coverage(
-                expected_completion=completion,
-                trusted_receipt_key=signer.public_key,
-                signature=artifact.signature,
-                key=readback.epoch_key,
-                expected=readback.history,
-                encrypted_manifest=artifact.encrypted_manifest,
-                read=artifact.read,
-            )
             store.begin_archive_upload(args.key, completion.manifest)
-            store.complete_archive(
+            verified = store.complete_archive(
                 args.key,
                 signature=artifact.signature,
                 epoch_key=readback.epoch_key,
                 encrypted_manifest=artifact.encrypted_manifest,
                 read=artifact.read,
+                recheck=True,
             )
     return {
         "status": "Backed up",
@@ -436,6 +452,74 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
         "saves": len(readback.history.saves),
         "receipt_key": signer.public_key.hex(),
     }
+
+
+def _report(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def _plan(args: argparse.Namespace) -> dict[str, object]:
+    with GovernedWorkflowReader.open(args.store, args.repository) as reader:
+        metadata = reader._metadata
+        with metadata._reader(), metadata._connection() as db:
+            counts = db.execute(
+                """SELECT count(*),coalesce(sum(NOT EXISTS (
+                       SELECT 1 FROM archive_save_pin p JOIN archive_receipt r USING(generation)
+                       WHERE (p.space,p.seq,p.snapshot)=(s.space,s.seq,s.snapshot)
+                   )),0) FROM save s"""
+            ).fetchone()
+            metadata_bytes = (
+                db.execute("PRAGMA page_count").fetchone()[0]
+                * db.execute("PRAGMA page_size").fetchone()[0]
+            )
+            space_rows = db.execute(
+                "SELECT space,min(seq),max(seq),count(*) FROM save GROUP BY space ORDER BY space LIMIT 4097"
+            ).fetchall()
+            result: dict[str, object] = {
+                "status": "BackupPlan",
+                "save_count": counts[0],
+                "unprotected": counts[1],
+                "metadata_bytes": metadata_bytes,
+                "planned_spaces": [
+                    {
+                        "space": WorkspaceId(raw).hex(),
+                        "first": first,
+                        "last": last,
+                        "count": count,
+                    }
+                    for raw, first, last, count in space_rows[:4096]
+                ],
+                "objects": None,
+                "object_bytes": None,
+                "save_limit": archive_limits.SAVES,
+                "object_limit": archive_limits.OBJECTS,
+                "object_byte_limit": archive_limits.OBJECT_BYTES,
+                "metadata_byte_limit": archive_limits.IMAGE_BYTES,
+                "blocked": None,
+            }
+            if counts[0] > archive_limits.SAVES or len(space_rows) > 4096:
+                result["blocked"] = (
+                    "Retained history exceeds the segmented Save or Space limit."
+                )
+            elif metadata_bytes > archive_limits.IMAGE_BYTES:
+                result["blocked"] = (
+                    "Store metadata exceeds the segmented archive budget."
+                )
+            else:
+                try:
+                    footprint, _ = walk_segmented_objects(
+                        retained_roots(db, metadata.profile),
+                        metadata._files.read,
+                        lambda *_: None,
+                    )
+                except ContentError as error:
+                    if error.code is not Code.RESOURCE_LIMIT:
+                        raise
+                    result["blocked"] = str(error)
+                else:
+                    result["objects"] = footprint.objects
+                    result["object_bytes"] = footprint.unique_bytes
+            return result
 
 
 def _exact_archived_save(
@@ -475,12 +559,11 @@ def _inventory(
     metadata = read_archive_metadata(
         completion.scope,
         readback.epoch_key,
-        readback.metadata,
-        history,
+        readback.catalog,
         artifact.read,
     )
     layout = inspect_archive_layout(
-        metadata, repo, history, set(readback.objects), completion.manifest
+        metadata, repo, history, set(readback.catalog.objects), completion.manifest
     )
     cursors = {space.workspace: space.cursor for space in layout.spaces}
     require(
@@ -536,10 +619,7 @@ def _recover(
     artifact: ArchiveArtifact,
     key: Path,
 ) -> dict[str, object]:
-    def report(message: str) -> None:
-        print(message, file=sys.stderr, flush=True)
-
-    progress = report if args.progress else None
+    progress = _report if args.progress else None
     if progress is not None:
         progress("Checking the archive receipt and recovery key.")
     completion = artifact.completion
@@ -670,6 +750,8 @@ def _recover(
 def run(args: argparse.Namespace) -> dict[str, object]:
     if args.backup_mode == "status":
         return _status(args)
+    if args.backup_mode == "plan":
+        return _plan(args)
     archive, key = _paths(args)
     if args.backup_mode == "create":
         return _create(args, archive, key)

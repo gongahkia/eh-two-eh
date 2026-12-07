@@ -1,30 +1,39 @@
 """A durable file carrier for encrypted archive manifests and receipts."""
 
+import fcntl
 import hashlib
+import hmac
 import os
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+import shutil
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
-from . import codec
-from .archive_coverage import CiphertextId, _identity
+from . import archive_limits, codec
+from .archive_coverage import (
+    CiphertextId,
+    _identity,
+    _managed_roots,
+    walk_segmented_objects,
+)
 from .archive_crypto import (
     AccountId,
     ArchiveBlobKind,
     ArchiveEpochId,
     ArchiveScope,
+    open_archive_blob,
     seal_archive_blob,
 )
 from .archive_receipt import ArchiveCompletion
-from .archive_recovery_key import wrap_epoch_key
+from .archive_recovery_key import recover_epoch_key, wrap_epoch_key
 from .archive_workflow_store import ArchiveWorkflowStore, PreparedArchive
 from .attachment_writer import _RENAME_NOREPLACE
 from .errors import Code, require
-from .identities import RepositoryId
-from .object_files import checked_path
+from .identities import RepositoryId, StoredObjectId
+from .object_files import StoreError, checked_path, private_stat
 from .observation import _fd
 from .reference_incremental_io import _DIR, _file, _write_file
 from .signing_provider import ExternalEd25519Signer
@@ -128,32 +137,232 @@ def write_archive(
     request: bytes,
     recovery_key: bytes,
     signer: ExternalEd25519Signer,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
-    """Write a complete immutable artifact before binding a source receipt to it."""
+    """Write a segmented immutable archive from its pinned Store image."""
 
     def manifest(seal: Callable[[ArchiveBlobKind, bytes], bytes]) -> bytes:
-        index = seal(ArchiveBlobKind.INDEX, store.read_archive_image(request))
-        frames = store.read_archive_objects(request)
-        inventory: list[codec.Value] = [
-            [identity.raw, seal(ArchiveBlobKind.OBJECT, frames[identity])]
-            for identity in sorted(frames, key=lambda item: item.raw)
+        image = store.read_archive_image(request)
+        index: list[codec.Value] = [
+            seal(
+                ArchiveBlobKind.INDEX,
+                image[offset : offset + archive_limits.SEGMENT_BYTES],
+            )
+            for offset in range(0, len(image), archive_limits.SEGMENT_BYTES)
         ]
+        metadata = store._metadata
+        inventory: dict[bytes, bytes] = {}
+
+        def retain(identity: StoredObjectId, raw: bytes) -> None:
+            inventory[identity.raw] = seal(ArchiveBlobKind.OBJECT, raw)
+
+        with metadata._reader():
+            walk_segmented_objects(
+                _managed_roots(image, prepared.scope.repository, prepared.history),
+                metadata._files.read,
+                retain,
+            )
+
+        def pages(rows: Sequence[codec.Value]) -> list[codec.Value]:
+            return [
+                seal(
+                    ArchiveBlobKind.INDEX,
+                    codec.encode(
+                        list(rows[offset : offset + archive_limits.PAGE_ROWS])
+                    ),
+                )
+                for offset in range(0, len(rows), archive_limits.PAGE_ROWS)
+            ]
+
         return codec.encode(
             [
-                2,
+                3,
                 prepared.history.metadata_digest.raw,
-                index,
-                [
-                    [row.capture.workspace.raw, row.capture.sequence, row.state.raw]
-                    for row in prepared.history.saves
-                ],
-                inventory,
+                [len(image), index],
+                pages(
+                    [
+                        [row.capture.workspace.raw, row.capture.sequence, row.state.raw]
+                        for row in prepared.history.saves
+                    ]
+                ),
+                pages(
+                    [[identity, inventory[identity]] for identity in sorted(inventory)]
+                ),
             ]
         )
 
-    write_archive_artifact(
-        destination, prepared.scope, prepared.generation, recovery_key, signer, manifest
-    )
+    _write_resumable(destination, prepared, recovery_key, signer, manifest, progress)
+
+
+def _mkdir(directory: int, name: str) -> None:
+    with suppress(FileExistsError):
+        os.mkdir(name, 0o700, dir_fd=directory)
+        os.fsync(directory)
+
+
+def _write_stage_file(directory: int, name: str, data: bytes) -> None:
+    # The stage lease excludes another writer. A cut can leave this temporary name.
+    scratch = ".writing"
+    with suppress(FileNotFoundError):
+        os.unlink(scratch, dir_fd=directory)
+    _write_file(directory, scratch, data)
+    os.rename(scratch, name, src_dir_fd=directory, dst_dir_fd=directory)
+    os.fsync(directory)
+
+
+def _write_resumable(
+    destination: Path,
+    prepared: PreparedArchive,
+    recovery_key: bytes,
+    signer: ExternalEd25519Signer,
+    manifest: Callable[[Callable[[ArchiveBlobKind, bytes], bytes]], bytes],
+    progress: Callable[[str], None] | None,
+) -> None:
+    destination = checked_path(destination)
+    scope = prepared.scope
+    leaf = os.fsencode(destination.name)
+    pin = hashlib.sha256(
+        codec.encode(
+            [
+                3,
+                leaf,
+                scope.repository.raw,
+                scope.account.raw,
+                scope.epoch.raw,
+                prepared.generation,
+                prepared.history.metadata_digest.raw,
+                signer.public_key,
+            ]
+        )
+    ).hexdigest()
+    stage_name = ".yeokcham-backup-" + pin
+    with _fd(os.open(destination.parent, _DIR)) as parent:
+        try:
+            os.stat(leaf, follow_symlinks=False, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        else:
+            os.fsync(parent)
+            return
+        _mkdir(parent, stage_name)
+        with _fd(os.open(stage_name, _DIR, dir_fd=parent)) as stage:
+            private_stat(stage, directory=True)
+            try:
+                fcntl.flock(stage, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise StoreError(
+                    "Busy", "this encrypted backup is already running"
+                ) from error
+            recovery_scope = replace(scope, kind=ArchiveBlobKind.RECOVERY_KEY)
+            try:
+                wrapped = _bytes(stage, "epoch", 512)
+            except FileNotFoundError:
+                epoch = os.urandom(32)
+                wrapped = wrap_epoch_key(recovery_scope, recovery_key, epoch)
+                try:
+                    _write_stage_file(stage, "epoch", wrapped)
+                except OSError:
+                    # No content can have been staged before the wrapped key.
+                    with suppress(OSError):
+                        shutil.rmtree(stage_name, dir_fd=parent)
+                        os.fsync(parent)
+                    raise
+            else:
+                epoch = recover_epoch_key(recovery_scope, recovery_key, wrapped)
+            _mkdir(stage, "memo")
+            _mkdir(stage, "archive")
+            with (
+                _fd(os.open("memo", _DIR, dir_fd=stage)) as memo,
+                _fd(os.open("archive", _DIR, dir_fd=stage)) as archive,
+            ):
+                private_stat(memo, directory=True)
+                private_stat(archive, directory=True)
+                _mkdir(archive, "blobs")
+                with _fd(os.open("blobs", _DIR, dir_fd=archive)) as blobs:
+                    private_stat(blobs, directory=True)
+                    written = reused = 0
+
+                    def seal(kind: ArchiveBlobKind, raw: bytes) -> bytes:
+                        nonlocal written, reused
+                        aad = replace(scope, kind=kind)
+                        # The lookup identity reveals no plaintext address without the epoch key.
+                        name = hmac.digest(
+                            epoch,
+                            b"yeokcham/backup-stage/v1\0"
+                            + bytes((kind,))
+                            + hashlib.sha256(raw).digest(),
+                            "sha256",
+                        ).hex()
+                        try:
+                            encrypted = _bytes(memo, name, _BLOB_LIMIT)
+                        except FileNotFoundError:
+                            encrypted = seal_archive_blob(aad, epoch, raw)
+                            _write_stage_file(memo, name, encrypted)
+                            written += 1
+                        else:
+                            require(
+                                open_archive_blob(aad, epoch, encrypted) == raw,
+                                Code.INTEGRITY,
+                                "staged archive blob differs",
+                            )
+                            reused += 1
+                        identity = hashlib.sha256(encrypted).digest()
+                        try:
+                            os.link(
+                                name,
+                                identity.hex(),
+                                src_dir_fd=memo,
+                                dst_dir_fd=blobs,
+                                follow_symlinks=False,
+                            )
+                        except FileExistsError:
+                            require(
+                                _bytes(blobs, identity.hex(), _BLOB_LIMIT) == encrypted,
+                                Code.INTEGRITY,
+                                "staged archive link differs",
+                            )
+                        if (
+                            progress is not None
+                            and (written + reused) % archive_limits.PAGE_ROWS == 0
+                        ):
+                            progress(
+                                f"Staged {written + reused} encrypted blobs ({reused} reused)."
+                            )
+                        return identity
+
+                    catalog = seal(ArchiveBlobKind.MANIFEST, manifest(seal))
+                    if progress is not None:
+                        progress(
+                            f"Staged {written + reused} encrypted blobs ({reused} reused)."
+                        )
+                    os.fsync(blobs)
+                completion = ArchiveCompletion(
+                    scope, prepared.generation, CiphertextId(catalog)
+                )
+                receipt = _receipt(
+                    completion, signer.sign_exact(completion.signing_bytes()), wrapped
+                )
+                _write_stage_file(archive, "receipt.cbor", receipt)
+            require(
+                os.path.samestat(
+                    os.fstat(stage),
+                    os.stat(stage_name, dir_fd=parent, follow_symlinks=False),
+                ),
+                Code.INTEGRITY,
+                "archive staging directory was replaced",
+            )
+            with suppress(FileExistsError):
+                linux._checked(
+                    linux._LIBC.renameat2(
+                        stage, b"archive", parent, leaf, _RENAME_NOREPLACE
+                    )
+                )
+            os.fsync(stage)
+            os.fsync(parent)
+            # The published directory holds its own links to every verified blob.
+            with suppress(OSError):
+                shutil.rmtree(stage_name, dir_fd=parent)
+                os.fsync(parent)
 
 
 def write_archive_artifact(
