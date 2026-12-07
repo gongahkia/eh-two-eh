@@ -313,7 +313,7 @@ def _write_resumable(
                     written = reused = 0
                     pending_links: dict[str, str] = {}
 
-                    def flush_blobs() -> None:
+                    def link_blobs() -> None:
                         if not pending_links:
                             return
                         # Persist all memo names before linking their ciphertext
@@ -335,7 +335,6 @@ def _write_resumable(
                                     Code.INTEGRITY,
                                     "staged archive link differs",
                                 )
-                        os.fsync(blobs)
                         pending_links.clear()
 
                     def seal(kind: ArchiveBlobKind, raw: bytes) -> bytes:
@@ -367,19 +366,22 @@ def _write_resumable(
                         identity = hashlib.sha256(encrypted).digest()
                         pending_links[identity.hex()] = name
                         if len(pending_links) >= _STAGING_BATCH:
-                            flush_blobs()
+                            link_blobs()
                         if (
                             progress is not None
                             and (written + reused) % archive_limits.PAGE_ROWS == 0
                         ):
-                            flush_blobs()
+                            link_blobs()
                             progress(
                                 f"Staged {written + reused} encrypted blobs ({reused} reused)."
                             )
                         return identity
 
                     catalog = seal(ArchiveBlobKind.MANIFEST, manifest(seal))
-                    flush_blobs()
+                    link_blobs()
+                    # The memo is sufficient to rebuild staged links until
+                    # the receipt is written and the archive is published.
+                    os.fsync(blobs)
                     if progress is not None:
                         progress(
                             f"Staged {written + reused} encrypted blobs ({reused} reused)."
