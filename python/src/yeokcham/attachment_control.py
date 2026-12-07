@@ -78,23 +78,24 @@ class NativeKey:
     minor: int
     kind: Literal[0, 1, 2]
     handle: bytes
+    qualifier: Literal[0, 1] = 0
 
     @property
     def scope(self) -> tuple[bytes, bytes, int, int]:
         return self.boot, self.mount, self.major, self.minor
 
     def in_scope(self, scope: tuple[bytes, bytes, int, int]) -> NativeKey:
-        return NativeKey(*scope, self.kind, self.handle)
+        return NativeKey(*scope, self.kind, self.handle, self.qualifier)
 
     def value(self) -> list[codec.Value]:
         return [
-            0,
+            self.qualifier,
             self.boot,
             self.mount,
             self.major,
             self.minor,
             self.kind,
-            77,
+            77 if self.qualifier == 0 else 1,
             self.handle,
         ]
 
@@ -105,11 +106,10 @@ class NativeKey:
         )
         require(
             type(qualifier) is int
-            and qualifier == 0
             and type(version) is int
-            and version == 77,
+            and (qualifier, version) in ((0, 77), (1, 1)),
             Code.UNSUPPORTED,
-            "attachment native qualifier or Btrfs handle type",
+            "attachment native qualifier or handle type",
         )
         require(
             type(actual_kind) is int and actual_kind == kind,
@@ -122,7 +122,8 @@ class NativeKey:
             _uint32(major),
             _uint32(minor),
             kind,
-            _bytes(handle, 20, 20),
+            _bytes(handle, 20, 20) if qualifier == 0 else _bytes(handle, 16, 16),
+            0 if qualifier == 0 else 1,
         )
 
 
@@ -149,7 +150,10 @@ class AttachmentBinding:
             NativeKey.parse(item, kind=2) for item in _array(ancestors, len(parts) + 1)
         )
         require(
-            all(key.scope == keys[0].scope for key in keys)
+            all(
+                key.scope == keys[0].scope and key.qualifier == keys[0].qualifier
+                for key in keys
+            )
             and len(set(keys)) == len(keys),
             Code.INVALID_CONTENT,
             "mixed or repeated attachment ancestry",
@@ -246,6 +250,7 @@ class AttachmentClaim:
                 adopted is None
                 or (
                     adopted.scope == direct.keys[0].scope
+                    and adopted.qualifier == direct.keys[0].qualifier
                     and adopted not in direct.keys + staging_parent.keys
                 )
             ),
@@ -315,6 +320,10 @@ class AttachmentSeal:
             == meta_native.scope
             == mark_native.scope
             == parents[0].scope
+            and root_native.qualifier
+            == meta_native.qualifier
+            == mark_native.qualifier
+            == parents[0].qualifier
             and root_native not in parents
             and (claim.adopted is None or root_native == claim.adopted)
             and meta_native not in parents

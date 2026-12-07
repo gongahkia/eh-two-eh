@@ -6,14 +6,17 @@ import os
 import platform
 import stat
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
-from . import _observation_linux as native
+from . import _observation_darwin as apfs
+from . import _observation_linux as btrfs
 from . import codec, content
+from ._native_observation import files as native
 from .attachment_control import NativeKey
 from .errors import Code, ContentError
 from .identities import ContentId, SnapshotId, StoredObjectId, TreeId
@@ -200,6 +203,12 @@ def _operation(path: RawPath, *, binding: bool = False) -> Iterator[None]:
 
 def _runtime() -> None:
     if (
+        sys.platform == "darwin"
+        and platform.machine() == "arm64"
+        and sys.version_info >= (3, 13)
+    ):
+        return
+    if (
         sys.platform != "linux"
         or platform.machine() != "x86_64"
         or sys.version_info[:3] != (3, 14, 8)
@@ -218,10 +227,22 @@ def _valid_name(name: bytes, max_name: int) -> bool:
     )
 
 
+def native_root() -> bytes:
+    with _operation((), binding=True):
+        return apfs.root_path() if sys.platform == "darwin" else b"/home"
+
+
+def native_path(parts: RawPath) -> bytes:
+    return b"/".join((native_root(), *parts))
+
+
 def _components(root: bytes) -> RawPath:
-    if type(root) is not bytes or len(root) > 4095 or not root.startswith(b"/home/"):
-        raise _Refusal("InvalidRoot", (), "expected absolute raw path below /home")
-    parts = tuple(root[len(b"/home/") :].split(b"/"))
+    prefix = native_root() + b"/"
+    if type(root) is not bytes or len(root) > 4095 or not root.startswith(prefix):
+        raise _Refusal(
+            "InvalidRoot", (), f"expected absolute raw path below {os.fsdecode(prefix)}"
+        )
+    parts = tuple(root[len(prefix) :].split(b"/"))
     if len(parts) > 64 or any(not _valid_name(name, 255) for name in parts):
         raise _Refusal("InvalidRoot", (), "invalid root components")
     if _RESERVED.intersection(parts):
@@ -279,21 +300,27 @@ def _binding(
     with ExitStack() as cleanup:
         with _operation((), binding=True):
             system = cleanup.enter_context(_fd(os.open(b"/", native.DIRECTORY)))
-            _check_ancestor(system, protected)
-            home = cleanup.enter_context(
-                _fd(
-                    native.open_at(system, b"home", native.DIRECTORY, system_mount=True)
+            if sys.platform == "darwin":
+                home = cleanup.enter_context(apfs.open_root())
+                initial = _stamp(os.fstat(home))
+            else:
+                _check_ancestor(system, protected)
+                home = cleanup.enter_context(
+                    _fd(
+                        btrfs.open_at(
+                            system, b"home", btrfs.DIRECTORY, system_mount=True
+                        )
+                    )
                 )
-            )
-            initial = _stamp(os.fstat(home))
-            if (
-                native.filesystem(home) != native.BTRFS
-                or initial.inode != 256
-                or not os.fstatvfs(home).f_flag & os.ST_NOATIME
-            ):
-                raise _Refusal(
-                    "UnsupportedNative", (), "expected local noatime Btrfs /home"
-                )
+                initial = _stamp(os.fstat(home))
+                if (
+                    btrfs.filesystem(home) != btrfs.BTRFS
+                    or initial.inode != 256
+                    or not os.fstatvfs(home).f_flag & os.ST_NOATIME
+                ):
+                    raise _Refusal(
+                        "UnsupportedNative", (), "expected local noatime Btrfs /home"
+                    )
             chain = [system, home]
             for name in parts:
                 parent = chain[-1]
@@ -309,7 +336,7 @@ def _binding(
                 )
                 if os.fstat(child).st_dev != initial.device:
                     raise _Refusal(
-                        "UnsupportedNative", (), "root crosses Btrfs subvolume"
+                        "UnsupportedNative", (), "root crosses native volume"
                     )
                 chain.append(child)
             _check_ancestor(chain[-1], protected)
@@ -396,13 +423,21 @@ class _Detached:
 
 @contextmanager
 def _spool(system: int, limits: ObservationLimits) -> Iterator[_Detached]:
+    if sys.platform == "darwin":
+        with _operation(()), tempfile.TemporaryFile(dir="/private/tmp") as scratch:
+            detached = _Detached(scratch.fileno(), limits)
+            try:
+                yield detached
+            finally:
+                detached.fd = None
+        return
     with (
         _operation(()),
         _fd(
-            native.open_at(system, b"tmp", native.DIRECTORY, system_mount=True)
+            btrfs.open_at(system, b"tmp", btrfs.DIRECTORY, system_mount=True)
         ) as temporary,
     ):
-        if native.filesystem(temporary) != native.TMPFS:
+        if btrfs.filesystem(temporary) != btrfs.TMPFS:
             raise _Refusal("UnsupportedNative", (), "expected system tmpfs for spool")
         descriptor = os.open(
             b".",
@@ -501,7 +536,7 @@ class _Scan:
 
     def _check_scope(self, info: os.stat_result, path: RawPath) -> None:
         if info.st_dev != self.device:
-            raise _Refusal("UnsupportedNative", path, "crossed Btrfs subvolume")
+            raise _Refusal("UnsupportedNative", path, "crossed native volume")
         if (info.st_dev, info.st_ino) in self.protected:
             raise _Refusal("Scope", path, "path overlaps protected private storage")
 

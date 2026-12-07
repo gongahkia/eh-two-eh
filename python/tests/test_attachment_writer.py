@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 import test_attachment_reader as reader_fixtures
 from yeokcham import attachment_writer
+from yeokcham._libc import libc
 from yeokcham.attachment_control import AttachmentToken
 from yeokcham.attachment_reader import AttachmentReader, RecordedPhase
 from yeokcham.attachment_writer import AttachmentWriter
-from yeokcham.attachment_writer import linux as writer_linux
 from yeokcham.object_files import StoreError
 
 REPO, SPACE = reader_fixtures.REPO, reader_fixtures.SPACE
@@ -419,7 +419,7 @@ def test_native_noreplace_preserves_destination_arriving_after_precheck(
 ):
     job = prepare(fixture.job("late-arrival"))
     assert job.run("before-publication").returncode == 73
-    rename = writer_linux._LIBC.renameat2
+    rename = libc.renameat2
     calls = []
 
     def race(source, stage, destination, leaf, flags):
@@ -428,7 +428,7 @@ def test_native_noreplace_preserves_destination_arriving_after_precheck(
         (job.live / "foreign").write_bytes(b"keep")
         return rename(source, stage, destination, leaf, flags)
 
-    monkeypatch.setattr(writer_linux._LIBC, "renameat2", race)
+    monkeypatch.setattr(libc, "renameat2", race)
     with (
         AttachmentWriter.open(job.store, REPO) as writer,
         pytest.raises(StoreError, match="RecoveryRequired"),

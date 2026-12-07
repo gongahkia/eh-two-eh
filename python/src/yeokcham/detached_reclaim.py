@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 
-from . import _observation_linux as linux
 from . import content
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .detached_store import DetachedStore
 from .errors import Code, require
@@ -76,7 +76,7 @@ def plan_reclamation(store: DetachedStore) -> ReclamationPlan:
     """Inspect owned names after proving every retained closure."""
     with (
         _reachable(store) as marked,
-        _fd(os.open(".", linux.DIRECTORY, dir_fd=store._files.objects)) as directory,
+        _fd(os.open(".", files.DIRECTORY, dir_fd=store._files.objects)) as directory,
         os.scandir(directory) as entries,
     ):
         orphaned: list[StoredObjectId] = []

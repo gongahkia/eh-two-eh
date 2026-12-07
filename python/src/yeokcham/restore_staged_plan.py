@@ -147,6 +147,7 @@ def decode_observation(raw: bytes, *, compact: bool | None = None) -> list[codec
         return value
     binding = AttachmentBinding.parse(value[4])
     root = binding.keys[-1].value()
+    handle_size = len(binding.keys[-1].handle)
     encoded = _array(value[11])
     budget = observation_limits(value)
     require(
@@ -164,7 +165,12 @@ def decode_observation(raw: bytes, *, compact: bool | None = None) -> list[codec
             Code.INVALID_CONTENT,
             "compact observation native kind",
         )
-        native: list[codec.Value] = [*root[:5], kind, root[6], _bytes(handle, 20, 20)]
+        native: list[codec.Value] = [
+            *root[:5],
+            kind,
+            root[6],
+            _bytes(handle, handle_size, handle_size),
+        ]
         rows.append([path, [native, mode, reference], size, modified, changed])
     return [2, 1, *value[2:11], rows]
 

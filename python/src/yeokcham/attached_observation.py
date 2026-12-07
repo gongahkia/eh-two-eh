@@ -5,8 +5,8 @@ from collections.abc import Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import observation as obs
+from ._native_observation import files
 from .attachment_control import AttachmentClaim, AttachmentSeal, NativeKey
 from .object_files import StoreError
 
@@ -36,7 +36,7 @@ def _attachment_binding(
                         native._anchor(claim.staging, boot, protected)
                     )
                     fd = descriptors.enter_context(
-                        obs._fd(linux.open_at(parents[-1], claim.leaf, linux.DIRECTORY))
+                        obs._fd(files.open_at(parents[-1], claim.leaf, files.DIRECTORY))
                     )
                     marker, metadata = descriptors.enter_context(
                         native._marker_evidence(
@@ -84,7 +84,7 @@ def observe_attached(
     Save writers can verify the closure from the retained Store instead of the
     detached spool. Both native passes and the binding recheck still run.
     """
-    root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+    root = obs.native_path((*claim.parent.components, claim.leaf))
 
     def key(fd: int) -> NativeKey:
         try:

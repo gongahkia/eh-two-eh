@@ -11,8 +11,8 @@ from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import _observation_linux as linux
 from . import archive_limits, archive_range, codec, governed_workflow_schema
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .archive_coverage import (
     ArchiveBase,
@@ -720,7 +720,7 @@ def install_archive_history(
             os.mkdir(temp, 0o700, dir_fd=parent)
             os.fsync(parent)
         _recheck_binding(chain, bind)
-        with _fd(os.open(temp, linux.DIRECTORY, dir_fd=parent)) as stage:
+        with _fd(os.open(temp, files.DIRECTORY, dir_fd=parent)) as stage:
             private_stat(stage, directory=True)
             try:
                 fcntl.flock(stage, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -754,7 +754,7 @@ def install_archive_history(
                         initialize = GovernedWorkflowStore.initialize
                     with initialize(empty, repository):
                         pass
-                    with _fd(os.open(scratch, linux.DIRECTORY)) as source:
+                    with _fd(os.open(scratch, files.DIRECTORY)) as source:
                         rename_noreplace(source, b"history", stage, b"history")
                     os.fsync(stage)
             else:

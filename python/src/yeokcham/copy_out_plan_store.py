@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Self
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import codec
 from . import copy_out_plan_schema as schema
 from . import observation as obs
+from ._native_observation import files
 from .attachment_control import (
     AttachmentBinding,
     AttachmentClaimId,
@@ -124,7 +124,7 @@ def _survey_destination(
         obs._binding(parent, metadata._protected_directories()) as chain,
     ):
         directory = chain[-1]
-        if linux.casefold(directory) or len(leaf) > obs._name_max(directory, ()):
+        if files.casefold(directory) or len(leaf) > obs._name_max(directory, ()):
             raise StoreError(
                 "RecoveryRequired", "unsupported copy-out destination namespace"
             )

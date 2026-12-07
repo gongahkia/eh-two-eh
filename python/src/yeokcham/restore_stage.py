@@ -7,9 +7,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import codec, content
 from . import observation as obs
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .attachment_control import NativeKey
 from .errors import Code, ContentError
@@ -188,7 +188,7 @@ def _write_entry(
     entry = source.entries[path]
     if entry.mode == 3:
         os.mkdir(name, 0o700, dir_fd=parent)
-        with obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as fd:
+        with obs._fd(files.open_at(parent, name, files.DIRECTORY)) as fd:
             private_stat(fd, directory=True)
             for child in source.children.get(path, ()):
                 _write_entry(fd, child[-1], source, child)
@@ -251,13 +251,13 @@ def _sync_stage_tree(
         for entry in children.get(path, ()):
             mode = entry.stamp.mode
             flags = (
-                linux.DIRECTORY
+                files.DIRECTORY
                 if stat.S_ISDIR(mode)
-                else linux.REGULAR
+                else files.REGULAR
                 if stat.S_ISREG(mode)
-                else linux.PIN
+                else files.PIN
             )
-            with obs._fd(linux.open_at(fd, entry.path[-1], flags)) as child:
+            with obs._fd(files.open_at(fd, entry.path[-1], flags)) as child:
                 check(child, entry)
                 if stat.S_ISDIR(mode):
                     sync_directory(child, entry.path)
@@ -313,7 +313,7 @@ class PrivateStage:
                     except FileExistsError:
                         pass
                 fd = stack.enter_context(
-                    obs._fd(linux.open_at(parent, name, linux.DIRECTORY))
+                    obs._fd(files.open_at(parent, name, files.DIRECTORY))
                 )
                 private_stat(fd, directory=True)
                 self._key(fd)
@@ -326,7 +326,7 @@ class PrivateStage:
     def _generation(
         self, parent: int, leaf: bytes, expected: NativeKey
     ) -> Iterator[int]:
-        with obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as fd:
+        with obs._fd(files.open_at(parent, leaf, files.DIRECTORY)) as fd:
             private_stat(fd, directory=True)
             if self._key(fd) != expected:
                 raise StoreError(
@@ -349,7 +349,7 @@ class PrivateStage:
                     "RecoveryRequired", "unowned restore generation already present"
                 )
             os.mkdir(leaf, 0o700, dir_fd=parent)
-            with obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as fd:
+            with obs._fd(files.open_at(parent, leaf, files.DIRECTORY)) as fd:
                 private_stat(fd, directory=True)
                 for ordinal, action in enumerate(actions):
                     if action.after is not None:
@@ -369,7 +369,7 @@ class PrivateStage:
         @contextmanager
         def bind() -> Iterator[tuple[int, ...]]:
             with (
-                obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+                obs._fd(os.open(b"/", files.DIRECTORY)) as system,
                 self._owner() as parent,
                 self._generation(parent, leaf, expected) as generation,
             ):

@@ -5,8 +5,8 @@ import stat
 from contextlib import ExitStack
 from dataclasses import dataclass
 
-from . import _observation_linux as linux
 from . import observation as obs
+from ._native_observation import files
 from .attached_observation import _attachment_binding
 from .attachment_reader import AttachmentEvidence, RecordedPhase
 from .errors import Code, ContentError
@@ -44,7 +44,7 @@ def _rules(
     name = obs._IGNORE
     file = (*path, name)
     try:
-        pin = linux.open_at(fd, name, linux.PIN)
+        pin = files.open_at(fd, name, files.PIN)
     except FileNotFoundError:
         evidence.append((file, None))
         return ()
@@ -54,11 +54,11 @@ def _rules(
             raise StoreError(
                 "RecoveryRequired", "expected a bounded regular ignore file"
             )
-        with obs._fd(linux.open_at(fd, name, linux.REGULAR)) as opened:
+        with obs._fd(files.open_at(fd, name, files.REGULAR)) as opened:
             obs._same(obs._stamp(os.fstat(opened)), stamp, file)
             data = b"".join(obs._feeds(opened, stamp.size, file))
             obs._same(obs._stamp(os.fstat(opened)), stamp, file)
-        with obs._fd(linux.open_at(fd, name, linux.PIN)) as member:
+        with obs._fd(files.open_at(fd, name, files.PIN)) as member:
             obs._same(obs._stamp(os.fstat(member)), stamp, file)
         evidence.append((file, stamp))
     try:
@@ -95,7 +95,7 @@ def _walk(
             evidence.append((prefix, parent_stamp))
             rules += _rules(parent, prefix, evidence)
             try:
-                pin = linux.open_at(parent, name, linux.PIN)
+                pin = files.open_at(parent, name, files.PIN)
             except FileNotFoundError:
                 if index + 1 != len(path):
                     raise ContentError(
@@ -127,7 +127,7 @@ def _walk(
                     )
                 assert stamp is not None
                 parent = opened.enter_context(
-                    obs._fd(linux.open_at(parent, name, linux.DIRECTORY))
+                    obs._fd(files.open_at(parent, name, files.DIRECTORY))
                 )
                 obs._same(obs._stamp(os.fstat(parent)), stamp, current)
     return IgnoreExplanation(False), tuple(evidence)
@@ -149,7 +149,7 @@ def explain_ignore(
             "RecoveryRequired", "ignore explanation needs an active attachment"
         )
     claim = attachment.claim
-    root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+    root = obs.native_path((*claim.parent.components, claim.leaf))
     bind = _attachment_binding(claim, attachment.seal, root, protected)
     try:
         with bind() as first:

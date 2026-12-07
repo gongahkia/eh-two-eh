@@ -7,9 +7,9 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import codec
 from . import observation as obs
+from ._native_observation import files
 from .attachment_control import NativeKey
 from .attachment_writer import _native_errors
 from .copy_out_plan import CopyOutPlan
@@ -73,11 +73,11 @@ class PrivateCopyOutStage:
                     except FileExistsError:
                         pass
                 child = stack.enter_context(
-                    obs._fd(linux.open_at(root, name, linux.DIRECTORY))
+                    obs._fd(files.open_at(root, name, files.DIRECTORY))
                 )
                 private_stat(child, directory=True)
                 self._key(child)
-                if linux.casefold(child):
+                if files.casefold(child):
                     raise StoreError(
                         "RecoveryRequired", "casefold copy-out staging parent"
                     )
@@ -92,7 +92,7 @@ class PrivateCopyOutStage:
             staging_key, parent_key = self._key(staging), self._key(parent)
             # A build attempt's slot is already bound to the original Plan in SQL.
             os.mkdir(self.leaf, 0o700, dir_fd=parent)
-            with obs._fd(linux.open_at(parent, self.leaf, linux.DIRECTORY)) as root:
+            with obs._fd(files.open_at(parent, self.leaf, files.DIRECTORY)) as root:
                 private_stat(root, directory=True)
                 root_key = self._key(root)
                 self.files.event("copy-out-stage-created")
@@ -101,7 +101,7 @@ class PrivateCopyOutStage:
                     self.files.event("copy-out-stage-entry-written")
                 os.mkdir(native._META, 0o700, dir_fd=root)
                 with obs._fd(
-                    linux.open_at(root, native._META, linux.DIRECTORY)
+                    files.open_at(root, native._META, files.DIRECTORY)
                 ) as metadata:
                     private_stat(metadata, directory=True)
                     flags = (
@@ -140,8 +140,8 @@ class PrivateCopyOutStage:
         self, parent: int, leaf: bytes, seal: CopyOutStageBinding
     ) -> Iterator[tuple[int, int]]:
         with (
-            obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as metadata,
-            obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker,
+            obs._fd(files.open_at(parent, leaf, files.DIRECTORY)) as metadata,
+            obs._fd(files.open_at(metadata, _MARKER, files.REGULAR)) as marker,
         ):
             private_stat(metadata, directory=True)
             info = os.fstat(marker)
@@ -176,7 +176,7 @@ class PrivateCopyOutStage:
     def _owned_root(
         self, parent: int, leaf: bytes, seal: CopyOutStageBinding
     ) -> Iterator[int]:
-        with obs._fd(linux.open_at(parent, leaf, linux.DIRECTORY)) as root:
+        with obs._fd(files.open_at(parent, leaf, files.DIRECTORY)) as root:
             if self._key(root) != seal.root:
                 raise StoreError("RecoveryRequired", "copy-out root changed")
             private_stat(root, directory=True)
@@ -225,7 +225,7 @@ class PrivateCopyOutStage:
         @contextmanager
         def bind() -> Iterator[tuple[int, ...]]:
             with (
-                obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+                obs._fd(os.open(b"/", files.DIRECTORY)) as system,
                 self._bound(seal) as (staging, parent, root, _, _),
             ):
                 yield system, staging, parent, root

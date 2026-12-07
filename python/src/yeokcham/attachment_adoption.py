@@ -7,8 +7,8 @@ from functools import partial
 from pathlib import Path
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import observation as obs
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .attachment_control import (
     AttachmentBinding,
@@ -49,7 +49,7 @@ def _exclude_nested(root: int, metadata: _WritableMetadata, *, marked: bool) -> 
 
     def walk(fd: int, depth: int) -> None:
         nonlocal entries
-        if os.fstat(fd).st_dev != device or linux.casefold(fd):
+        if os.fstat(fd).st_dev != device or files.casefold(fd):
             raise StoreError("RecoveryRequired", "adoption crosses a native boundary")
         if depth or not marked:
             obs._check_ancestor(fd, protected)
@@ -76,7 +76,7 @@ def _exclude_nested(root: int, metadata: _WritableMetadata, *, marked: bool) -> 
                             Code.RESOURCE_LIMIT, "adoption directory depth"
                         )
                     with obs._fd(
-                        linux.open_at(fd, os.fsencode(child.name), linux.DIRECTORY)
+                        files.open_at(fd, os.fsencode(child.name), files.DIRECTORY)
                     ) as directory:
                         walk(directory, depth + 1)
 
@@ -98,7 +98,7 @@ def _survey(
     def bind() -> Iterator[tuple[int, ...]]:
         with (
             native._anchor_chain(parent, boot, protected) as chain,
-            obs._fd(linux.open_at(chain[-1], leaf, linux.DIRECTORY)) as root,
+            obs._fd(files.open_at(chain[-1], leaf, files.DIRECTORY)) as root,
         ):
             native._adoptable_directory(root)
             if native._key(root, boot) != root_key:
@@ -141,7 +141,7 @@ def _pending_binding(
     with (
         obs._binding(claim.parent.components, protected) as parent,
         obs._binding(claim.staging.components, protected) as stage,
-        obs._fd(linux.open_at(parent[-1], claim.leaf, linux.DIRECTORY)) as root,
+        obs._fd(files.open_at(parent[-1], claim.leaf, files.DIRECTORY)) as root,
     ):
         if native.stable_volume(*parent[1:], *stage[1:], root) != volume:
             raise StoreError("RecoveryRequired", "pending adoption volume changed")
@@ -198,7 +198,7 @@ def adopt(
                 raise StoreError("RecoveryRequired", "overlapping adoption parents")
             with (
                 native._anchor_chain(target, boot, protected) as bound,
-                obs._fd(linux.open_at(bound[-1], leaf, linux.DIRECTORY)) as root,
+                obs._fd(files.open_at(bound[-1], leaf, files.DIRECTORY)) as root,
                 native._anchor_chain(staged, boot, protected) as stage,
             ):
                 native._adoptable_directory(root)
@@ -262,7 +262,7 @@ def resume_adoption(
     with (
         _placement_lock(),
         _parents(claim, protected) as (parent, stage, boot),
-        obs._fd(linux.open_at(parent, claim.leaf, linux.DIRECTORY)) as root,
+        obs._fd(files.open_at(parent, claim.leaf, files.DIRECTORY)) as root,
     ):
         native._adoptable_directory(root)
         if native._key(root, boot) != root_key:
@@ -285,7 +285,7 @@ def resume_adoption(
                 assert original_root is not None
                 os.mkdir(stage_name, 0o700, dir_fd=stage)
                 with obs._fd(
-                    linux.open_at(stage, stage_name, linux.DIRECTORY)
+                    files.open_at(stage, stage_name, files.DIRECTORY)
                 ) as stage_marker:
                     recorded = _write_marker(
                         original,
@@ -302,7 +302,7 @@ def resume_adoption(
             if not marked:
                 with (
                     obs._fd(
-                        linux.open_at(stage, stage_name, linux.DIRECTORY)
+                        files.open_at(stage, stage_name, files.DIRECTORY)
                     ) as stage_marker,
                     native._sealed_marker(stage_marker, boot, seal),
                 ):

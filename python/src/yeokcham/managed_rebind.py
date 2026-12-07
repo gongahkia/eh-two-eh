@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Self
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import codec, rebound_restore_schema
 from . import managed_rebind_schema as schema
 from . import observation as obs
+from ._native_observation import files
 from .attachment_control import AttachmentSealId, NativeKey
 from .attachment_reader import AttachmentEvidence, RecordedPhase, _AttachmentMetadata
 from .attachment_writer import _native_errors
@@ -142,7 +142,7 @@ def _sample(
             if tuple(native._key(fd, boot) for fd in fds) != expected:
                 raise StoreError("RecoveryRequired", "attachment ancestor changed")
         with (
-            obs._fd(linux.open_at(parent[-1], claim.leaf, linux.DIRECTORY)) as root,
+            obs._fd(files.open_at(parent[-1], claim.leaf, files.DIRECTORY)) as root,
             native._marker_evidence(
                 root, boot, seal, adopted=claim.adopted is not None
             ) as (marker, meta),

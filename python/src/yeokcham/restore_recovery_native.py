@@ -6,9 +6,9 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, replace
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import codec
 from . import observation as obs
+from ._native_observation import files
 from .attached_observation import observe_attached
 from .attachment_control import NativeKey, _array
 from .attachment_reader import _AttachmentMetadata
@@ -82,7 +82,7 @@ def _stage_binding(
     if private.locate(staged.nonce) != b"0":
         raise StoreError("RecoveryRequired", "unverified earlier restore stage")
     with (
-        obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+        obs._fd(os.open(b"/", files.DIRECTORY)) as system,
         private._owner() as owner,
         private._generation(owner, b"0", staged.stage) as generation,
     ):

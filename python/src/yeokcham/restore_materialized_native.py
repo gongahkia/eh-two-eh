@@ -5,8 +5,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import _observation_linux as linux
 from . import observation as obs
+from ._native_observation import files
 from .attached_observation import observe_attached
 from .attachment_control import NativeKey
 from .attachment_writer import _native_errors
@@ -63,7 +63,7 @@ class _Retained:
 def _members(fd: int, expected: set[bytes]) -> None:
     remaining = set(expected)
     with (
-        obs._fd(linux.open_at(fd, b".", linux.DIRECTORY)) as fresh,
+        obs._fd(files.open_at(fd, b".", files.DIRECTORY)) as fresh,
         os.scandir(fresh) as listing,
     ):
         for entry in listing:
@@ -161,7 +161,7 @@ class NativeMaterialization(NativeApplication):
         ):
             raise MaterializationProblem("retention", "ambiguous restore generation")
         with (
-            obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+            obs._fd(os.open(b"/", files.DIRECTORY)) as system,
             self.private._owner() as owner,
             self.private._generation(
                 owner, self.numbered, self.staged.stage

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import archive_lifecycle, codec
 from . import observation as obs
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .archive_coverage import ArchiveBase, CiphertextId, _verified_objects
 from .archive_image import archive_image
@@ -156,9 +156,9 @@ def _empty_stage(
             name = member.path[-1]
             is_directory = stat.S_ISDIR(member.stamp.mode)
             if is_directory:
-                with obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as child:
+                with obs._fd(files.open_at(parent, name, files.DIRECTORY)) as child:
                     clear(child, member.path, member.stamp)
-            with obs._fd(linux.open_at(parent, name, linux.PIN)) as pin:
+            with obs._fd(files.open_at(parent, name, files.PIN)) as pin:
                 if private._key(pin) != member.key:
                     raise StoreError("RecoveryRequired", "retained stage name changed")
                 if is_directory:

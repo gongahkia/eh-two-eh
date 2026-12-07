@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import os
 import sqlite3
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -12,9 +13,10 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Self
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
+from . import _observation_darwin as apfs
 from . import attachment_schema, codec, content
 from . import observation as obs
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .attachment_control import (
     CLAIM_DOMAIN,
@@ -328,8 +330,13 @@ def _native_errors() -> Iterator[None]:
 
 @contextmanager
 def _placement_lock() -> Iterator[None]:
-    # /home is the qualified Btrfs root shared by all attachment writers.
-    with obs._fd(os.open(b"/home", linux.DIRECTORY | os.O_NOFOLLOW)) as home:
+    # The scope root is shared by every attachment writer on this volume.
+    root = (
+        apfs.open_root()
+        if sys.platform == "darwin"
+        else obs._fd(os.open(b"/home", files.DIRECTORY))
+    )
+    with root as home:
         fcntl.flock(home, fcntl.LOCK_EX)
         yield
 
@@ -346,7 +353,7 @@ def _parents(
         native._anchor(claim.parent, boot, protected) as parent,
         native._anchor(claim.staging, boot, protected) as staging,
     ):
-        if linux.casefold(parent) or linux.casefold(staging):
+        if files.casefold(parent) or files.casefold(staging):
             raise native._Mismatch(native.Placement.RECOVERY_REQUIRED)
         yield parent, staging, boot
 
@@ -361,7 +368,7 @@ def _exact_image(
     empty: bool,
 ) -> Iterator[tuple[int, int, int]]:
     with (
-        obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as root,
+        obs._fd(files.open_at(parent, name, files.DIRECTORY)) as root,
         native._marker_evidence(root, boot, seal) as (marker, metadata),
     ):
         if empty:
@@ -393,7 +400,7 @@ def _verify_seed(
     @contextmanager
     def bind() -> Iterator[tuple[int, ...]]:
         with (
-            obs._fd(os.open(b"/", linux.DIRECTORY)) as system,
+            obs._fd(os.open(b"/", files.DIRECTORY)) as system,
             _exact_image(parent, leaf, boot, seal, empty=False) as (_, _, root),
         ):
             if native._present(root, b".git"):
@@ -491,11 +498,11 @@ def _stage_image(
         _require_absent(parent, claim.leaf)
         # A surviving unsealed stage is retained for recovery.
         os.mkdir(stage_name, 0o700, dir_fd=staging)
-        with obs._fd(linux.open_at(staging, stage_name, linux.DIRECTORY)) as root:
+        with obs._fd(files.open_at(staging, stage_name, files.DIRECTORY)) as root:
             root_key = native._key(root, boot)
             os.mkdir(native._META, 0o700, dir_fd=root)
             with obs._fd(
-                linux.open_at(root, native._META, linux.DIRECTORY)
+                files.open_at(root, native._META, files.DIRECTORY)
             ) as marker_parent:
                 seal = _write_marker(claim, boot, root_key, marker_parent)
             os.fsync(root)
@@ -576,7 +583,7 @@ def _capture_parent(
 ) -> AttachmentBinding:
     with obs._binding(parts, protected) as chain:
         private_stat(chain[-1], directory=True)
-        if linux.casefold(chain[-1]):
+        if files.casefold(chain[-1]):
             raise native._Mismatch(native.Placement.RECOVERY_REQUIRED)
         return AttachmentBinding(
             parts, tuple(native._key(fd, boot) for fd in chain[1:])
@@ -590,7 +597,9 @@ def _store_overlap(
 ) -> None:
     directory = store.parent
     parts = (
-        () if directory == Path("/home") else obs._components(os.fsencode(directory))
+        ()
+        if os.fsencode(directory) == obs.native_root()
+        else obs._components(os.fsencode(directory))
     )
     with obs._binding(parts, frozenset()) as chain:
         keys = {native._key(fd, parent.keys[0].boot) for fd in chain[1:]}

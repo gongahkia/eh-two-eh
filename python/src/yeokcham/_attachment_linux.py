@@ -1,4 +1,4 @@
-"""Read-only native placement evidence for the qualified attachment reader."""
+"""Read-only attachment placement evidence for the native profiles."""
 
 import ctypes
 import errno
@@ -6,6 +6,7 @@ import fcntl
 import os
 import stat
 import struct
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,9 +15,11 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from . import _observation_linux as linux
+from . import _observation_darwin as apfs
+from . import _observation_linux as btrfs
 from . import observation as obs
 from ._libc import checked, libc
+from ._native_observation import files
 from .attachment_control import (
     AttachmentBinding,
     AttachmentClaim,
@@ -66,6 +69,8 @@ class _FileHandle(ctypes.Structure):
 
 
 def boot_id() -> bytes:
+    if sys.platform == "darwin":
+        return apfs.boot_id()
     return UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()).bytes
 
 
@@ -74,7 +79,21 @@ def _mount_bytes(mount: int) -> bytes:
 
 
 def _key(fd: int, boot: bytes, *, allow_symlink: bool = False) -> NativeKey:
-    linux.require_linux_abi()
+    if sys.platform == "darwin":
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
+        mount, handle = apfs.identity(fd, info)
+        return NativeKey(
+            boot,
+            mount,
+            os.major(info.st_dev),
+            os.minor(info.st_dev),
+            2 if stat.S_ISDIR(info.st_mode) else 0,
+            handle,
+            1,
+        )
+    btrfs.require_linux_abi()
     # Linux x86-64 statx has a 256-byte, uint64-aligned result. Verify
     # the mask and cross-check the inode and device on the same descriptor.
     result = (ctypes.c_uint64 * 32)()
@@ -123,7 +142,7 @@ def _key(fd: int, boot: bytes, *, allow_symlink: bool = False) -> NativeKey:
 
 def stable_btrfs_identity(fd: int) -> StableBtrfsIdentity:
     """Read rebind evidence from an open ordinary directory or file descriptor."""
-    if linux.filesystem(fd) != linux.BTRFS:
+    if btrfs.filesystem(fd) != btrfs.BTRFS:
         raise _Mismatch(Placement.RECOVERY_REQUIRED)
     native = _key(fd, boot_id())
     # linux/btrfs.h x86-64 ioctl layouts. The file handle carries the object
@@ -147,6 +166,10 @@ def stable_btrfs_identity(fd: int) -> StableBtrfsIdentity:
 
 
 def stable_volume(first: int, *others: int) -> tuple[bytes, bytes]:
+    if sys.platform == "darwin":
+        # This profile binds to a single boot and mounted instance.
+        raise _Mismatch(Placement.RECOVERY_REQUIRED)
+
     def identity(fd: int) -> tuple[bytes, bytes]:
         result = stable_btrfs_identity(fd)
         return result.filesystem_uuid, result.subvolume_uuid
@@ -207,7 +230,7 @@ def _marker_evidence(
     if _key(fd, boot) != expected.root:
         raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED)
     with (
-        obs._fd(linux.open_at(fd, _META, linux.DIRECTORY)) as metadata,
+        obs._fd(files.open_at(fd, _META, files.DIRECTORY)) as metadata,
         _sealed_marker(metadata, boot, expected) as marker,
     ):
         yield marker, metadata
@@ -225,7 +248,7 @@ def _sealed_marker(
     metadata: int, boot: bytes, expected: AttachmentSeal
 ) -> Iterator[int]:
     private_stat(metadata, directory=True)
-    with obs._fd(linux.open_at(metadata, _MARKER, linux.REGULAR)) as marker:
+    with obs._fd(files.open_at(metadata, _MARKER, files.REGULAR)) as marker:
         info = os.fstat(marker)
         if (
             info.st_uid != os.geteuid()
@@ -253,14 +276,14 @@ def _sealed_marker(
 def _read_slot(parent: int, name: bytes, boot: bytes, seal: AttachmentSeal) -> None:
     try:
         with (
-            obs._fd(linux.open_at(parent, name, linux.DIRECTORY)) as root,
+            obs._fd(files.open_at(parent, name, files.DIRECTORY)) as root,
             _marker_evidence(root, boot, seal),
         ):
             pass
     except StoreError as error:
         raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED) from error
     except OSError as error:
-        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, linux.WRONG_TYPE):
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, files.WRONG_TYPE):
             raise _Mismatch(Placement.FOREIGN_OR_SUBSTITUTED) from error
         raise
 
@@ -288,7 +311,7 @@ def inspect(
                     if not live:
                         return Placement.CHANGED_LOCATION
                     with obs._fd(
-                        linux.open_at(parent, claim.leaf, linux.DIRECTORY)
+                        files.open_at(parent, claim.leaf, files.DIRECTORY)
                     ) as root:
                         if _key(root, boot) != claim.adopted:
                             return Placement.FOREIGN_OR_SUBSTITUTED
@@ -301,7 +324,7 @@ def inspect(
                         elif staged:
                             with (
                                 obs._fd(
-                                    linux.open_at(staging, stage_name, linux.DIRECTORY)
+                                    files.open_at(staging, stage_name, files.DIRECTORY)
                                 ) as marker_parent,
                                 _sealed_marker(marker_parent, boot, seal),
                             ):

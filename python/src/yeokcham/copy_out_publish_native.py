@@ -6,8 +6,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
 from . import observation as obs
+from ._native_observation import files
 from ._native_rename import rename_noreplace
 from .attachment_writer import _native_errors
 from .copy_out_stage_control import CopyOutStageBinding
@@ -22,7 +22,7 @@ class CopyOutPublisher(PrivateCopyOutStage):
             parent = chain[-1]
             if (
                 tuple(self._key(fd) for fd in chain[1:]) != self.plan.parent.keys
-                or linux.casefold(parent)
+                or files.casefold(parent)
                 or len(self.plan.leaf) > obs._name_max(parent, ())
             ):
                 raise StoreError(

@@ -15,7 +15,7 @@ from .identities import CaptureId, SnapshotId, WorkspaceId
 from .managed_capture import ManagedCaptureReader, _managed, status_fields
 from .managed_rebind import ManagedRebindReader, _capture_binding
 from .object_files import StoreError
-from .observation import ObservationRefused, Resolver
+from .observation import ObservationRefused, Resolver, native_path
 from .private_store import MAX_SEQUENCE, Capture
 from .reference_workflow_store import ReferenceWorkflowReader
 from .restore_operation_store import _lookup_operation
@@ -29,7 +29,7 @@ Fields = dict[str, object]
 
 def _claim_path(attachment: AttachmentEvidence) -> str:
     claim = attachment.claim
-    return os.fsdecode(b"/home/" + b"/".join((*claim.parent.components, claim.leaf)))
+    return os.fsdecode(native_path((*claim.parent.components, claim.leaf)))
 
 
 def list_spaces(

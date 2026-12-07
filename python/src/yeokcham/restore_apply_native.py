@@ -6,9 +6,9 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 
-from . import _observation_linux as linux
 from . import content
 from . import observation as obs
+from ._native_observation import files
 from ._native_rename import rename_exchange, rename_noreplace
 from .attached_observation import _attachment_binding, observe_attached
 from .attachment_control import NativeKey, _array
@@ -60,7 +60,7 @@ def _check_restore_rules(
 ) -> None:
     name = obs._IGNORE
     try:
-        pin = linux.open_at(directory, name, linux.PIN)
+        pin = files.open_at(directory, name, files.PIN)
     except FileNotFoundError:
         if expected is not None:
             raise StoreError(
@@ -71,11 +71,11 @@ def _check_restore_rules(
         stamp = obs._stamp(os.fstat(pin))
         if not stat.S_ISREG(stamp.mode) or stamp.links != 1 or stamp.size > 65536:
             raise StoreError("RecoveryRequired", "restore ignore file is unsupported")
-        with obs._fd(linux.open_at(directory, name, linux.REGULAR)) as fd:
+        with obs._fd(files.open_at(directory, name, files.REGULAR)) as fd:
             obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
             data = b"".join(obs._feeds(fd, stamp.size, (name,)))
             obs._same(obs._stamp(os.fstat(fd)), stamp, (name,))
-        with obs._fd(linux.open_at(directory, name, linux.PIN)) as member:
+        with obs._fd(files.open_at(directory, name, files.PIN)) as member:
             obs._same(obs._stamp(os.fstat(member)), stamp, (name,))
         if fixed and data not in (expected, alternate):
             raise StoreError("RecoveryRequired", "retained restore rules changed")
@@ -172,7 +172,7 @@ class NativeApplication:
         self.protected = metadata._protected_directories()
         claim, seal = inputs.attachment.claim, inputs.attachment.seal
         assert seal is not None
-        self.root = b"/home/" + b"/".join((*claim.parent.components, claim.leaf))
+        self.root = obs.native_path((*claim.parent.components, claim.leaf))
         self.binding = _attachment_binding(claim, seal, self.root, self.protected)
         self.originals = _original_keys(staged.observation)
         if physical is not None:
@@ -235,7 +235,7 @@ class NativeApplication:
                 raise StoreError("RecoveryRequired", "live restore root changed")
             for index, name in enumerate(action.path[:-1], 1):
                 parent = stack.enter_context(
-                    obs._fd(linux.open_at(parent, name, linux.DIRECTORY))
+                    obs._fd(files.open_at(parent, name, files.DIRECTORY))
                 )
                 prefix = action.path[:index]
                 key = self.private._key(parent)
@@ -291,7 +291,7 @@ class NativeApplication:
     @staticmethod
     def _present(parent: int, leaf: bytes) -> bool:
         try:
-            with obs._fd(linux.open_at(parent, leaf, linux.PIN)):
+            with obs._fd(files.open_at(parent, leaf, files.PIN)):
                 return True
         except FileNotFoundError:
             return False
@@ -400,11 +400,11 @@ class NativeApplication:
             entry = entries[path]
             mode = entry.stamp.mode
             flags = (
-                linux.DIRECTORY
+                files.DIRECTORY
                 if stat.S_ISDIR(mode)
-                else (linux.REGULAR if stat.S_ISREG(mode) and sync else linux.PIN)
+                else (files.REGULAR if stat.S_ISREG(mode) and sync else files.PIN)
             )
-            with obs._fd(linux.open_at(at, leaf, flags)) as fd:
+            with obs._fd(files.open_at(at, leaf, flags)) as fd:
                 obs._same(obs._stamp(os.fstat(fd)), entry.stamp, entry.path)
                 if self.private._key(fd) != entry.key:
                     raise StoreError(
@@ -430,7 +430,7 @@ class NativeApplication:
                 if sync and not stat.S_ISLNK(mode):
                     _fsync(fd)
                 obs._same(obs._stamp(os.fstat(fd)), entry.stamp, entry.path)
-                with obs._fd(linux.open_at(at, leaf, linux.PIN)) as member:
+                with obs._fd(files.open_at(at, leaf, files.PIN)) as member:
                     obs._same(obs._stamp(os.fstat(member)), entry.stamp, entry.path)
 
         verify(parent, name, ())
@@ -515,8 +515,8 @@ class NativeApplication:
             obs._same(obs._stamp(os.fstat(parent)), stamp, path)
             for entry in members.get(path, ()):
                 directory = entry.byte_digest is None
-                flags = linux.DIRECTORY if directory else linux.PIN
-                with obs._fd(linux.open_at(parent, entry.path[-1], flags)) as member:
+                flags = files.DIRECTORY if directory else files.PIN
+                with obs._fd(files.open_at(parent, entry.path[-1], flags)) as member:
                     if directory:
                         check(member, entry.path, entry.stamp)
                     else:
