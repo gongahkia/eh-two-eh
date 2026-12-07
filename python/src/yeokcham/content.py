@@ -320,6 +320,7 @@ class Verifier:
             lengths.append(n)
         require(sum(lengths) == total, C.INVALID_CONTENT, "manifest length sum")
         output = bytearray()
+
         def feeds() -> Iterator[bytes]:
             for rid, n in zip(identities, lengths):
                 k, v = self._get(rid, seen)

@@ -520,7 +520,9 @@ def test_manifest_boundary_reuse_still_verifies_the_current_object_bytes(monkeyp
 
     monkeypatch.setattr(content, "chunk_bytes", unexpected_rechunk)
     assert read() == initial
-    chunk = next(key for key, raw in frames.items() if codec.unpack(raw, key).kind == 13)
+    chunk = next(
+        key for key, raw in frames.items() if codec.unpack(raw, key).kind == 13
+    )
     raw = frames.pop(chunk)
     with pytest.raises(errors.ContentError) as missing:
         read()
