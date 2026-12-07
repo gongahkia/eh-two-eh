@@ -772,6 +772,7 @@ def _restore(
     staged = reader.inspect_staged(space, key)
     if staged is None or staged.identity != confirm:
         raise StoreError("RequestMismatch", "restore requires its exact staged plan")
+    prior = reader.inspect_operation(space, key) if update else None
     prepared = store.prepare_restore(
         space, key=key, expected_serial=staged.serial, plan=confirm
     )
@@ -783,7 +784,12 @@ def _restore(
             prepared.operation.identity, confirm, staged.nonce
         ),
     )
-    return _drive_restore(store, reader, space, key, generation=0)
+    result = _drive_restore(store, reader, space, key, generation=0)
+    if update and "updated_save" in result:
+        result["replayed"] = (
+            prior is not None and prior.progress.action is OperationAction.COMPLETE
+        )
+    return result
 
 
 def _operation_generation(

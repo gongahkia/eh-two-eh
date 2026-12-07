@@ -253,10 +253,7 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 yield "Reviewers can run yeokcham-v2 catch-up to select it."
             if heads[0] != (base or selected):
                 if base is not None and working != "modified":
-                    yield from terminal.wrap(
-                        "Run yeokcham-v2 update RECORD with that record to preview "
-                        "bringing this checkout forward."
-                    )
+                    yield "Use update RECORD to preview an exact accepted successor."
                 else:
                     yield from terminal.wrap(
                         "To work on that version separately, use checkout RECORD DIRECTORY."
@@ -563,10 +560,13 @@ def human(
                 ]
             )
         case "update" | "restore-resume" if "updated_save" in result:
-            yield terminal.paint(
-                f"Updated this checkout to private Save #{result['updated_save']}.",
-                "1;36",
+            save = result["updated_save"]
+            message = (
+                f"This update was already applied as private Save #{save}."
+                if result.get("replayed")
+                else f"Updated this checkout to private Save #{save}."
             )
+            yield terminal.paint(message, "1;36")
             yield from _identity("Accepted record", result["target_record"], terminal)
             yield from _identity("Snapshot", result["target_state"], terminal)
         case "restore-recover" | "restore-resume" if result.get("update_recovered"):
@@ -849,10 +849,7 @@ def human(
                 yield from terminal.wrap(
                     "To open the offered version in a new checkout, use clone with this invitation."
                 )
-                yield from terminal.wrap(
-                    "To preview bringing an existing clean team checkout forward, "
-                    "run yeokcham-v2 update RECORD using the offered record."
-                )
+                yield "In a clean team checkout, preview with yeokcham-v2 update RECORD."
             heads = cast(list[str], result["heads"])
             if len(heads) > 1:
                 yield "Shared history has multiple accepted heads. Run yeokcham-v2 reconcile."

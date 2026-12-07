@@ -129,7 +129,10 @@ def test_update_preview_guards_private_work_and_resumes_exact_record(tmp_path):
         assert acquired["status"] == "applying" and acquired["target_record"] == record
         applied = worker.command(*confirmation)
         assert applied["updated_save"] == 2 and applied["target_record"] == record
-        assert worker.command(*confirmation) == applied
+        assert not applied["replayed"]
+        assert worker.command(*confirmation) == {**applied, "replayed": True}
+        replay = invoke(worker.work, worker.state, *confirmation)
+        assert b"This update was already applied as private Save #2." in replay.stdout
         current = worker.command("status")
         assert (
             current["checkout_base"] == record and current["working_state"] == "clean"
