@@ -316,6 +316,37 @@ Obtain fresh approval for that exact revision before accepting it.
 If an invitation also includes newer accepted history, use a fresh
 `clone` to open that exact shared version in a separate checkout.
 
+### Confirm receipt of a membership update
+
+Once a peer has received the invitation, they can use their own team key
+to confirm they verified its exact authority epoch and review policy. Use the
+same separately delivered trust reference for both commands. The signing key
+must belong to the membership named by the update.
+
+```sh
+yeokcham-v2 receive "$UPDATE_LOCATION" --trust-file "$UPDATE_TRUST_FILE"
+yeokcham-v2 team acknowledge ../received-membership.receipt \
+  --trust-file "$UPDATE_TRUST_FILE" --author "$PEER_KEY" --signer-socket "$PEER_SOCKET"
+```
+
+Send the receipt file back to the operator. The operator can record and list
+receipts from any checkout of the team's repository in their local Store.
+
+```sh
+yeokcham-v2 team record-receipt ../received-membership.receipt
+yeokcham-v2 team receipts
+```
+
+`team receipts` lists the current membership and the fingerprint of each
+confirmed key. `No receipt recorded` means the operator has no verified
+receipt for that key and the current policy. A receipt confirms what the key
+holder verified. Files and the selected shared record stay as they were.
+An offline peer can receive the latest invitation directly and acknowledge
+it even after missing several updates. Each receipt covers its exact epoch
+and policy. Replaying it preserves one entry per key and policy. Keep the
+signed receipt files so you can record them again after restoring to a new
+Store.
+
 ### Replace an accepting reviewer
 
 Repeat `--reviewer KEY.pub` at team setup to give multiple people the

@@ -736,7 +736,35 @@ def human(
             if result.get("signing_bytes_hex") and not result.get("intent_file"):
                 yield "Use --write-intent FILE to keep this exact preview for acceptance."
         case "team":
-            if result["status"] == "TeamReady":
+            if result["status"] == "MembershipReceipts":
+                yield from _identity("Authority epoch", result["epoch"], terminal)
+                yield from _identity("Review policy", result["policy"], terminal)
+                for member in cast(list[Fields], result["members"]):
+                    state = (
+                        "Confirmed" if member["confirmed"] else "No receipt recorded"
+                    )
+                    yield from _identity(state, member["peer"], terminal)
+                yield "Use team record-receipt FILE to record a signed receipt sent by a teammate."
+            elif result["status"] == "MembershipReceiptWritten":
+                yield "Signed receipt for verified membership. Send the receipt file to the team operator."
+                yield from _identity("Receipt file", result["file"], terminal)
+                yield from _identity("Peer key", result["peer"], terminal)
+                yield from _identity("Authority epoch", result["epoch"], terminal)
+            elif result["status"] in (
+                "MembershipReceiptRecorded",
+                "MembershipReceiptUnchanged",
+            ):
+                yield (
+                    "Verified and recorded the peer's membership receipt."
+                    if result["status"] == "MembershipReceiptRecorded"
+                    else "The peer's verified membership receipt was already recorded."
+                )
+                yield from _identity("Peer key", result["peer"], terminal)
+                yield from _identity("Authority epoch", result["epoch"], terminal)
+                if not result["current"]:
+                    yield "This receipt covers an earlier membership update."
+                yield "Use team receipts to see confirmations for current membership."
+            elif result["status"] == "TeamReady":
                 yield "Team initialized with an empty shared history. One independent approval is required."
                 yield from _identity("Genesis record", result["record"], terminal)
                 yield "Run invite with the reviewer's signing key to offer the current accepted history."
@@ -775,6 +803,9 @@ def human(
                 "Selected shared record for review", result["record"], terminal
             )
             yield from _identity("Authority epoch", result["authority_epoch"], terminal)
+            yield from terminal.wrap(
+                "To confirm this membership update to the team operator, see yeokcham-v2 team acknowledge --help."
+            )
             if result["offered_record"] != result["record"]:
                 yield from terminal.wrap(
                     "To open the offered version in a new checkout, use clone with this invitation."

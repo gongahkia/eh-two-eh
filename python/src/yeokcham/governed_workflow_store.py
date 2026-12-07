@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Self
 
-from . import archive_workflow_schema, codec, content
+from . import archive_workflow_schema, codec, content, membership_receipt_schema
 from . import governed_workflow_schema as schema
 from .authority_bundle import (
     AuthorityBundle,
@@ -100,7 +100,9 @@ class _Metadata(_ReviewMetadata):
     _install_schema = staticmethod(schema.install)
 
     def _known_schema(self, rows: tuple[tuple[str, str, str, str], ...]) -> bool:
-        rows = archive_workflow_schema.base_schema(rows)
+        rows = membership_receipt_schema.base_schema(
+            archive_workflow_schema.base_schema(rows)
+        )
         return rows == schema.expected_schema() or rows == schema.portable_schema()
 
 
@@ -121,7 +123,9 @@ class _ReaderMetadata(_ReviewReaderMetadata):
     _expected_schema = staticmethod(schema.expected_schema)
 
     def _known_schema(self, rows: tuple[tuple[str, str, str, str], ...]) -> bool:
-        rows = archive_workflow_schema.base_schema(rows)
+        rows = membership_receipt_schema.base_schema(
+            archive_workflow_schema.base_schema(rows)
+        )
         return rows == schema.expected_schema() or rows == schema.portable_schema()
 
 

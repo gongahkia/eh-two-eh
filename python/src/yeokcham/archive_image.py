@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from . import (
     archive_workflow_schema,
     governed_workflow_schema,
+    membership_receipt_schema,
     restore_selection_schema,
     review_composed_schema,
     review_workflow_schema,
@@ -46,6 +47,8 @@ def archive_image(
             rows = archive_workflow_schema.base_schema(
                 restore_selection_schema.base_schema(tuple(schema_rows(db)))
             )
+            if len(found) == 1 and found[0][2] == governed_workflow_schema.PROFILE:
+                rows = membership_receipt_schema.base_schema(rows)
             require(
                 len(found) == 1
                 and found[0][:2] == (1, repo.raw)

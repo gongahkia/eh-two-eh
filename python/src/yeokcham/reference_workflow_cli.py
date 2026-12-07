@@ -18,6 +18,7 @@ from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowSto
 from .identities import CaptureId, RecordId, SnapshotId, WorkspaceId
 from .ignore_inspection import ignore_path
 from .local_inspection import compare_observed_states, diff_cursor
+from .membership_receipt import MAX_BYTES as MAX_MEMBERSHIP_RECEIPT_BYTES
 from .public_projection import Selection
 from .publication_reference import PublicationReference, publication_digest
 from .reference_acceptance import MAX_BYTES as MAX_COMPOSED_BYTES
@@ -143,7 +144,7 @@ def configure[P: argparse.ArgumentParser](
         catch_up.add_argument("--author", type=_public_key, help=_AUTHOR_HELP)
         catch_up.add_argument("--signer-socket", type=Path, help=_SOCKET_HELP)
         team = commands.add_parser(
-            "team", help="initialize a team or change its signing roles"
+            "team", help="manage signing roles and membership delivery receipts"
         )
         actions = team.add_subparsers(dest="action", required=True)
         init = actions.add_parser("init", help="start shared history")
@@ -189,6 +190,22 @@ def configure[P: argparse.ArgumentParser](
                 type=Path,
                 help="absolute SSH agent socket holding the authority key",
             )
+        ack = actions.add_parser(
+            "acknowledge", help="sign a receipt for a verified membership update"
+        )
+        ack.add_argument("destination", type=Path, metavar="FILE")
+        trust_arguments(ack, required=True)
+        ack.add_argument("--author", required=True, type=_public_key, help=_AUTHOR_HELP)
+        ack.add_argument("--signer-socket", required=True, type=Path, help=_SOCKET_HELP)
+        record = actions.add_parser(
+            "record-receipt",
+            help="verify and retain a teammate's signed membership receipt",
+        )
+        record.add_argument("source", type=Path, metavar="FILE")
+        actions.add_parser(
+            "receipts", help="show who has confirmed the current membership update"
+        )
+        for action_parser in actions.choices.values():
             action_parser.add_argument(
                 "--json",
                 action="store_true",
@@ -459,8 +476,8 @@ def _small_file(path: Path, limit: int, *, parent: int | None = None) -> bytes:
         return raw
 
 
-def trust_arguments(parser: argparse.ArgumentParser) -> None:
-    trust = parser.add_mutually_exclusive_group()
+def trust_arguments(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
+    trust = parser.add_mutually_exclusive_group(required=required)
     trust.add_argument(
         "--trust",
         type=CloneReference.parse,
@@ -861,6 +878,53 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         reader_type, store_type = ReferenceWorkflowReader, ReferenceWorkflowStore
     if args.command == "publish":
         return _publish_handoff(reader_type, store_type, args)
+    if args.command == "team" and args.action in ("acknowledge", "receipts"):
+        if not governed:
+            raise ValueError("team membership receipts require a governed workspace")
+        from . import membership_receipt_store as receipts
+
+        with GovernedWorkflowReader.open(args.store, args.repository) as team_reader:
+            if args.action == "receipts":
+                policy, confirmed = receipts.membership_receipts(team_reader)
+                return {
+                    "status": "MembershipReceipts",
+                    "epoch": policy.roster.epoch.hex(),
+                    "policy": policy.identity.hex(),
+                    "members": [
+                        {
+                            "peer": openssh_fingerprint(key),
+                            "confirmed": key in confirmed,
+                        }
+                        for key, _ in policy.roster.devices
+                    ],
+                }
+            membership_receipt = receipts.acknowledge(
+                team_reader,
+                args.trust,
+                ssh_agent_signer(args.signer_socket, args.author),
+            )
+        raw = membership_receipt.encode()
+        path = args.destination
+
+        def write(stream: BinaryIO) -> None:
+            stream.write(raw)
+
+        def same(parent: int) -> bool:
+            return (
+                _small_file(
+                    Path(path.name), MAX_MEMBERSHIP_RECEIPT_BYTES, parent=parent
+                )
+                == raw
+            )
+
+        write_checked_file(path, write, same)
+        return {
+            "status": "MembershipReceiptWritten",
+            "epoch": membership_receipt.epoch.hex(),
+            "policy": membership_receipt.policy.hex(),
+            "peer": openssh_fingerprint(membership_receipt.peer),
+            "file": str(path),
+        }
     if args.command == "inbox":
         with reader_type.open(args.store, args.repository) as reader:
             return inbox(
@@ -1214,6 +1278,21 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         if args.command == "team":
             if not isinstance(store, GovernedWorkflowStore):
                 raise ValueError("team requires a governed workspace")
+            if args.action == "record-receipt":
+                from . import membership_receipt_store as receipts
+
+                membership_receipt, current, recorded = receipts.record_receipt(
+                    store, _small_file(args.source, MAX_MEMBERSHIP_RECEIPT_BYTES)
+                )
+                return {
+                    "status": "MembershipReceiptRecorded"
+                    if recorded
+                    else "MembershipReceiptUnchanged",
+                    "epoch": membership_receipt.epoch.hex(),
+                    "policy": membership_receipt.policy.hex(),
+                    "peer": openssh_fingerprint(membership_receipt.peer),
+                    "current": current,
+                }
             if args.action != "init":
                 root = store._trust().bundle.trusted_root
                 signer = ssh_agent_signer(args.signer_socket, root)
