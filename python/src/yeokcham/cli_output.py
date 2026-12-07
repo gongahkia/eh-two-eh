@@ -1117,14 +1117,45 @@ def human(
             for row in _rows(result["planned_spaces"]):
                 yield from _identity("Space", row["space"], terminal)
                 yield f"  {row['count']} Saves, #{row['first']} through #{row['last']}."
-            if result["objects"] is not None:
+            for label, used_key, limit_key in (
+                ("Retained Saves", "save_count", "save_limit"),
+                ("Store metadata bytes", "metadata_bytes", "metadata_byte_limit"),
+                ("Unique objects", "objects", "object_limit"),
+                ("Canonical object bytes", "object_bytes", "object_byte_limit"),
+                (
+                    "Save requests for whole-history recovery",
+                    "save_request_count",
+                    "save_request_limit",
+                ),
+            ):
+                limit = cast(int, result[limit_key])
+                used = cast(int | None, result[used_key])
+                if used is None:
+                    yield from terminal.wrap(
+                        f"{label}: limit {limit:,}, usage not verified."
+                    )
+                else:
+                    remaining = (
+                        f"{limit - used:,} remaining"
+                        if used <= limit
+                        else f"{used - limit:,} over"
+                    )
+                    yield from terminal.wrap(
+                        f"{label}: {used:,} of {limit:,} ({remaining})."
+                    )
+            if cast(int, result["save_request_count"]) > cast(
+                int, result["save_request_limit"]
+            ):
                 yield from terminal.wrap(
-                    f"Verified closure: {cast(int, result['objects']):,} unique objects, "
-                    f"{cast(int, result['object_bytes']):,} canonical bytes."
+                    "This archive would require selective recovery for individual Saves."
                 )
             if result["blocked"] is not None:
                 yield from terminal.wrap(
                     "Backup would be blocked. " + _safe(result["blocked"])
+                )
+                yield from terminal.wrap(
+                    "Full and incremental backups use the same retained-history limits. "
+                    "Keep your verified archives and use backup status to check coverage."
                 )
             else:
                 yield "Run backup create to freeze and verify an archive."
@@ -1206,8 +1237,12 @@ def human(
                             previous["manifest"],
                             terminal,
                         )
-                    if request is None or request["state"] in ("Verified", "Retired"):
+                    if not result.get("new_archive_blocked") and (
+                        request is None or request["state"] in ("Verified", "Retired")
+                    ):
                         yield "Use backup create with a fresh request key to cover this Save."
+            if result.get("new_archive_blocked"):
+                yield from terminal.wrap(_safe(result["new_archive_blocked"]))
             if previous is not None:
                 yield "Archive availability was last checked when its receipt was recorded."
         case "backup":

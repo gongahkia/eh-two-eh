@@ -16,7 +16,7 @@ from .errors import Code, require
 from .identities import CaptureId, SnapshotId, StoredObjectId, WorkspaceId
 from .private_store import _key
 
-_MAX_REQUESTS = 16384
+_MAX_DRAFTS = 16384
 _PORTABLE_ORIGIN = "SELECT 1 FROM sqlite_schema WHERE name='archive_install'"
 
 
@@ -62,11 +62,11 @@ def project_history(
             """SELECT space,key,digest,expected_version,parent,snapshot,state,
                       changed,result_seq,result_version
                FROM save_request ORDER BY space,key LIMIT ?""",
-            (_MAX_REQUESTS + 1,),
+            (archive_limits.SAVE_REQUESTS + 1,),
         )
     )
     require(
-        len(requests) <= _MAX_REQUESTS,
+        len(requests) <= archive_limits.SAVE_REQUESTS,
         Code.RESOURCE_LIMIT,
         "archive Save request count",
     )
@@ -130,10 +130,10 @@ def project_history(
     drafts = tuple(
         db.execute(
             "SELECT * FROM restore_draft ORDER BY space,key LIMIT ?",
-            (_MAX_REQUESTS + 1,),
+            (_MAX_DRAFTS + 1,),
         )
     )
-    require(len(drafts) <= _MAX_REQUESTS, Code.RESOURCE_LIMIT, "archive draft count")
+    require(len(drafts) <= _MAX_DRAFTS, Code.RESOURCE_LIMIT, "archive draft count")
     return PortableHistory(
         manifest,
         spaces,

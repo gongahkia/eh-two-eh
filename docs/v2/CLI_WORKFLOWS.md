@@ -695,6 +695,20 @@ created archives can still be read using their original pins and key.
 Use a release with segmented archive support to open these archives and any
 Store whose archive catalog has grown past the earlier Save or object limit.
 
+Check the remaining capacity in `backup plan` before a busy run of Saves or
+large binary edits. The plan distinguishes the archive limits from free
+filesystem space. A new full base or an incremental archive still covers the
+entire retained closure and has the same limits. At the limit, verify and
+retain the last archive that fits. If later Saves no longer fit, check their
+exact coverage with `backup status --save NUMBER`. Use
+[owner-only private exchange](#continue-private-work-across-two-offline-devices)
+to preserve selected newer Saves on another device while keeping the existing
+archive and local history. Private exchange covers individual Saves.
+
+Whole-history installation also has a 16,384 Save-request limit. A no-change
+request may use a slot without creating a new Save. When the plan or inventory
+reports that limit, use selective recovery to open the archived Saves.
+
 ### Back up changes against a verified full archive
 
 After a small edit, Save your work and create a new archive referencing the

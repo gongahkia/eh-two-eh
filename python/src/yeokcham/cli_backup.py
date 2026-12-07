@@ -432,6 +432,10 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
                     (args.space.raw, current.identity.sequence, current.snapshot.raw),
                 ).fetchone()
             )
+            retained = db.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM save LIMIT ?)",
+                (archive_limits.SAVES + 1,),
+            ).fetchone()[0]
     result: dict[str, object] = {
         "status": "BackupStatus",
         "save": None if current is None else current.identity.sequence,
@@ -464,6 +468,11 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
     if args.storage:
         filesystem = os.statvfs(args.store)
         result["available_bytes"] = filesystem.f_bavail * filesystem.f_frsize
+    if retained > archive_limits.SAVES:
+        result["new_archive_blocked"] = (
+            f"A new backup would exceed the {archive_limits.SAVES:,}-Save archive limit. "
+            "Existing receipts still identify the covered Saves."
+        )
     return result
 
 
@@ -624,6 +633,7 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
     with GovernedWorkflowReader.open(args.store, args.repository) as reader:
         metadata = reader._metadata
         with metadata._reader(), metadata._connection() as db:
+            db.execute("BEGIN")
             counts = db.execute(
                 f"""SELECT count(*),coalesce(sum(NOT EXISTS (
                        SELECT 1 FROM archive_save_pin p
@@ -638,6 +648,9 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
             space_rows = db.execute(
                 "SELECT space,min(seq),max(seq),count(*) FROM save GROUP BY space ORDER BY space LIMIT 4097"
             ).fetchall()
+            request_count = db.execute("SELECT count(*) FROM save_request").fetchone()[
+                0
+            ]
             result: dict[str, object] = {
                 "status": "BackupPlan",
                 "save_count": counts[0],
@@ -659,10 +672,16 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
                 "object_byte_limit": archive_limits.OBJECT_BYTES,
                 "metadata_byte_limit": archive_limits.IMAGE_BYTES,
                 "blocked": None,
+                "save_request_count": request_count,
+                "save_request_limit": archive_limits.SAVE_REQUESTS,
             }
-            if counts[0] > archive_limits.SAVES or len(space_rows) > 4096:
+            if counts[0] > archive_limits.SAVES:
                 result["blocked"] = (
-                    "Retained history exceeds the segmented Save or Space limit."
+                    f"Retained history exceeds the {archive_limits.SAVES:,}-Save archive limit."
+                )
+            elif len(space_rows) > 4096:
+                result["blocked"] = (
+                    "Retained history exceeds the 4,096-Space archive limit."
                 )
             elif metadata_bytes > archive_limits.IMAGE_BYTES:
                 result["blocked"] = (

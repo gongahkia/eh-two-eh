@@ -99,7 +99,8 @@ def _saved_rows(db: sqlite3.Connection) -> tuple[ArchivedSave, ...]:
     require(
         len(rows) <= archive_limits.SAVES,
         Code.RESOURCE_LIMIT,
-        "archive Save count exceeds the segmented limit",
+        f"Retained history exceeds the {archive_limits.SAVES:,}-Save archive limit. "
+        "An incremental archive uses the same limit.",
     )
     return tuple(
         ArchivedSave(CaptureId(WorkspaceId(space), seq), SnapshotId(snapshot))

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 
 import pytest
 from test_contextual_cli import invoke, project, result
+from yeokcham import archive_limits, cli
 from yeokcham.archive_artifact import open_archive
 from yeokcham.archive_workflow_store import _extend_archive_tables
 from yeokcham.cli_backup import _readback
@@ -83,6 +84,67 @@ def recovery_options(created, key_file):
         "--manifest",
         created["manifest"],
     )
+
+
+def test_archive_capacity_and_selective_recovery_above_request_limit(
+    tmp_path, monkeypatch, capsys
+):
+    work, _, state = project(tmp_path)
+    asset = work / "stock.bin"
+    asset.write_bytes(random.Random(836).randbytes(4_096))
+    result(work, state, "init")
+    result(work, state, "save", "--key", "unchanged")
+    archive, key = tmp_path / "archive", tmp_path / "recovery-key"
+    with signer(tmp_path) as (socket, public):
+        receipt = result(
+            work,
+            state,
+            "backup",
+            "create",
+            archive,
+            *create_options(key, socket, public),
+        )
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setattr(archive_limits, "SAVES", 1)
+    monkeypatch.setattr(archive_limits, "SAVE_REQUESTS", 1)
+
+    assert cli.main(["backup", "plan", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)["result"]
+    assert plan["save_count"] == plan["save_limit"] == 1
+    assert plan["save_request_count"] == 2 and plan["blocked"] is None
+    with monkeypatch.context() as limit:
+        limit.setattr(archive_limits, "OBJECT_BYTES", plan["object_bytes"] - 1)
+        assert cli.main(["backup", "plan", "--json"]) == 0
+        blocked = json.loads(capsys.readouterr().out)["result"]
+        assert cli.main(["backup", "plan"]) == 0
+    plan_output = " ".join(capsys.readouterr().out.split())
+    assert "Retained Saves: 1 of 1 (0 remaining)" in plan_output
+    assert "archive would require selective recovery" in plan_output
+    assert "canonical object bytes" in blocked["blocked"]
+    assert "Backup would be blocked" in plan_output
+
+    original = asset.read_bytes()
+    asset.write_bytes(random.Random(837).randbytes(4_096))
+    result(work, state, "save", "--key", "second-binary")
+    assert cli.main(["backup", "status"]) == 0
+    status = " ".join(capsys.readouterr().out.split())
+    assert "Private Save #1 has no verified backup receipt" in status
+    assert "new backup would exceed the 1-Save archive limit" in status
+    assert "fresh request key" not in status
+
+    monkeypatch.chdir(work.parent)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "replacement"))
+    pins = recovery_options(receipt, key)
+    assert cli.main(["backup", "inventory", str(archive), *pins, "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)["result"]
+    assert "whole-history recovery limit" in view["whole_history_limit"]
+    checkout = work.with_name("recovered")
+    assert (
+        cli.main(["backup", "recover", str(archive), *pins, "--current", str(checkout)])
+        == 0
+    )
+    assert (checkout / asset.name).read_bytes() == original
 
 
 def test_incremental_backup_reuses_a_pinned_full_archive_and_recovers(tmp_path):

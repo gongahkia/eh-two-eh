@@ -278,12 +278,17 @@ def walk_segmented_objects(
         )
         if identity not in seen:
             unique_bytes += len(data)
-            require(
-                unique_bytes <= archive_limits.OBJECT_BYTES
-                and len(seen) < archive_limits.OBJECTS,
-                Code.RESOURCE_LIMIT,
-                "segmented archive object inventory budget",
-            )
+            if unique_bytes > archive_limits.OBJECT_BYTES:
+                raise ContentError(
+                    Code.RESOURCE_LIMIT,
+                    f"Retained closure needs at least {unique_bytes:,} canonical object bytes. "
+                    f"The archive limit is {archive_limits.OBJECT_BYTES:,} bytes.",
+                )
+            if len(seen) >= archive_limits.OBJECTS:
+                raise ContentError(
+                    Code.RESOURCE_LIMIT,
+                    f"Retained closure needs more than {archive_limits.OBJECTS:,} unique objects.",
+                )
             # Check the address before making any frame reusable on interruption.
             codec.unpack(data, identity)
             visit(identity, data)

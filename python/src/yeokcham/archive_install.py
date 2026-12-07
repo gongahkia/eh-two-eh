@@ -179,7 +179,11 @@ def _history(
     save_rows = []
     covered = {item.state for item in expected.saves}
     count = db.execute("SELECT count(*) FROM save_request").fetchone()[0]
-    require(count <= 16384, Code.RESOURCE_LIMIT, "archive Save request count")
+    require(
+        count <= archive_limits.SAVE_REQUESTS,
+        Code.RESOURCE_LIMIT,
+        "archive Save request count exceeds the whole-history recovery limit",
+    )
     for archived in _spaces(db):
         space = archived.workspace
         state = SpaceState(space, 0, None, 0)
@@ -376,7 +380,7 @@ def inspect_archive_layout(
             )
             _installation_history(db, profile, history, objects, manifest)
         except ContentError as error:
-            if error.code is not Code.UNSUPPORTED:
+            if error.code not in (Code.UNSUPPORTED, Code.RESOURCE_LIMIT):
                 raise
             limitation = str(error)
         pending = (
