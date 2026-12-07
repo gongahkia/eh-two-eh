@@ -746,10 +746,12 @@ def human(
                     yield from _identity(state, member["peer"], terminal)
                 yield "Use team record-receipt FILE to record a signed receipt sent by a teammate."
             elif result["status"] == "MembershipReceiptWritten":
-                yield "Signed receipt for verified membership. Send the receipt file to the team operator."
+                yield "Signed receipt for verified membership."
+                yield "Send the receipt file to the team operator."
                 yield from _identity("Receipt file", result["file"], terminal)
                 yield from _identity("Peer key", result["peer"], terminal)
                 yield from _identity("Authority epoch", result["epoch"], terminal)
+                yield from _identity("Review policy", result["policy"], terminal)
             elif result["status"] in (
                 "MembershipReceiptRecorded",
                 "MembershipReceiptUnchanged",
@@ -804,11 +806,15 @@ def human(
             )
             yield from _identity("Authority epoch", result["authority_epoch"], terminal)
             yield from terminal.wrap(
-                "To confirm this membership update to the team operator, see yeokcham-v2 team acknowledge --help."
+                "To acknowledge this update, run yeokcham-v2 team acknowledge --help."
             )
             if result["offered_record"] != result["record"]:
                 yield from terminal.wrap(
                     "To open the offered version in a new checkout, use clone with this invitation."
+                )
+                yield from terminal.wrap(
+                    "To preview bringing an existing clean team checkout forward, "
+                    "run yeokcham-v2 update RECORD using the offered record."
                 )
             heads = cast(list[str], result["heads"])
             if len(heads) > 1:
