@@ -318,7 +318,9 @@ and `workflow-policy` commands remain available.
 
 Give each peer the offer directory or its HTTPS location. Deliver
 the printed `yc2-clone` trust reference separately over an authenticated
-channel. Run the following from the directory that will hold the checkout.
+channel. Before review begins, give reviewers each publisher's verified
+public key and teammate name over an authenticated channel as well.
+Run the following from the directory that will hold the checkout.
 For a one-machine pilot, give each peer its own signing key and a separate
 checkout parent with mode `0700`. Set an absolute `XDG_STATE_HOME` under
 `/home`, outside the checkout parent, for each peer. Use the canonical path
@@ -610,6 +612,11 @@ give the publisher an invitation for the current record. They can
 into a fresh checkout and share them with a new request key. Use the new
 revision ID for review.
 
+Run `preview REVISION` and read the exact changes. Before approving, compare
+each displayed signing-key fingerprint with `ssh-keygen -lf KEY.pub` using
+the independently verified contributor key from team setup. Get any missing
+key from the team operator through the authenticated channel before signing.
+
 ```sh
 yeokcham-v2 preview "$REVISION"
 yeokcham-v2 review approve --select "$REVISION" --author "$REVIEWER" --signer-socket "$SSH_AUTH_SOCK"
@@ -628,10 +635,8 @@ yeokcham-v2 review approve --select "$FIRST" --select "$SECOND" \
 yeokcham-v2 preview "$FIRST" "$SECOND" --author "$ACCEPTOR" --write-intent ../accept.intent
 ```
 
-Read the text patches, binary identities or conflicting paths. The human
-preview shows each revision's signing-key fingerprint. Compare it with
-`ssh-keygen -lf KEY.pub` for the contributor's independently verified key.
-A preview can show the patch while review is still required before acceptance.
+Read the text patches, binary identities or conflicting paths. A preview
+can show the patch while review is still required before acceptance.
 For large selections, continue with `--after-path-hex` as in `diff`.
 An unresolved selection or outstanding required review produces no
 acceptance file. Authors cannot count toward
