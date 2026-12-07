@@ -53,6 +53,65 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   authorized local store. To send a selected change to another peer, use the
   signed [publication and exchange primitives](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
 
+### Try Yeokcham on an existing Git project
+
+Start the trial from a pinned commit in a separate directory. The original
+Git checkout can contain staged edits, unstaged edits, and private drafts.
+Set `SOURCE` to its absolute path and run this on the qualified Linux setup.
+
+```sh
+BASE=$(git -C "$SOURCE" rev-parse --verify 'HEAD^{commit}')
+PILOT=$(mktemp -d "$HOME/yeokcham-git.XXXXXX")
+export XDG_STATE_HOME="$PILOT/state"
+mkdir -m 700 "$PILOT/checkouts"
+git clone --no-local --no-checkout -- "$SOURCE" "$PILOT/checkouts/return"
+git -C "$PILOT/checkouts/return" switch --detach "$BASE"
+mkdir "$PILOT/checkouts/trial"
+GIT_INDEX_FILE="$PILOT/index" git -C "$PILOT/checkouts/return" read-tree "$BASE"
+GIT_INDEX_FILE="$PILOT/index" git -C "$PILOT/checkouts/return" \
+  checkout-index --all --prefix="$PILOT/checkouts/trial/"
+cd "$PILOT/checkouts/trial"
+yeokcham-v2 init
+```
+
+The temporary index materializes the pinned project using Git's normal
+checkout rules. This example covers ordinary tracked files, executable
+bits, and symlinks. Projects with submodules or external checkout filters
+need their usual setup. Add a `.yeokchamignore` rule for generated content
+in the trial as needed. Git ignore rules apply to the Git checkout.
+
+Edit one tracked file and run `yeokcham-v2 save`. Copy its exact **Reference**
+to `REVIEWED`. A successor can review and open that Save without touching
+the original Git checkout.
+
+```sh
+yeokcham-v2 diff "$REVIEWED"
+yeokcham-v2 attach ../reviewed --from "$REVIEWED"
+```
+
+For team review, produce `reviewed` by cloning the exact accepted invitation.
+The shared tree starts empty. First publish and accept the pinned baseline
+for the paths the team will review. Then share and accept only the selected
+changes using the [team walkthrough](#set-up-the-first-two-peers).
+
+To bring back an approved edit to an existing file, set `EDITED` to its path
+relative to the project root. Generate a Git patch from the two checkout
+files. Git returns 1 when it finds a difference. Read the patch and check
+that it stages cleanly against the pinned commit.
+
+```sh
+cd "$PILOT/checkouts"
+git diff --no-index --binary --no-ext-diff --no-textconv \
+  -- "return/$EDITED" "reviewed/$EDITED" > "$PILOT/selected.patch" || test "$?" -eq 1
+git -C return apply -p2 --check --index "$PILOT/selected.patch"
+git -C return apply -p2 --index "$PILOT/selected.patch"
+git -C return diff --cached
+```
+
+The resulting staged patch is in the independent Git clone. Build or test
+it there, then integrate it into your original Git project through your
+usual review process.
+
 ### Find a private Save by path or label
 
 Use a path relative to the project root, even from a child directory.

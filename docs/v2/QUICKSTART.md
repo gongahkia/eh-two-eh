@@ -16,6 +16,8 @@ yeokcham-v2 --help
 ```
 
 Try a disposable project before adopting your own.
+For an existing Git project, follow the
+[side-by-side Git trial](CLI_WORKFLOWS.md#try-yeokcham-on-an-existing-git-project).
 
 ```sh
 mkdir -m 700 "$HOME/yeokcham-projects"

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from agent_composition_fixture import WORKLOADS
+from test_contextual_cli import result
 
 _ENV = os.environ | {
     "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -63,6 +64,68 @@ def _jj(path, *args):
         'user.email="fixture@example.invalid"',
         *args,
     )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="Git binary unavailable")
+def test_pinned_git_checkout_round_trip_preserves_original_work(tmp_path):
+    source, checkouts = tmp_path / "source", tmp_path / "checkouts"
+    source.mkdir()
+    checkouts.mkdir(mode=0o700)
+    _git(source, "init", "-q")
+    (source / "settings.txt").write_text("gate=A\n")
+    (source / ".gitattributes").write_text("settings.txt export-ignore\n")
+    _git(source, "add", ".")
+    _git(source, "commit", "-qm", "Baseline")
+    pin = _git(source, "rev-parse", "HEAD").strip().decode()
+    (source / "settings.txt").write_text("staged value\n")
+    _git(source, "add", "settings.txt")
+    (source / "settings.txt").write_text("unstaged value\n")
+    (source / "draft").write_text("private to source\n")
+    index = (source / ".git" / "index").read_bytes()
+
+    return_path, trial = checkouts / "return", checkouts / "trial"
+    _git(checkouts, "clone", "--no-local", "--no-checkout", "--", source, return_path)
+    _git(return_path, "switch", "--detach", pin)
+    trial.mkdir()
+    env = _ENV | {"GIT_INDEX_FILE": str(tmp_path / "index")}
+    for arguments in (
+        ("read-tree", pin),
+        ("checkout-index", "--all", f"--prefix={trial}/"),
+    ):
+        subprocess.run(["git", *arguments], cwd=return_path, env=env, check=True)
+
+    state = tmp_path / "state"
+    assert (trial / "settings.txt").read_text() == "gate=A\n"
+    assert not (trial / ".git").exists() and not (trial / "draft").exists()
+    result(trial, state, "init")
+    (trial / "settings.txt").write_text("gate=B\n")
+    (trial / "trial-draft").write_text("private to trial\n")
+    saved = result(trial, state, "save")["reference"]
+    result(checkouts, state, "attach", "reviewed", "--from", saved)
+    diff = _process(
+        checkouts,
+        "git",
+        "diff",
+        "--no-index",
+        "--binary",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--",
+        "return/settings.txt",
+        "reviewed/settings.txt",
+    )
+    assert diff.returncode == 1, diff.stderr
+    patch = tmp_path / "selected.patch"
+    patch.write_bytes(diff.stdout)
+    _git(return_path, "apply", "-p2", "--check", "--index", patch)
+    _git(return_path, "apply", "-p2", "--index", patch)
+    assert _git(return_path, "diff", "--cached", "--name-only") == b"settings.txt\n"
+    assert (return_path / "settings.txt").read_text() == "gate=B\n"
+    assert not (return_path / "trial-draft").exists()
+    assert (source / "settings.txt").read_text() == "unstaged value\n"
+    assert (source / "draft").read_text() == "private to source\n"
+    assert (source / ".git" / "index").read_bytes() == index
+    assert _git(source, "rev-parse", "HEAD").strip().decode() == pin
 
 
 def _files(path, role):
