@@ -1007,6 +1007,112 @@ exact current archived Save, and verified that replay preserved the next
 local Save. All 378 portable tests passed, along with lint, formatting,
 strict typing, workflow and documentation checks.
 
+## Routine Saves, archive rollover, and a Git trial
+
+The qualified runtime profiled explicit `save` and exact historical `diff`
+with a small text edit beside an unchanged 88 MiB binary. The original
+and candidate runs used CPU 5 on the same host. These were individual
+profiled runs under varying background load. The explicit Save used the
+chunk-boundary proof from the current native scan. Historical diff reused
+proved boundaries across its two snapshots. Both operations continued to
+read and verify retained object addresses and full content identities.
+Measured chunk walks fell from two to one for each command. The old and new
+historical diff JSON matched byte-for-byte. Removing or corrupting a retained
+chunk refused historical diff, and corrupted content prevented a durable
+manual Save receipt. [Save and diff regression](../../../python/tests/test_contextual_cli.py)
+
+| Operation | Baseline at `770f651` | Candidate |
+| --- | ---: | ---: |
+| Explicit Save after a text edit | 45.01 s | 27.02 s |
+| Historical diff of the two exact Saves | 44.46 s | 22.76 s |
+
+A follow-up pair replaced an 8 MiB binary on the same pinned CPU with the
+suite and archive jobs idle. Save took 5.47 s before and 3.46 s after.
+Historical diff took 8.56 s before and 4.49 s after. Both States and the
+rendered changes matched. An earlier pair alongside the suite and archive
+jobs had slower candidate wall times. The quiet pair is one sample per
+revision. A separate 2,400-file fixture also produced matching States and
+changes.
+
+The 100 MiB, 10,000-file Automatic Save fixture verified all twelve
+expected States in each run. With the suite and archive staging idle,
+median latency was 1.67 s and p95 was 1.81 s. With both jobs active on the
+same host, median latency was 3.40 s and p95 was 6.58 s. The five-second
+target passed in the quiet run and remains open under competing load.
+
+The archive byte fixture generated real canonical frames on demand for 44
+snapshots. The production walker accepted 4,294,967,295 and 4,294,967,296
+unique bytes and refused 4,294,967,297. An independent hash check covered
+every accepted frame and the final over-limit frame. The public CLI also
+verified an encrypted full archive with 4,290,766,080 canonical bytes across
+44 Saves. Creation and verification took 1,016 seconds on the shared
+Btrfs host. All 65,520 ciphertext files matched their independent SHA-256
+names. The earliest and latest Saves recovered in fresh state and matched
+their expected file digests. Adding Save #44 took the retained closure
+over the actual byte cap. Both full-history planning and incremental
+creation refused the request and left Save #43 covered. With the full
+archive disconnected, the standalone range for #44 selected 5,908,114
+canonical bytes. Creation and verification took 1.26 seconds. Fresh
+recovery took 1.96 seconds and matched the exact Save and every file digest.
+Each endpoint retained its own verified receipt.
+
+The rollover CLI regression also killed the archive writer while staging a range.
+Retrying reused the frozen selection even after another Save and
+refused changing the bounds under the original request key. The old and
+new archives recovered exact Saves independently.
+An independent operator created a verified range for Saves #16384–#16385
+after locating the former full archive's last receipt at #16383. A fresh
+Store opened #16385 with older archive reads blocked. The old archive's
+file hashes matched, and the new checkout matched the archived State and
+exact file bytes.
+[Standalone ranges](../CLI_WORKFLOWS.md#continue-backing-up-with-standalone-save-ranges)
+· [Interruption regression](../../../python/tests/test_cli_backup.py)
+
+A fresh Git user captured a selected Python edit from a pinned commit
+in a side-by-side trial. The user published and accepted that path with
+independent publisher and reviewer Stores and keys. The user's return patch
+was staged in an independent Git clone and passed two project tests and a
+focused regression assertion. A complete source fingerprint matched after
+the trial, including the source branch, HEAD, index, staged and unstaged
+diffs, project files, and untracked draft. The guide now connects the
+pinned Git baseline, accepted team baseline, and publisher checkout. A
+baseline trial also found that Git export attributes can omit or substitute
+tracked files, so the guide materializes the pinned commit with a temporary
+index. [Side-by-side Git trial](../CLI_WORKFLOWS.md#try-yeokcham-on-an-existing-git-project)
+· [Git round-trip regression](../../../python/tests/test_git_handoff_baseline.py)
+
+A newcomer and a separate successor used the CLI at 80 columns with color
+disabled. The first recorded a private gate edit and safely previewed a
+restore. The second opened the exact Save, added a single manifest
+instruction and verified the first checkout's later working diff was
+unchanged. A fresh reviewer then received two conflicting proposals from
+separate Stores and signing keys. The reviewer independently identified
+the requested gate instruction and binary object, accepted the selective
+result, and verified it in a fresh trusted clone. The competing proposal
+stayed in the inbox and the reviewer's own draft stayed in a private Save.
+The feedback led to visible runtime diagnostics in the main
+help, a clearer restore help description, and including the custom state
+directory in a handoff. Exact identifiers remain copyable on one logical
+line. [Quickstart](../QUICKSTART.md)
+
+On an offline Btrfs guest, foreground `service-run` initially refused an
+enrolled workspace after a reboot. Context discovery rejected the old
+attachment before the worker could check the durable enrollment. With
+foreground discovery admitting that recovery case, the worker verified the
+same native workspace before capturing. The wheel trial exercised an
+emulated CPU pause, an actual guest reboot and a post-reboot edit. The guest
+verified all four private Saves and opened the latest from a standalone
+encrypted range in a new Store. Ignored build output stayed outside the
+recovered checkout. Physical sleep, laptop behavior over a working week,
+and a human newcomer session remain to qualify.
+[Reboot workflow](../CLI_WORKFLOWS.md#resume-a-workspace-after-reboot)
+
+Native verification at `a9cda91` finished with 1,497 passes and one
+trusted-runtime skip. That skipped test passed in the isolated qualified
+guest. After the follow-up changes, 48 focused native tests and all 379
+portable tests passed. Lint, formatting, strict typing, workflow checks,
+documentation links, and the wheel build also passed.
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
