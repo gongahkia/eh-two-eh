@@ -89,10 +89,15 @@ yeokcham-v2 diff "$REVIEWED"
 yeokcham-v2 attach ../reviewed --from "$REVIEWED"
 ```
 
-For team review, produce `reviewed` by cloning the exact accepted invitation.
-The shared tree starts empty. First publish and accept the pinned baseline
-for the paths the team will review. Then share and accept only the selected
-changes using the [team walkthrough](#set-up-the-first-two-peers).
+For team review, start with the [team walkthrough](#set-up-the-first-two-peers).
+The shared tree starts empty. Publish the review paths from the pinned
+baseline in Save #0, have the reviewer accept them, and clone the resulting
+invitation into a new checkout using the publisher's existing Store. Make
+the edit in that checkout so its starting point is the accepted baseline.
+If the edit was already saved in the original trial, use
+[`carry`](#carry-selected-private-edits-onto-a-newer-version) to bring the
+chosen paths onto the new checkout's starting Save. Share and accept the
+selected edit, then use the final invitation to create `reviewed`.
 
 To bring back an approved edit to an existing file, set `EDITED` to its path
 relative to the project root. Generate a Git patch from the two checkout
