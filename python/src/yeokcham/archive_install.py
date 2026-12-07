@@ -715,7 +715,7 @@ def install_archive_history(
                 )
             with open_stage(path) as store:
                 if isinstance(history, PortableHistory):
-                    install_portable_history(store, history, objects)
+                    install_portable_history(store, history, objects, progress)
                 else:
                     _install_requests(
                         store, history, objects, resume=resume, progress=progress

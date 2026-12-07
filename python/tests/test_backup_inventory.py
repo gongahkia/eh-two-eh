@@ -218,6 +218,7 @@ archive_install.install_portable_history = interrupt
 raise SystemExit(cli.main(sys.argv[1:]))
 """,
             *full,
+            "--progress",
         ],
         cwd=tmp_path,
         env={**os.environ, "XDG_STATE_HOME": str(fresh)},
@@ -227,6 +228,7 @@ raise SystemExit(cli.main(sys.argv[1:]))
         check=False,
     )
     assert cut.returncode == -signal.SIGKILL, cut.stderr
+    assert b"archive objects (" in cut.stderr
     staged = list(fresh.rglob("FORMAT"))
     assert len(staged) == 1 and staged[0].parent.name == "history"
     recovered = result(tmp_path, fresh, *full)

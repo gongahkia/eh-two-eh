@@ -1,9 +1,10 @@
 """Project authenticated private history without activating old native state."""
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from . import archive_limits
 from .archive_coverage import (
     ArchiveHistory,
     CiphertextId,
@@ -147,6 +148,7 @@ def install_portable_history(
     store: DetachedStore,
     history: PortableHistory,
     objects: Mapping[StoredObjectId, bytes],
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     with store._connection() as db:
         existing = db.execute("SELECT manifest FROM archive_install").fetchone()
@@ -160,10 +162,18 @@ def install_portable_history(
     if isinstance(objects, SegmentedObjects):
         # The authenticated catalog has already proved the entire closure. Stage
         # each immutable frame once before publishing the verified projection.
-        for identity in objects:
-            if not store._files.sync_present_frame(identity):
+        total = len(objects)
+        reused = 0
+        for index, identity in enumerate(objects, 1):
+            if store._files.sync_present_frame(identity):
+                reused += 1
+            else:
                 raw = objects[identity]
                 store._files.put(identity, len(raw), iter((raw,)))
+            if progress is not None and (
+                index % archive_limits.PAGE_ROWS == 0 or index == total
+            ):
+                progress(f"Staged {index}/{total} archive objects ({reused} reused).")
         store._files.sync_existing_directory()
     else:
         for snapshot in sorted(history.roots(), key=lambda identity: identity.raw):

@@ -680,7 +680,7 @@ If power loss or an interruption stops recovery, repeat the same command
 with the same pins and local state directory. Yeokcham checks the archive
 again, reuses completed requests from the private staging directory, and
 makes the recovered history available after verification. `--progress`
-prints progress to stderr, including the number of reused requests.
+prints progress to stderr, including reused requests or staged objects.
 
 To recover one exact Save, copy its reference from the inventory and use
 `backup recover --save REFERENCE` with the same archive and pins. Use the
