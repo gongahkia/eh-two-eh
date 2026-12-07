@@ -168,6 +168,27 @@ def test_paragraph_wraps_at_words_without_changing_diff_wrapping():
     ]
 
 
+def test_diff_distinguishes_equal_save_numbers_in_two_spaces():
+    left, right = "a" * 32, "b" * 32
+    output = list(
+        human(
+            "diff",
+            {
+                "from": {"save": 1, "space": left},
+                "to": {"save": 1, "space": right},
+                "changes": [],
+                "next_after_path_hex": None,
+            },
+            "",
+            Terminal(80),
+        )
+    )
+    assert output[:2] == [
+        f"From Save #1 in Space {left}",
+        f"To Save #1 in Space {right}",
+    ]
+
+
 def test_duplicate_block_stays_visible_with_its_original_indentation():
     from difflib import unified_diff
 

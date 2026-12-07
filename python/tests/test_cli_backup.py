@@ -255,6 +255,8 @@ raise SystemExit(main(sys.argv[1:]))
     catalog = result(tmp_path, fresh, "backup", "inventory", new, *pins)
     assert catalog["save_range"] == second["save_range"]
     assert [row["reference"] for row in catalog["saves"]] == refs[2:]
+    inventory = invoke(tmp_path, fresh, "backup", "inventory", new, *pins).stdout
+    assert b"Private Save #3 (last in range)" in inventory
     invoke(tmp_path, fresh, "backup", "recover", new, *pins, code=1)
     assert not fresh.exists()
     old_ref = result(
@@ -280,6 +282,7 @@ raise SystemExit(main(sys.argv[1:]))
         work.with_name("later"),
     )
     assert opened["archive_reference"] == refs[3]
+    assert opened["range_archive"] is True
     assert (work.with_name("first") / "story").read_text() == "first\n"
     assert (work.with_name("later") / "story").read_text() == "version 3\n"
     assert story.read_text() == "later private version\n"

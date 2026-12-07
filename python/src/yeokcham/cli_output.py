@@ -141,7 +141,8 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
             "Required base manifest", result["base_manifest"], terminal
         )
     yield f"{result['save_count']} private Saves across {result['space_count']} Spaces."
-    if result.get("save_range"):
+    ranged = bool(result.get("save_range"))
+    if ranged:
         selection = cast(Fields, result["save_range"])
         yield f"Standalone private Save range #{selection['first']} through #{selection['last']}."
     if result["shared_record"] is not None:
@@ -178,12 +179,18 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
         if space != row["space"]:
             space = row["space"]
             yield from _identity("Space", space, terminal)
-        current = " (current at backup)" if row["archived_current"] else ""
+        current = ""
+        if row["archived_current"]:
+            current = " (last in range)" if ranged else " (current at backup)"
         yield f"Private Save #{row['save']}{current}"
         yield from _identity("Exact Save reference", row["reference"], terminal)
     if result["next_after"] is not None:
         yield from _identity("Next page (--after)", result["next_after"], terminal)
-    if saves:
+    if saves and ranged:
+        yield from terminal.paragraph(
+            "Open the last Save in this range with backup recover --current DIRECTORY."
+        )
+    elif saves:
         yield from terminal.wrap(
             "Open the archived current Save with backup recover --current DIRECTORY. "
             "Use the same pins and add --space SPACE if there is more than one current Save."
@@ -357,8 +364,14 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
 
 def _diff(result: Fields, terminal: Terminal) -> Iterator[str]:
     left, right = (cast(Fields, result[side]) for side in ("from", "to"))
-    target = "working files" if right.get("working") else f"#{right['save']}"
-    yield from terminal.wrap(f"Save #{left['save']} → {target}")
+    if not right.get("working") and left.get("space") != right.get("space"):
+        for label, side in (("From", left), ("To", right)):
+            yield from terminal.paragraph(
+                f"{label} Save #{side['save']} in Space {_safe(side['space'])}"
+            )
+    else:
+        target = "working files" if right.get("working") else f"#{right['save']}"
+        yield from terminal.wrap(f"Save #{left['save']} → {target}")
     yield from _render_changes(result, terminal)
 
 
@@ -1172,11 +1185,12 @@ def human(
                 yield "Run backup create to freeze and verify an archive."
             yield "This preview does not create an archive or cover unsaved edits."
         case "backup" if result["status"] == "Recovered checkout":
-            yield (
-                "This checkout was already recovered from the archived Save."
-                if result.get("replayed")
-                else "Opened the archived current Save in a new checkout."
-            )
+            if result.get("replayed"):
+                yield "This checkout was already recovered from the archived Save."
+            elif result.get("range_archive"):
+                yield "Opened the last Save in the archive range in a new checkout."
+            else:
+                yield "Opened the archived current Save in a new checkout."
             yield from _identity("Checkout", result["path"], terminal)
             yield from _identity(
                 "Archived source", result["archive_reference"], terminal

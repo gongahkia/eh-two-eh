@@ -998,7 +998,8 @@ def _recover(
     base: ArchiveBase | None,
 ) -> dict[str, object]:
     progress = _report if args.progress else None
-    if readback.catalog.version == archive_range.CATALOG_VERSION:
+    ranged = readback.catalog.version == archive_range.CATALOG_VERSION
+    if ranged:
         require(
             args.operation is None
             and (args.save is not None or args.current is not None),
@@ -1068,11 +1069,17 @@ def _recover(
     if args.current is not None:
         source, shared = _current_reference(artifact, readback, args.space)
         if progress is not None:
-            progress("Verifying the archived current Save.")
+            progress(
+                "Verifying the last Save in the archive range."
+                if ranged
+                else "Verifying the archived current Save."
+            )
         packet = recover_archived_save(capture=source.capture, **recover_input)
         cli_context._private_directory(cli_context.state_root())
         cli_context._private_directory(context.store.parent)
         checkout = _recover_checkout(args, source, packet, progress)
+        if ranged:
+            checkout["range_archive"] = True
         if shared is not None:
             checkout["archived_shared_record"] = shared.hex()
         return checkout

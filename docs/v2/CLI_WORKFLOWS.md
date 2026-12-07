@@ -26,6 +26,8 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   Other changes carry exact content IDs and modes. For paginated
   comparisons, use the returned
   `next_after_path_hex` with `--after-path-hex`.
+  A binary content ID identifies the canonical stored object. To compare raw
+  file bytes, open an exact checkout and compare or checksum the file there.
 - `restore SAVE --key REQUEST` freezes the preview and retains the earlier
   working State under the restore operation. The confirmation command is
   `restore --key REQUEST --confirm PLAN`. Follow the supplied command when
@@ -50,7 +52,9 @@ Linux/Btrfs profile. Use `yeokcham-v2 --help-all` to find advanced commands and
   the base identifies the original source Save. For an adopted project, the
   base is its initial Save. The first Save of an adopted project has no
   earlier base. A reference identifies private history within the same
-  authorized local store. To send a selected change to another peer, use the
+  authorized local store. Save numbers are local to each Space. Across
+  Spaces, use `diff --json` for the exact source and destination Space IDs.
+  To send a selected change to another peer, use the
   signed [publication and exchange primitives](implementation/REFERENCE_INCREMENTAL_GOVERNED_CLONE.md).
 
 ### Try Yeokcham on an existing Git project
