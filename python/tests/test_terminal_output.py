@@ -154,6 +154,20 @@ def test_wrap_preserves_wide_characters_and_combining_marks():
     assert list(Terminal(4).wrap("a語e\u0301語")) == ["a語e\u0301", "語"]
 
 
+def test_paragraph_wraps_at_words_without_changing_diff_wrapping():
+    terminal = Terminal(13)
+    assert list(terminal.paragraph("Check the signed invitation.")) == [
+        "Check the",
+        "signed",
+        "invitation.",
+    ]
+    assert list(terminal.wrap("Check the signed invitation.")) == [
+        "Check the sig",
+        "ned invitatio",
+        "n.",
+    ]
+
+
 def test_duplicate_block_stays_visible_with_its_original_indentation():
     from difflib import unified_diff
 

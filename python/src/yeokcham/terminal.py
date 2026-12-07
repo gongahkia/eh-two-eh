@@ -71,3 +71,22 @@ class Terminal:
             else:
                 line += " " + word
         yield line
+
+    def paragraph(self, text: str) -> Iterator[str]:
+        """Wrap prose between words where possible."""
+        line = ""
+        width = 0
+        for word in text.split():
+            size = cells(word)
+            if line and width + 1 + size > self.columns:
+                yield line
+                line, width = "", 0
+            if size > self.columns:
+                yield from self.wrap(word)
+            elif line:
+                line += " " + word
+                width += 1 + size
+            else:
+                line, width = word, size
+        if line:
+            yield line

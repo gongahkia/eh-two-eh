@@ -150,7 +150,7 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
         yield "Use selective recovery for this archive."
         yield from terminal.wrap(reason[:1].upper() + reason[1:] + ".")
     elif result["shared_record"] is not None:
-        yield from terminal.wrap(
+        yield from terminal.paragraph(
             "Whole-history recovery needs the matching --peer-checkpoint and an independent "
             "trust reference. Use --trust-file, --trust or the four individual peer pins."
         )
@@ -161,7 +161,7 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
                 yield from _identity("Request the original offer for", record, terminal)
             if result.get("more_pending_review"):
                 yield "Other unaccepted revisions were also recorded."
-        yield from terminal.wrap(
+        yield from terminal.paragraph(
             "Whole-history recovery restores accepted history. Get a current signed "
             "invitation before resuming pending review or acceptance."
         )
@@ -747,7 +747,7 @@ def human(
                 yield from _identity("Revision", revision, terminal)
                 for record in records:
                     yield from _identity("Accepted in", record, terminal)
-            yield from terminal.wrap(
+            yield from terminal.paragraph(
                 "Run catch-up to check your selected shared record. Preview any "
                 "remaining revisions separately before signing."
             )
@@ -1146,14 +1146,14 @@ def human(
             if cast(int, result["save_request_count"]) > cast(
                 int, result["save_request_limit"]
             ):
-                yield from terminal.wrap(
+                yield from terminal.paragraph(
                     "This archive would require selective recovery for individual Saves."
                 )
             if result["blocked"] is not None:
-                yield from terminal.wrap(
+                yield from terminal.paragraph(
                     "Backup would be blocked. " + _safe(result["blocked"])
                 )
-                yield from terminal.wrap(
+                yield from terminal.paragraph(
                     "Full and incremental backups use the same retained-history limits. "
                     "Keep your verified archives and use backup status to check coverage."
                 )
@@ -1177,7 +1177,7 @@ def human(
                     result["archived_shared_record"],
                     terminal,
                 )
-                yield from terminal.wrap(
+                yield from terminal.paragraph(
                     "This checkout restores private work only. For team history, recover "
                     "in separate fresh state with the matching peer checkpoint, or clone a trusted invitation."
                 )
@@ -1187,7 +1187,7 @@ def human(
                 yield from _identity(
                     "Recovered shared record", result["shared_record"], terminal
                 )
-                yield from terminal.wrap(
+                yield from terminal.paragraph(
                     "Before signing, receive the team's latest trusted invitation and run catch-up. "
                     "Ask publishers to resend outstanding offers. Check each with preview before approving."
                 )
@@ -1242,7 +1242,7 @@ def human(
                     ):
                         yield "Use backup create with a fresh request key to cover this Save."
             if result.get("new_archive_blocked"):
-                yield from terminal.wrap(_safe(result["new_archive_blocked"]))
+                yield from terminal.paragraph(_safe(result["new_archive_blocked"]))
             if previous is not None:
                 yield "Archive availability was last checked when its receipt was recorded."
         case "backup":
@@ -1272,7 +1272,7 @@ def human(
                 yield from _identity(
                     "Archived shared record", result["shared_record"], terminal
                 )
-                yield from terminal.wrap(
+                yield from terminal.paragraph(
                     "For whole-history recovery, keep the signed checkpoint from invite "
                     "--record RECORD and its independently stored trust reference."
                 )

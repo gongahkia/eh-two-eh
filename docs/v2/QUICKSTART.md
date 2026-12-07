@@ -66,6 +66,12 @@ edits. Look for the separate working-files line. If it reports changes or
 an unchecked workspace, inspect the reason before relying on a Save to
 carry those edits. Run `save` when you need a durable receipt now.
 
+For generated build output, add a rule to the project's `.yeokchamignore`.
+For example, `/generated/` excludes that root-level directory and its contents.
+Check an existing output path with `yeokcham-v2 ignore-explain generated/build.log`.
+Ignored files stay on disk and are outside future Saves. Verify a new rule
+with `diff` before relying on it.
+
 To hand off work, give the next person or agent the **Reference** printed by
 `save` or `history`. With the same local repository, they can run
 `yeokcham-v2 diff REFERENCE` to compare it with its exact starting point,
@@ -73,6 +79,8 @@ then `yeokcham-v2 attach ../next --from REFERENCE` to work in a separate
 directory. The new Space starts from the Save you handed off. Any later
 work in your directory stays there. To move a private Save to a device you
 own, follow [private exchange across offline devices](CLI_WORKFLOWS.md#continue-private-work-across-two-offline-devices).
+Add `--progress` to `attach` to see verification and checkout phases for a
+large Save.
 To share selected changes with a teammate, follow the
 [two-peer setup, sharing and review walkthrough](CLI_WORKFLOWS.md#set-up-the-first-two-peers).
 

@@ -1164,6 +1164,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         key: bytes,
         token: AttachmentToken,
         carried: tuple[SnapshotId, dict[StoredObjectId, bytes]] | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> AttachmentReceipt:
         """Continue an exact private Save in a separate attached Space."""
         self._validate_request(key, token)
@@ -1187,6 +1188,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
         self.register_workspace(space)
         initial = source.state
         canonical_manifests: set[ContentId] = set()
+        if progress is not None:
+            progress("Verifying the retained Save.")
         with metadata._writer(space):
             metadata._append_capture_locked(
                 space,
@@ -1210,6 +1213,8 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     reuse_existing=True,
                     canonical_manifests=canonical_manifests,
                 )
+        if progress is not None:
+            progress("Preparing and checking the checkout.")
         return self._attach(
             space,
             parent=parent,

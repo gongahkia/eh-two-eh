@@ -564,7 +564,12 @@ signal.pause()
     assert [change["path"] for change in comparison["changes"]] == ["binary", "story"]
     destination = work.with_name("successor")
     attach = ("attach", str(destination), "--from", source, "--key", "continue")
-    continued = result(tmp_path, state, *attach)
+    progress = invoke(tmp_path, state, *attach, "--progress", "--json")
+    assert progress.stderr.splitlines() == [
+        b"Verifying the retained Save.",
+        b"Preparing and checking the checkout.",
+    ]
+    continued = json.loads(progress.stdout)["result"]
     assert continued["space"] != initial["space"] and continued["base"] == source
     assert (destination / "story").read_bytes() == b"selected\n"
     assert (destination / "binary").read_bytes() == b"\x00selected"

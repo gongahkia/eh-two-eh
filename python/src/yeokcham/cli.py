@@ -266,6 +266,9 @@ def _parser(
         options = attach.add_mutually_exclusive_group()
         options.add_argument("--key", type=os.fsencode)
         options.add_argument("--key-hex", dest="key", type=bytes.fromhex)
+        attach.add_argument(
+            "--progress", action="store_true", help="show checkout progress on stderr"
+        )
         checkout = commands.add_parser(
             "checkout", help="open a locally verified accepted record in a new checkout"
         )
@@ -1750,9 +1753,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "init":
                 context, result = cli_context.initialize(args.directory)
             elif args.command == "attach":
+                from .transfer_progress import TransferProgress
+
                 key = args.key if args.key is not None else b"yeokcham/cli/continue/v1"
                 context, result = cli_context.continue_save(
-                    args.directory, args.source, key
+                    args.directory,
+                    args.source,
+                    key,
+                    progress=TransferProgress(online=False).phase
+                    if args.progress
+                    else None,
                 )
             elif args.command == "checkout":
                 origin = cli_context.discover(Path.cwd())

@@ -423,6 +423,7 @@ def continue_save(
     key: bytes,
     *,
     carried: tuple[SnapshotId, dict[StoredObjectId, bytes]] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[Context, dict[str, object]]:
     for_save(source)
     context, token, staging = _checkout(path, source.repository)
@@ -437,6 +438,7 @@ def continue_save(
             key=key,
             token=token,
             carried=carried,
+            progress=progress,
         )
         store.enroll_rebind(context.space)
         store.register_managed(context.space)
