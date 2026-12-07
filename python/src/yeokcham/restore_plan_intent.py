@@ -6,12 +6,20 @@ from typing import Self
 
 from . import codec
 from .errors import Code, ContentError, require
-from .identities import CaptureId, Identity, RepositoryId, SnapshotId, WorkspaceId
+from .identities import (
+    CaptureId,
+    Identity,
+    RecordId,
+    RepositoryId,
+    SnapshotId,
+    WorkspaceId,
+)
 
 MAX_INTENT_BYTES = 512
 _DOMAIN = b"yeokcham/restore-plan-intent/v1\0"
 _REBOUND_DOMAIN = b"yeokcham/restore-plan-intent/v2\0"
 _SELECTED_DOMAIN = b"yeokcham/restore-plan-intent/v3\0"
+_UPDATE_DOMAIN = b"yeokcham/restore-plan-intent/v4\0"
 _TAG = 13
 _VERSION = 1
 _MAX_VERSION = 2**63 - 1
@@ -50,6 +58,7 @@ class RestorePlanIntent:
     target_state: SnapshotId
     rebind: bytes | None = None
     selection: bytes | None = None
+    accepted: tuple[RecordId, SnapshotId, bytes] | None = None
 
     def __post_init__(self) -> None:
         require(
@@ -78,6 +87,18 @@ class RestorePlanIntent:
             _raw(self.rebind, 32)
         if self.selection is not None:
             _raw(self.selection, 32)
+        if self.accepted is not None:
+            record, state, key = self.accepted
+            _raw(key, 32)
+            require(
+                type(record) is RecordId
+                and type(state) is SnapshotId
+                and self.selection is None
+                and (self.source, self.source_state)
+                == (self.target, self.target_state),
+                Code.INVALID_CONTENT,
+                "checkout update must start from its exact private base",
+            )
 
     @property
     def workspace(self) -> WorkspaceId:
@@ -90,16 +111,23 @@ class RestorePlanIntent:
         return self.target, self.target_state
 
     @property
+    def materialization_state(self) -> SnapshotId:
+        return self.target_state if self.accepted is None else self.accepted[1]
+
+    @property
     def identity(self) -> RestorePlanIntentId:
         domain = {
             1: _DOMAIN,
             2: _REBOUND_DOMAIN,
             3: _SELECTED_DOMAIN,
+            4: _UPDATE_DOMAIN,
         }[self._wire_version]
         return RestorePlanIntentId(hashlib.sha256(domain + self.encode()).digest())
 
     @property
     def _wire_version(self) -> int:
+        if self.accepted is not None:
+            return 4
         if self.selection is not None:
             return 3
         return _VERSION if self.rebind is None else 2
@@ -122,14 +150,17 @@ class RestorePlanIntent:
         ]
         if self._wire_version >= 2:
             value.append(self.rebind)
-        if self.selection is not None:
+        if self._wire_version >= 3:
             value.append(self.selection)
+        if self.accepted is not None:
+            record, state, key = self.accepted
+            value.append([record.raw, state.raw, key])
         return codec.encode(value)
 
     @classmethod
     def decode(cls, raw: bytes) -> Self:
-        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=16, max_depth=2)
-        if type(value) is not list or len(value) not in (13, 14, 15):
+        value = codec.decode(raw, max_bytes=MAX_INTENT_BYTES, max_items=20, max_depth=2)
+        if type(value) is not list or len(value) not in (13, 14, 15, 16):
             raise ContentError(Code.INVALID_ENCODING, "restore intent array shape")
         (
             tag,
@@ -155,6 +186,20 @@ class RestorePlanIntent:
             "restore intent kind or version",
         )
         workspace = WorkspaceId(_raw(space, 16))
+        accepted = None
+        if version == 4:
+            coordinates = value[15]
+            require(
+                type(coordinates) is list and len(coordinates) == 3,
+                Code.INVALID_ENCODING,
+                "checkout update record and State",
+            )
+            assert isinstance(coordinates, list)
+            accepted = (
+                RecordId(_raw(coordinates[0], 32)),
+                SnapshotId(_raw(coordinates[1], 32)),
+                _raw(coordinates[2], 32),
+            )
         intent = cls(
             repository=RepositoryId(_raw(repository, 32)),
             attachment_claim=_raw(claim, 32),
@@ -171,7 +216,10 @@ class RestorePlanIntent:
             rebind=None
             if len(value) == 13 or value[13] is None
             else _raw(value[13], 32),
-            selection=None if len(value) < 15 else _raw(value[14], 32),
+            selection=None
+            if len(value) < 15 or value[14] is None
+            else _raw(value[14], 32),
+            accepted=accepted,
         )
         require(intent.encode() == raw, Code.NONCANONICAL, "restore intent bytes")
         return intent

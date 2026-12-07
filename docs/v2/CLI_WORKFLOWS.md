@@ -451,6 +451,36 @@ with its URL, trust reference and CA file. Verified objects retained by
 an incremental transfer can be reused. After receipt, `catch-up` shows the
 accepted record available for review.
 
+### Bring a checkout forward
+
+In a checkout opened with `clone` or `checkout`, receive the invitation and
+use the exact **Offered shared record** from its verified receipt.
+
+```sh
+yeokcham-v2 receive SOURCE --trust-file TRUST_FILE
+yeokcham-v2 update RECORD
+```
+
+The preview lists the files that would be added, replaced or removed. Run
+the printed `update --key-hex KEY --confirm PLAN` command to apply that
+exact record in place. Yeokcham starts a new private Save under the accepted
+record and keeps the earlier private Saves with their original team bases.
+Even when the bytes already match, the new Save records the new basis.
+A received invitation and a review selection leave the working files alone.
+
+Update requires working files and the current Save to match the checkout's
+team base. For private edits, save them and use `checkout RECORD DIRECTORY`
+with [carry](#carry-selected-private-edits-onto-a-newer-version). Use a fresh
+preview if files change before confirmation. If the operation is interrupted,
+run `status` and follow its `restore-status` command. The original
+confirmation resumes an operation whose file moves still match the journal.
+Follow the recovery preview when Yeokcham reports a file conflict.
+
+Use a Yeokcham version with checkout update support to reopen a Store after
+its first update preview. A private archive recovery restores the exact
+Save history. To reopen a team base after archive recovery, use a verified
+invitation or `checkout` from restored shared history.
+
 ## Review and accept shared work
 
 From a governed project, preview candidate record IDs returned by a verified
@@ -469,8 +499,9 @@ yeokcham-v2 catch-up --record "$RECEIVED_RECORD" --author "$REVIEWER" \
 
 Use the **Record to select** printed by the preview. Catch-up selects an
 already accepted record for local review. Private Saves and working files
-stay in their original checkout. Use `clone` to open those accepted files
-in a new checkout. If several accepted heads have diverged, run `reconcile`.
+stay in their original checkout. Use [update](#bring-a-checkout-forward) to
+bring a clean checkout forward or `clone` to open a new one. If several
+accepted heads have diverged, run `reconcile`.
 
 Once the local accepted record is current, receive or preview the candidate
 as usual. If the preview reports that the proposal uses a different base,

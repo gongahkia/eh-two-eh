@@ -366,13 +366,52 @@ def _accepted(db: sqlite3.Connection, repository: RepositoryId) -> VerifiedBasis
 
 
 def _checkout_basis(
-    db: sqlite3.Connection, metadata: _AttachmentMetadata, space: WorkspaceId
+    db: sqlite3.Connection,
+    metadata: _AttachmentMetadata,
+    space: WorkspaceId,
+    *,
+    capture: CaptureId | None = None,
 ) -> VerifiedBasis | None:
     if not metadata._peer_history:
         return None
+    from .restore_update_schema import installed
+
+    updates = installed(db)
     visited = set()
     while space not in visited:
         visited.add(space)
+        if updates:
+            if capture is None:
+                capture = metadata._state(db, space).cursor
+            if (
+                capture is not None
+                and db.execute(
+                    "SELECT 1 FROM restore_update_result WHERE space=? LIMIT 1",
+                    (space.raw,),
+                ).fetchone()
+            ):
+                updated = db.execute(
+                    """WITH RECURSIVE ancestry(seq) AS (
+                           VALUES(?) UNION ALL
+                           SELECT s.parent FROM save s JOIN ancestry a ON a.seq=s.seq
+                           WHERE s.space=? AND s.parent IS NOT NULL
+                             AND NOT EXISTS(SELECT 1 FROM restore_update_result r
+                                            WHERE r.space=s.space AND r.save=a.seq)
+                       )
+                       SELECT u.record,u.snapshot FROM ancestry a
+                       JOIN restore_update_result r ON r.space=? AND r.save=a.seq
+                       JOIN restore_operation o ON o.id=r.operation
+                       JOIN restore_update_intent u ON u.intent=o.intent
+                       LIMIT 1""",
+                    (capture.sequence, space.raw, space.raw),
+                ).fetchone()
+                if updated is not None:
+                    return VerifiedBasis(
+                        metadata.repository,
+                        BasisKind.ACCEPTED,
+                        RecordId(updated[0]),
+                        SnapshotId(updated[1]),
+                    )
         row = db.execute(
             """
             SELECT b.record,b.snapshot FROM workflow_checkout c
@@ -390,6 +429,7 @@ def _checkout_basis(
         origin = fork_origin(metadata, db, space)
         if origin is None:
             return None
+        capture = origin.capture
         space = origin.capture.workspace
     raise StoreError("InvalidStore", "private starting points form a cycle")
 
@@ -1321,9 +1361,9 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 (source.workspace.raw, key),
             ).fetchone()
             if row is None:
-                basis = _checkout_basis(db, metadata, source.workspace) or _accepted(
-                    db, metadata.repository
-                )
+                basis = _checkout_basis(
+                    db, metadata, source.workspace, capture=source
+                ) or _accepted(db, metadata.repository)
         if row is None:
             heads = self._trust().bundle.heads
             require(

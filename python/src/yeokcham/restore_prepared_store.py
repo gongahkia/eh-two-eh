@@ -15,7 +15,7 @@ from .attachment_reader import _AttachmentMetadata
 from .attachment_writer import _native_errors, _store_overlap
 from .detached_store import SpaceState
 from .errors import Code, ContentError
-from .identities import CaptureId, RepositoryId, WorkspaceId
+from .identities import CaptureId, RecordId, RepositoryId, WorkspaceId
 from .object_files import StoreError
 from .observation import DEFAULT_LIMITS, ObservationEvidence, ObservationLimits, RawPath
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
@@ -82,9 +82,15 @@ class PreparedRestore:
 
 
 class RestorePreviewStale(StoreError):
-    def __init__(self, target: CaptureId, paths: tuple[RawPath, ...] = ()) -> None:
+    def __init__(
+        self,
+        target: CaptureId,
+        paths: tuple[RawPath, ...] = (),
+        record: RecordId | None = None,
+    ) -> None:
         self.target = target
         self.paths = paths
+        self.record = record
         super().__init__("Stale", "Space preimage changed")
 
 
@@ -243,7 +249,16 @@ def _require_pending(
     ):
         raise StoreError("Stale", "restore operation needs the current pending serial")
     if not _same_preimage(operation, state):
-        raise RestorePreviewStale(operation.plan.intent.target, operation.plan.paths)
+        _stale_preview(operation)
+
+
+def _stale_preview(operation: RestoreOperation) -> None:
+    intent = operation.plan.intent
+    raise RestorePreviewStale(
+        intent.target,
+        operation.plan.paths,
+        None if intent.accepted is None else intent.accepted[0],
+    )
 
 
 def _expected_serial(value: int) -> None:
@@ -802,10 +817,13 @@ class RestorePreparedStore(RestoreRetentionStore):
             try:
                 _verify(metadata, inputs, staged, publish=True)
             except StalePreimage as error:
-                if not op.plan.paths:
+                if not op.plan.paths and op.plan.intent.accepted is None:
                     raise
+                intent = op.plan.intent
                 raise RestorePreviewStale(
-                    op.plan.intent.target, op.plan.paths
+                    intent.target,
+                    op.plan.paths,
+                    None if intent.accepted is None else intent.accepted[0],
                 ) from error
             progress = OperationProgress(
                 expected_serial + 1, OperationAction.PREPARE, OperationPhase.PREPARED

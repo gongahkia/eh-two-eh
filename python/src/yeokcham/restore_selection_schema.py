@@ -3,6 +3,7 @@
 import sqlite3
 from functools import lru_cache
 
+from . import restore_update_schema
 from .errors import Code, ContentError
 from .object_files import StoreError
 from .private_schema import schema_rows
@@ -97,6 +98,7 @@ def _updated(rows: Schema, *, reverse: bool = False) -> Schema | None:
 @lru_cache(maxsize=16)
 def base_schema(rows: Schema) -> Schema:
     """Project a scoped schema to its predecessor for exact admission."""
+    rows = restore_update_schema.base_schema(rows)
     if not all(item in rows for item in _SELECTION):
         return rows
     unextended = tuple(item for item in rows if item not in _SELECTION)

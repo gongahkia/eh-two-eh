@@ -156,8 +156,8 @@ def _blocker(
     intent = operation.plan.intent
     try:
         metadata._verify(intent.source_state)
-        if intent.target_state != intent.source_state:
-            metadata._verify(intent.target_state)
+        if intent.materialization_state != intent.source_state:
+            metadata._verify(intent.materialization_state)
     except ContentError as error:
         if error.code is Code.UNAVAILABLE:
             return PauseReason.STATE_UNAVAILABLE

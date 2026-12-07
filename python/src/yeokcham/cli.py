@@ -334,6 +334,21 @@ def _parser(
             help="select a Space-relative file or symlink (repeat to select multiple paths)",
         )
     restore.add_argument("--confirm", required=explicit, type=StagedPlanId.from_hex)
+    if not explicit:
+        update = command(
+            "update",
+            "preview or apply an exact accepted record in this checkout",
+            key=True,
+            auto_key=True,
+        )
+        update.add_argument(
+            "record",
+            metavar="RECORD",
+            nargs="?",
+            type=RecordId.from_hex,
+            help="exact accepted record from a verified invitation or catch-up",
+        )
+        update.add_argument("--confirm", type=StagedPlanId.from_hex, metavar="PLAN")
     command("restore-status", "inspect a restore by its original key", key=True)
 
     draft = command(
@@ -501,6 +516,7 @@ def _parser(
             "history",
             "diff",
             "restore",
+            "update",
             "restore-status",
             "attach",
             "carry",
@@ -589,10 +605,11 @@ def _restore_plan(
     reader: CopyOutRecoveryReader,
     space: WorkspaceId,
     key: bytes,
-    target: CaptureId,
+    target: CaptureId | None,
     *,
     paths: tuple[tuple[bytes, ...], ...] = (),
     detailed: bool = False,
+    record: RecordId | None = None,
 ) -> JsonLine:
     prior = reader.inspect_plan(space, key)
     if prior is None:
@@ -603,8 +620,15 @@ def _restore_plan(
             or attachment.seal is None
         ):
             raise StoreError("RecoveryRequired", "restore needs an active attachment")
+        expected = reader.workspace(space)
+        if target is None:
+            if expected.cursor is None:
+                raise ContentError(
+                    Code.UNAVAILABLE, "Update requires a current private Save."
+                )
+            target = expected.cursor
         prior = store.record_plan(
-            expected=reader.workspace(space),
+            expected=expected,
             attachment=AttachmentReceipt(
                 attachment.claim.identity, attachment.seal.identity
             ),
@@ -612,11 +636,17 @@ def _restore_plan(
             target_state=_capture_state(reader, target),
             key=key,
             paths=paths,
+            accepted=record,
         )
-    elif (prior.intent.target, prior.paths) != (target, tuple(sorted(paths))):
+    elif (
+        record is None
+        and (prior.intent.target, prior.paths) != (target, tuple(sorted(paths)))
+    ) or (
+        None if prior.intent.accepted is None else prior.intent.accepted[0]
+    ) != record:
         raise StoreError(
             "RequestMismatch",
-            "original restore key targets a different Save or path selection",
+            "original key targets a different Save, path selection or accepted record",
         )
     operation = store.start_operation(space, key=key)
     checkpoint = hashlib.sha256(b"yeokcham-v2/restore-checkpoint\0" + key).digest()
@@ -638,7 +668,7 @@ def _restore_plan(
         "status": "Preview",
         "operation": operation.identity.hex(),
         "confirm": staged.identity.hex(),
-        "target": target.sequence,
+        "target": prior.intent.target.sequence,
         "actions": [
             {
                 "path": os.fsdecode(b"/".join(action.path)),
@@ -660,11 +690,13 @@ def _restore_plan(
             {
                 "key_hex": key.hex(),
                 "retained_working_state": retained.working.hex(),
-                "target_state": prior.intent.target_state.hex(),
+                "target_state": prior.intent.materialization_state.hex(),
             }
         )
         if paths:
             result["result_state"] = retained.target.hex()
+    if record is not None:
+        result["target_record"] = record.hex()
     return result
 
 
@@ -685,10 +717,25 @@ def _restore_status(
         "action": progress.action,
         "key_hex": operation.plan.key.hex(),
         "target_save": intent.target.sequence,
-        "target_state": intent.target_state.hex(),
+        "target_state": intent.materialization_state.hex(),
         "source_save": intent.source.sequence,
         "source_state": intent.source_state.hex(),
     }
+    if intent.accepted is not None:
+        status["target_record"] = intent.accepted[0].hex()
+        if progress.action is OperationAction.COMPLETE:
+            completed = reader.inspect_completed(intent.workspace, operation.plan.key)
+            if (
+                completed is None
+                or completed.receipt is None
+                or completed.receipt.updated_save is None
+            ):
+                raise StoreError(
+                    "InvalidStore", "completed update lacks its private Save"
+                )
+            status["updated_save"] = completed.receipt.updated_save.sequence
+        elif progress.phase is OperationPhase.COMPLETED:
+            status["update_recovered"] = True
     if operation.plan.paths:
         status["paths"] = [
             os.fsdecode(b"/".join(path)) for path in operation.plan.paths
@@ -715,7 +762,13 @@ def _restore(
     space: WorkspaceId,
     key: bytes,
     confirm: StagedPlanId,
+    *,
+    update: bool = False,
 ) -> JsonLine:
+    intent = reader.inspect_plan(space, key)
+    if intent is not None and (intent.intent.accepted is not None) != update:
+        command = "restore" if update else "update"
+        raise StoreError("RequestMismatch", f"Confirm this plan with {command}.")
     staged = reader.inspect_staged(space, key)
     if staged is None or staged.identity != confirm:
         raise StoreError("RequestMismatch", "restore requires its exact staged plan")
@@ -1159,6 +1212,18 @@ def _write(
             )
         case "restore":
             return _restore(store, reader, space, key, args.confirm)
+        case "update-plan":
+            return _restore_plan(
+                store,
+                reader,
+                space,
+                key,
+                None,
+                record=args.record,
+                detailed=args.detailed,
+            )
+        case "update":
+            return _restore(store, reader, space, key, args.confirm, update=True)
         case "restore-recovery-plan":
             return _prepare_restore_recovery(store, space, key, args.serial, args.mode)
         case "restore-recover":
@@ -1440,6 +1505,15 @@ def _parse(argv: list[str], versioned: bool, explicit: bool) -> argparse.Namespa
             parser.error("--path requires a Save preview")
         if args.confirm is None:
             args.command = "restore-plan"
+    if args.command == "update":
+        if (args.record is None) == (args.confirm is None):
+            parser.error(
+                "give an accepted RECORD to preview or --confirm PLAN to apply"
+            )
+        if args.confirm is not None and args.key is None:
+            parser.error("--confirm requires the original --key or --key-hex")
+        if args.confirm is None:
+            args.command = "update-plan"
     return args
 
 
@@ -1640,10 +1714,18 @@ def main(argv: list[str] | None = None) -> int:
                 f" --path {quote(os.fsdecode(b'/'.join(path)))}"
                 for path in failure.paths
             )
+            command = (
+                f"update {failure.record.hex()}"
+                if failure.record is not None
+                else f"restore {target.sequence}"
+            )
             message = (
-                "The workspace changed after this restore preview. "
-                f"Run 'yeokcham-v2 restore {target.sequence} "
-                f"--space {target.workspace.hex()}{paths}' for a fresh preview."
+                "The workspace changed after this update preview. "
+                if failure.record is not None
+                else "The workspace changed after this restore preview. "
+            ) + (
+                f"Run 'yeokcham-v2 {command} --space {target.workspace.hex()}{paths}' "
+                "for a fresh preview."
             )
         elif isinstance(failure, StoreError) and not (explicit or versioned):
             message = message.removeprefix(f"{code}: ")

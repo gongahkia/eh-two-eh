@@ -1,12 +1,13 @@
 """Durable restore intent and original-key replay for a fresh attached store."""
 
+import hashlib
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
 from . import _attachment_linux as native
-from . import restore_plan_schema, restore_selection_schema
+from . import restore_plan_schema, restore_selection_schema, restore_update_schema
 from .attachment_control import AttachmentClaimId, AttachmentSealId
 from .attachment_reader import (
     AttachmentEvidence,
@@ -17,10 +18,10 @@ from .attachment_reader import (
 from .attachment_writer import AttachmentReceipt, AttachmentWriter, _WritableMetadata
 from .detached_store import SpaceState
 from .errors import Code, ContentError
-from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
+from .identities import CaptureId, RecordId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .observation import RawPath
-from .private_store import CaptureResult, Resolver, _key, _workspace_id
+from .private_store import MAX_SEQUENCE, CaptureResult, Resolver, _key, _workspace_id
 from .restore_plan_intent import RestorePlanIntent, RestorePlanIntentId
 from .restore_selection import decode_selection, selection_identity, selection_wire
 
@@ -47,6 +48,10 @@ class _PlanWriterMetadata(_WritableMetadata):
     _marker_prefix = restore_plan_schema.MARKER
     _expected_schema = staticmethod(restore_plan_schema.expected_schema)
     _install_schema = staticmethod(restore_plan_schema.install)
+
+
+def _update_key(key: bytes) -> bytes:
+    return hashlib.sha256(b"yeokcham/checkout-update-key/v1\0" + key).digest()
 
 
 def _projection(intent: RestorePlanIntent) -> tuple[bytes | int | None, ...]:
@@ -112,6 +117,18 @@ def _lookup(
             ):
                 raise StoreError("InvalidStore", "restore selection binding changed")
             paths = decode_selection(selection[0])
+        if intent.accepted is not None:
+            accepted = db.execute(
+                """SELECT u.record,u.snapshot FROM restore_update_intent u
+                   JOIN workflow_basis b ON b.record=u.record AND b.snapshot=u.snapshot
+                   WHERE u.intent=?""",
+                (intent.identity.raw,),
+            ).fetchone()
+            record, state, digest = intent.accepted
+            if accepted != (record.raw, state.raw) or digest != _update_key(key):
+                raise StoreError(
+                    "InvalidStore", "checkout update target binding changed"
+                )
     except ContentError as error:
         raise StoreError(
             "InvalidStore", f"invalid stored restore intent: {error}"
@@ -127,6 +144,8 @@ def _current_intent(
     target: CaptureId,
     target_state: SnapshotId,
     selection: bytes | None,
+    accepted: RecordId | None,
+    key: bytes,
 ) -> tuple[RestorePlanIntent, AttachmentEvidence]:
     space = expected.workspace
     if metadata._state(db, space) != expected:
@@ -154,6 +173,15 @@ def _current_intent(
             Code.INVALID_CONTENT, "target Save does not name the exact State"
         )
     source = metadata._capture(db, expected.cursor)
+    update = (
+        None
+        if accepted is None
+        else _update_target(metadata, db, source.identity, source.snapshot, accepted)
+    )
+    if update is not None and (
+        expected.next_sequence is None or expected.version >= MAX_SEQUENCE - 1
+    ):
+        raise StoreError("Exhausted", "checkout update needs a new private Save")
     return RestorePlanIntent(
         repository=metadata.repository,
         attachment_claim=attachment.claim.raw,
@@ -167,7 +195,58 @@ def _current_intent(
         target_state=target_state,
         rebind=rebind,
         selection=selection,
+        accepted=None if update is None else (*update, _update_key(key)),
     ), evidence
+
+
+def _update_target(
+    metadata: _AttachmentMetadata,
+    db: sqlite3.Connection,
+    source: CaptureId,
+    snapshot: SnapshotId,
+    record: RecordId,
+) -> tuple[RecordId, SnapshotId]:
+    from .reference_workflow_store import _checkout_basis
+
+    if not metadata._governed_history:
+        raise ContentError(Code.UNSUPPORTED, "update needs a verified team checkout")
+    base = _checkout_basis(db, metadata, source.workspace, capture=source)
+    if base is None:
+        raise ContentError(
+            Code.UNAVAILABLE,
+            "This workspace has no team starting record. Open the accepted files with checkout.",
+        )
+    if base.state != snapshot:
+        raise StoreError(
+            "PrivateChanges",
+            "Current Save contains private changes relative to its team base. "
+            "Open the newer team record with checkout and use carry to bring selected edits.",
+        )
+    if base.record == record:
+        raise StoreError(
+            "AlreadyCurrent", "This checkout already uses that accepted record."
+        )
+    row = db.execute(
+        "SELECT snapshot FROM workflow_basis WHERE record=?", (record.raw,)
+    ).fetchone()
+    if row is None:
+        raise ContentError(
+            Code.UNAVAILABLE,
+            "Receive the signed invitation for that exact accepted record before updating.",
+        )
+    if not db.execute(
+        """WITH RECURSIVE ancestry(record) AS (
+               VALUES(?) UNION
+               SELECT p.parent FROM workflow_parent p JOIN ancestry a USING(record)
+           ) SELECT 1 FROM ancestry WHERE record=?""",
+        (record.raw, base.record.raw),
+    ).fetchone():
+        raise ContentError(
+            Code.INVALID_CONTENT,
+            "That record is outside this checkout's forward history. "
+            "Use reconcile for diverging heads or checkout to open a separate directory.",
+        )
+    return record, SnapshotId(row[0])
 
 
 class RestorePlanReader(AttachmentReader):
@@ -236,6 +315,7 @@ class RestorePlanStore(AttachmentWriter):
         target_state: SnapshotId,
         key: bytes,
         paths: tuple[RawPath, ...] = (),
+        accepted: RecordId | None = None,
     ) -> RecordedRestorePlanIntent:
         """Record the exact inputs for later planning and replay them by original key."""
         _key(key)
@@ -272,6 +352,8 @@ class RestorePlanStore(AttachmentWriter):
                         target,
                         target_state,
                         selection,
+                        accepted,
+                        key,
                     )
                     if db.execute(
                         "SELECT 1 FROM restore_plan_intent WHERE id=?",
@@ -289,6 +371,7 @@ class RestorePlanStore(AttachmentWriter):
                     target,
                     target_state,
                     selection,
+                    accepted,
                 )
                 with metadata._files.locked(
                     "metadata-access", exclusive=True, read_only=True
@@ -296,8 +379,8 @@ class RestorePlanStore(AttachmentWriter):
                     metadata._seal_database()
                 return retained
             metadata._verify(intent.source_state)
-            if intent.target_state != intent.source_state:
-                metadata._verify(intent.target_state)
+            if intent.materialization_state != intent.source_state:
+                metadata._verify(intent.materialization_state)
             seal = evidence.seal
             assert seal is not None
             placement = native.inspect(
@@ -311,13 +394,23 @@ class RestorePlanStore(AttachmentWriter):
             projection = _projection(intent)
             with metadata._transaction("restore-plan") as db:
                 if _current_intent(
-                    metadata, db, expected, attachment, target, target_state, selection
+                    metadata,
+                    db,
+                    expected,
+                    attachment,
+                    target,
+                    target_state,
+                    selection,
+                    accepted,
+                    key,
                 ) != (intent, evidence):
                     raise StoreError(
                         "Stale", "restore intent inputs changed before COMMIT"
                     )
                 if raw_selection is not None:
                     restore_selection_schema.install(db)
+                if intent.accepted is not None:
+                    restore_update_schema.install(db)
                 db.execute(
                     "INSERT INTO restore_plan_intent VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (projection[0], space.raw, key, *projection[1:]),
@@ -326,6 +419,12 @@ class RestorePlanStore(AttachmentWriter):
                     db.execute(
                         "INSERT INTO restore_selection VALUES(?,?)",
                         (projection[0], raw_selection),
+                    )
+                if intent.accepted is not None:
+                    record, state, _ = intent.accepted
+                    db.execute(
+                        "INSERT INTO restore_update_intent VALUES(?,?,?)",
+                        (projection[0], record.raw, state.raw),
                     )
                 metadata._record_restore_binding(
                     db, space, intent.identity.raw, intent.rebind
@@ -346,6 +445,7 @@ class RestorePlanStore(AttachmentWriter):
         target: CaptureId,
         target_state: SnapshotId,
         selection: bytes | None,
+        accepted: RecordId | None,
     ) -> None:
         if (
             (intent.version, intent.source, intent.next_sequence)
@@ -354,6 +454,7 @@ class RestorePlanStore(AttachmentWriter):
             != (attachment.claim.raw, attachment.seal.raw)
             or (intent.target, intent.target_state) != (target, target_state)
             or intent.selection != selection
+            or (None if intent.accepted is None else intent.accepted[0]) != accepted
         ):
             raise StoreError(
                 "RequestMismatch", "original restore request inputs changed"

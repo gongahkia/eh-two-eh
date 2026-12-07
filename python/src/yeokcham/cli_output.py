@@ -252,9 +252,15 @@ def _status(result: Fields, terminal: Terminal) -> Iterator[str]:
                 yield from _identity("Received shared record", heads[0], terminal)
                 yield "Reviewers can run yeokcham-v2 catch-up to select it."
             if heads[0] != (base or selected):
-                yield from terminal.wrap(
-                    "To work on that version, clone its invitation."
-                )
+                if base is not None and working != "modified":
+                    yield from terminal.wrap(
+                        "Run yeokcham-v2 update RECORD with that record to preview "
+                        "bringing this checkout forward."
+                    )
+                else:
+                    yield from terminal.wrap(
+                        "To work on that version separately, use checkout RECORD DIRECTORY."
+                    )
     else:
         yield "No shared history yet."
 
@@ -294,13 +300,18 @@ def _render_changes(result: Fields, terminal: Terminal) -> Iterator[str]:
 
 
 def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator[str]:
-    target = f"Save #{result['target']}"
+    update = "target_record" in result
+    target = "the accepted record" if update else f"Save #{result['target']}"
     title = (
-        f"Restore selected files from {target}"
+        "Update this checkout"
+        if update
+        else f"Restore selected files from {target}"
         if result.get("paths")
         else f"Restore {target} preview"
     )
     yield terminal.paint(title, "1;36")
+    if update:
+        yield from _identity("Accepted record", result["target_record"], terminal)
     if result["actions"]:
         for row in _rows(result["actions"]):
             path = _safe(row["path"])
@@ -319,12 +330,14 @@ def _restore_preview(result: Fields, space: str, terminal: Terminal) -> Iterator
     yield from _identity(
         "Working State kept", result["retained_working_state"], terminal
     )
-    yield from _identity("Restore operation", result["operation"], terminal)
+    yield from _identity(
+        "Operation" if update else "Restore operation", result["operation"], terminal
+    )
     yield "To apply the preview, run:"
     yield from terminal.shell(
         [
             "yeokcham-v2",
-            "restore",
+            "update" if update else "restore",
             "--space",
             space,
             "--key-hex",
@@ -456,10 +469,19 @@ def human(
                 yield from _identity("Private label", _safe(result["name"]), terminal)
         case "diff":
             yield from _diff(result, terminal)
-        case "restore-plan":
+        case "restore-plan" | "update-plan":
             yield from _restore_preview(result, space, terminal)
         case "restore-status":
-            if result.get("paths"):
+            if result.get("target_record"):
+                yield f"Checkout update · {result['status']}"
+                yield from _identity(
+                    "Accepted record", result["target_record"], terminal
+                )
+                if "updated_save" in result:
+                    yield f"Applied as private Save #{result['updated_save']}."
+                elif result.get("update_recovered"):
+                    yield "Recovery completed. The checkout still uses its previous team base."
+            elif result.get("paths"):
                 yield f"Restore selected files from Save #{result['target_save']} · {result['status']}"
             else:
                 yield f"Restore to Save #{result['target_save']} · {result['status']}"
@@ -508,11 +530,11 @@ def human(
                 "materialized",
                 "Switched",
             ):
-                yield "To recheck and continue the original restore, repeat its exact confirmation."
+                yield "To recheck and continue, repeat the exact confirmation."
                 yield from terminal.shell(
                     [
                         "yeokcham-v2",
-                        "restore",
+                        "update" if result.get("target_record") else "restore",
                         "--space",
                         space,
                         "--key-hex",
@@ -525,10 +547,11 @@ def human(
                 yield from terminal.wrap(
                     "Inspect the blocker before retrying. See restore-resume --help and the recovery guide."
                 )
-        case "restore" | "restore-resume" | "restore-recover" if (
+        case "restore" | "update" | "restore-resume" | "restore-recover" if (
             result["status"] == "paused"
         ):
-            yield "Restore paused. Use its recorded status to choose the next step."
+            operation = "Checkout update" if result.get("target_record") else "Restore"
+            yield f"{operation} paused. Use its recorded status to choose the next step."
             yield from terminal.shell(
                 [
                     "yeokcham-v2",
@@ -539,6 +562,15 @@ def human(
                     str(result["key_hex"]),
                 ]
             )
+        case "update" | "restore-resume" if "updated_save" in result:
+            yield terminal.paint(
+                f"Updated this checkout to private Save #{result['updated_save']}.",
+                "1;36",
+            )
+            yield from _identity("Accepted record", result["target_record"], terminal)
+            yield from _identity("Snapshot", result["target_state"], terminal)
+        case "restore-recover" | "restore-resume" if result.get("update_recovered"):
+            yield "Recovery completed. The checkout still uses its previous team base."
         case "restore" if result.get("paths") and result["status"] == "Done":
             yield terminal.paint(
                 f"Restored selected files from Save #{result['target_save']}.", "1;36"
@@ -767,6 +799,7 @@ def human(
                 )
                 yield from _identity("Peer key", result["peer"], terminal)
                 yield from _identity("Authority epoch", result["epoch"], terminal)
+                yield from _identity("Review policy", result["policy"], terminal)
                 if not result["current"]:
                     yield "This receipt covers an earlier membership update."
                 yield "Use team receipts to see confirmations for current membership."

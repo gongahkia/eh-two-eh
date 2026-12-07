@@ -31,6 +31,9 @@ StorageCode = Literal[
     "Exhausted",
     "UncertainCommit",
     "RecoveryRequired",
+    "DirtyCheckout",
+    "PrivateChanges",
+    "AlreadyCurrent",
     "StorageFull",
     "StorageIO",
 ]

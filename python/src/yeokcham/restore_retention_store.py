@@ -75,7 +75,10 @@ def _checkpoint(
             type(serial) is int
             and 0 <= serial <= operation.progress.serial
             and baseline == intent.source_state.raw
-            and (bool(operation.plan.paths) or target == intent.target_state.raw)
+            and (
+                bool(operation.plan.paths) or target == intent.materialization_state.raw
+            )
+            and (intent.accepted is None or working == baseline)
         ):
             raise ValueError("retention scope differs from its original Plan")
         target_snapshot = SnapshotId(target)
@@ -270,7 +273,8 @@ class RestoreRetentionStore(RestoreOperationStore):
                 return retained
 
             baseline = operation.plan.intent.source_state
-            target = operation.plan.intent.target_state
+            target = operation.plan.intent.materialization_state
+            updating = operation.plan.intent.accepted is not None
             paths = operation.plan.paths
             metadata._verify(baseline)
             if target != baseline:
@@ -278,7 +282,7 @@ class RestoreRetentionStore(RestoreOperationStore):
             assert evidence.seal is not None
             rules = (
                 retained_rules(target, metadata._files.read)
-                if metadata._fixed_restore_ignore and not paths
+                if metadata._fixed_restore_ignore and not (paths or updating)
                 else None
             )
             observe = partial(
@@ -293,12 +297,13 @@ class RestoreRetentionStore(RestoreOperationStore):
                     observe(
                         fixed_rules=rules,
                         discover_rules=rules is not None,
-                        use_ignore_rules=bool(paths) and metadata._fixed_restore_ignore,
+                        use_ignore_rules=(bool(paths) or updating)
+                        and metadata._fixed_restore_ignore,
                     )
                 )
                 if (
                     metadata._fixed_restore_ignore
-                    and not paths
+                    and not (paths or updating)
                     and rules is None
                     and isinstance(observed, ObservationRefused)
                     and observed.code == "IgnoreUnsupported"
@@ -320,6 +325,12 @@ class RestoreRetentionStore(RestoreOperationStore):
                         f"attached observation {observed.code}: {observed.detail}",
                     )
                 working = observed.snapshot
+                if updating and working != baseline:
+                    raise StoreError(
+                        "DirtyCheckout",
+                        "Working files have unsaved changes. Run diff to inspect them. "
+                        "Save them privately, open the newer record with checkout and use carry.",
+                    )
                 if rules is not None:
                     before = retained_rules(
                         working, observed.resolve, include_inert=True

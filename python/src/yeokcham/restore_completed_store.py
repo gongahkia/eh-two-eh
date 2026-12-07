@@ -1,5 +1,6 @@
 """Verify the retained originals and release the Space under the original key."""
 
+import secrets
 import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -8,8 +9,9 @@ from typing import Literal, Self
 from . import codec, restore_completed_schema
 from .attachment_control import NativeKey
 from .attachment_reader import _AttachmentMetadata
+from .attachment_writer import _WritableMetadata
 from .errors import ContentError
-from .identities import RepositoryId, SnapshotId, WorkspaceId
+from .identities import CaptureId, RepositoryId, SnapshotId, WorkspaceId
 from .object_files import StoreError
 from .private_store import MAX_SEQUENCE, _key, _workspace_id
 from .restore_applying_store import (
@@ -52,6 +54,7 @@ class CompletionReceipt:
     retained_state: SnapshotId
     earlier_stage: NativeKey | None = None
     earlier_retained_state: SnapshotId | None = None
+    updated_save: CaptureId | None = None
 
     @property
     def label(self) -> Literal["Done"]:
@@ -115,7 +118,64 @@ def _read_completed(
             "InvalidStore", "final retention differs from the exact restore"
         )
     return CompletionResult(
-        operation, CompletionReceipt(switched.receipt, stage, SnapshotId(row[-1]))
+        operation,
+        CompletionReceipt(
+            switched.receipt,
+            stage,
+            SnapshotId(row[-1]),
+            updated_save=_read_update_result(db, context),
+        ),
+    )
+
+
+def _read_update_result(
+    db: sqlite3.Connection, context: _Application
+) -> CaptureId | None:
+    intent = context.operation.plan.intent
+    if intent.accepted is None:
+        return None
+    sequence = intent.next_sequence
+    row = db.execute(
+        """SELECT r.space,r.save,s.parent,s.snapshot FROM restore_update_result r
+           JOIN save s ON s.space=r.space AND s.seq=r.save AND s.key=r.key
+           WHERE r.operation=?""",
+        (context.operation.identity.raw,),
+    ).fetchone()
+    if sequence is None or row != (
+        intent.workspace.raw,
+        sequence,
+        intent.source.sequence,
+        intent.materialization_state.raw,
+    ):
+        raise StoreError(
+            "InvalidStore", "completed checkout update lacks its exact Save"
+        )
+    return CaptureId(intent.workspace, sequence)
+
+
+def _finish_update(
+    metadata: _WritableMetadata, db: sqlite3.Connection, context: _Application
+) -> None:
+    intent = context.operation.plan.intent
+    state = metadata._state(db, intent.workspace)
+    assert state.next_sequence is not None
+    # A completed update starts a new Save even if its bytes match the old Save.
+    # The two Saves can be shared against different accepted records.
+    key = b"yeokcham/checkout-update\0" + secrets.token_bytes(32)
+    db.execute(
+        "INSERT INTO restore_update_result VALUES(?,?,?,?)",
+        (
+            context.operation.identity.raw,
+            intent.workspace.raw,
+            state.next_sequence,
+            key,
+        ),
+    )
+    metadata._insert_pending(db, state, key, intent.materialization_state)
+    db.execute(
+        """UPDATE save_request SET state='completed',changed=1,result_seq=?,result_version=?
+           WHERE space=? AND key=?""",
+        (state.next_sequence, state.version + 1, intent.workspace.raw, key),
     )
 
 
@@ -320,6 +380,11 @@ class RestoreCompletedStore(RestoreCommittedStore):
                         ),
                     )
                 _append(db, outcome)
+                if (
+                    outcome.progress.phase is OperationPhase.COMPLETED
+                    and current.plan.intent.accepted is not None
+                ):
+                    _finish_update(metadata, db, context)
                 result = _read_completed(
                     db, replace(context, operation=outcome), proof, switched
                 )
