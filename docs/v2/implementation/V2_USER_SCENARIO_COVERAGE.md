@@ -845,6 +845,85 @@ That test passed with the guest's root-owned system binaries. All 376 portable
 tests passed, along with lint, strict mypy, documentation and workflow checks,
 and the wheel build.
 
+## Returning to work and maintaining a long-lived Store
+
+A fresh contributor cloned a pinned Friday version, edited the delivery file
+and added a private checklist line. Receiving the Monday invitation left the
+files and review selection alone. Recorded status left the files unchecked,
+and live status identified the two unsaved edits. The in-place preview flagged
+delivery as the only conflict. The contributor selected the team's delivery
+and kept the checklist line. Applying the preview recorded a safety Save and a
+new current Save against Monday. Replay kept both file hashes and history
+identical. The native test also merged edits to separate lines of one file,
+refused confirmation after a further edit, and resumed after a process kill
+during native file moves.
+[Checkout workflow](../CLI_WORKFLOWS.md#bring-a-checkout-forward) ·
+[Update regression](../../../python/tests/test_checkout_update.py)
+
+On a fresh Store, one user recovered the archived current Save with independent
+pins. A missing full base produced its exact manifest and recovery option.
+After supplying the base, the checkout matched the original State and the
+independent binary checksum. The user made a further private Save. Follow-up
+checks verified that repeating recovery identifies the existing checkout and
+leaves that later Save intact. Inventory now repeats the required base option
+where it suggests the recovery command.
+[Recovery workflow](../CLI_WORKFLOWS.md#recover-on-a-fresh-device)
+
+The qualified runtime exercised the same encrypted archives before and after
+the changes. The 88 MiB runs were individual samples under varying workstation
+load. The 8 MiB runs used the same two CPUs and similar starting load. Binary
+checksums matched throughout, and both whole-history runs returned the original
+Save references, history and cursor. The candidate proves the archive's closure,
+stages immutable frames, and verifies the installed addresses and metadata.
+
+| Recovery operation | Baseline elapsed | Candidate elapsed |
+| --- | ---: | ---: |
+| Install 88 MiB whole history | 171.22 s | 29.64 s |
+| Install 88 MiB history and attach current Save | 281.79 s | 105.93 s |
+| Open 88 MiB current Save via selective recovery | 237.63 s | 87.47 s |
+| Open 8 MiB current Save via selective recovery | 16.10 s | 8.48 s |
+
+The baseline selective route used inventory, exact Save recovery and attach.
+The candidate uses `backup recover --current`. These wall times describe the
+test fixture and workload. The tested byte and identity checks are independent
+of timing. [Archive recovery tests](../../../python/tests/test_backup_inventory.py)
+
+In a Store with 4,097 Saves, repeated fresh status, history and live diff
+commands matched the earlier JSON and terminal output. Status and history
+reused their ownership-checked metadata image. A new image after live scanning
+still checks for concurrent changes. The shell median improvements were modest
+under compiler activity and a separate Automatic Save workload. The integrated
+100 MiB reference run verified all 12 Automatic Save States at 1.90 s p95.
+[Inspection timings](V2_CLI_READ_STARTUP_QUALIFICATION.md) ·
+[Automatic Save fixture](../../../python/tests/native_qualification/managed_save_latency.py)
+
+A fresh operator inspected an older Store, tracked three verified manifests,
+and found the incremental archive's exact base. Retirement refused while the
+base was still needed. The operator retired the incremental first, then the
+base. The replacement still covered both original Saves and opened the exact
+current checkout in a fresh Store. All 165 supplied archive file paths and
+digests stayed identical. The operator quarantined and purged one proven
+unrooted object. The report stated its logical size and the original checkout
+remained clean. The refusal now distinguishes a verified dependent archive
+from a backup request that still needs to finish.
+On the 4,102-Save Store, the metadata-only report took 1.108 s and listed all
+Saves as covered by active receipts. The optional verified closure scan took
+38.7 s during the native suite and found no cleanup candidates. A separate
+Btrfs guest test reached 11,042,816 available bytes, refused quarantine of a
+retained State, and reclaimed 24 orphan objects totaling 1,574,400 logical
+bytes. After removing the test disk reservation, the next edit became Save 1.
+A fresh offline wheel installed the current backup into another checkout,
+verified the binary hash and preserved the next private Save across replay.
+[Storage workflow](../CLI_WORKFLOWS.md#check-capacity-and-rotate-a-backup) ·
+[Storage regression tests](../../../python/tests/test_cli_storage.py)
+
+The final native suite at `ecbee94` passed 1,490 tests with seven fork
+deprecation warnings. The host skipped the trusted system binary hash test.
+The test passed in the guest with its root-owned runtime binaries. All 376
+portable tests passed after correcting compatibility with an older preview
+payload. Ruff, strict mypy, documentation and workflow checks, the wheel build,
+and the offline wheel installation passed.
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
@@ -870,9 +949,11 @@ and the wheel build.
 | Confirm a membership update reached a returning peer | A publisher missed two updates, received the latest, and returned a signed receipt for the exact current membership. The operator verified replay and historical receipt behavior. [Membership receipts](#checkout-updates-membership-receipts-and-incremental-recovery) |
 | Approve, self-approve, withdraw or block | Independent approval and the self-approval refusal to satisfy policy were exercised in the trial. Withdrawal, blockers and renewed eligibility have targeted tests. A human review-policy recovery drill remains open. [Review workflow tests](../../../python/tests/test_review_workflow.py) |
 | Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Two isolated Stores independently accepted conflicting changes and verified an independently approved join. [Carry and reconnect pilot](#carry-and-reconnect-pilot) · [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
-| Keep working in a checkout after shared history advances | A fresh participant previewed and applied an exact intermediate record after receiving a newer one. The updated checkout retained its earlier Save, and a separate dirty checkout refused the update. [Checkout update trial](#checkout-updates-membership-receipts-and-incremental-recovery) |
+| Keep working in a checkout after shared history advances | A fresh participant previewed and applied an exact intermediate record. A second participant carried dirty private work in place and explicitly resolved an overlap. Confirmations retained earlier Saves, and replay kept the working result. [Returning contributor trial](#returning-to-work-and-maintaining-a-long-lived-store) |
 | Back up, recover an exact Save on a clean device, or use incorrect pins | Fresh recipients recovered exact private bytes. In the outage trial, local recovery kept edits without a new archive receipt, while a fresh Store recovered the earlier covered Save. Lost recovery material and long-term retention still warrant a pilot. [Outage trial](#restore-interruption-during-a-backup-outage) · [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
 | Create a second backup and recover it after reconnecting a missing base | The incremental backup reused encrypted objects from a verified full archive. Independent local and guest recovery opened both Saves from the two archives and matched the binary checksum. [Incremental recovery trial](#checkout-updates-membership-receipts-and-incremental-recovery) |
+| Get a usable checkout quickly after losing a Store | The recovery trial opened the archived cursor directly and retained the exact source reference. The full recovery path also restored earlier history with exact references. [Recovery measurements](#returning-to-work-and-maintaining-a-long-lived-store) |
+| Free storage and rotate a full archive with active dependencies | The operator checked Store capacity, reclaimed a proven orphan, and retired the dependent incremental before its base. Exact working files and the archived data stayed intact. [Storage trial](#returning-to-work-and-maintaining-a-long-lived-store) |
 | Recover a snapshot displaced by restore, quarantine it or purge native data | Guest tests verified archive-backed retirement, explicit quiescence and interruption replay. Tests cover missing archive contents and a changed stage. [Purge tests](../../../python/tests/test_restore_stage_retirement.py) |
 | Continue everyday work across shifts with separately authorized participants | A one-machine pilot exercised watcher interruption, a stale dock proposal, a full archive destination, offboarding and a reviewer handoff. A live week of ordinary work remains open. [Shift handoff](#shift-handoff-with-a-full-backup-destination) |
 
