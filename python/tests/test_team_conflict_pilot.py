@@ -403,10 +403,9 @@ def test_share_uses_clone_base_when_local_shared_selection_is_behind(tmp_path):
             newer["clone_trust"],
         ).stdout
         assert b"To open the offered version in a new checkout" in human
-        assert (
-            b"To work on that version, clone its invitation."
-            in invoke(peer.work, peer.state, "status").stdout
-        )
+        status = invoke(peer.work, peer.state, "status").stdout
+        assert b"use checkout RECORD DIRECTORY" in status
+        assert b"Use update RECORD" not in status
         current = Peer(
             peer.work.with_name("current"), peer.state, publisher_key, publisher_socket
         )
