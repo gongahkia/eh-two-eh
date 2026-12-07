@@ -761,6 +761,7 @@ archive object data before installing it.
 
 Choose a private workspace parent separate from `XDG_STATE_HOME`. This
 example uses a new `state` directory and a sibling `checkouts` directory.
+For an incremental archive, add `--base FULL_ARCHIVE` to the recovery command.
 
 ```sh
 mkdir -p -m 700 "$HOME/yeokcham-recovery"
