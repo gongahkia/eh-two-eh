@@ -70,6 +70,10 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
     yield "Archive receipt, manifest and metadata verified."
     yield "Recovery reads and verifies the archived file contents."
     yield from _identity("Manifest", result["manifest"], terminal)
+    if "base_manifest" in result:
+        yield from _identity(
+            "Required base manifest", result["base_manifest"], terminal
+        )
     yield f"{result['save_count']} private Saves across {result['space_count']} Spaces."
     if result["shared_record"] is not None:
         yield from _identity(
@@ -995,6 +999,7 @@ def human(
                 "archive",
                 "manifest",
                 "receipt_key",
+                "base_manifest",
                 "operation",
                 "retained_working_state",
             ):
@@ -1002,6 +1007,12 @@ def human(
                     yield from _identity(
                         key.replace("_", " ").capitalize(), result[key], terminal
                     )
+            if "reused_objects" in result:
+                yield (
+                    f"Stored {result['new_objects']} new objects and reused "
+                    f"{result['reused_objects']} from the full archive."
+                )
+                yield "Keep both archives. Supply the full archive with --base during recovery."
             for saved in (
                 cast(list[str], result.get("saves", []))
                 if isinstance(result.get("saves"), list)

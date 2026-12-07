@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 
 from . import codec
 from .archive_coverage import (
+    ArchiveBase,
     ArchiveHistory,
     CiphertextId,
     VerifiedHistoryCoverage,
@@ -69,6 +70,7 @@ def verify_completed_history_coverage(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> VerifiedHistoryCoverage:
     """Verify a receipt for the locally expected manifest and prove every blob."""
     verify_ed25519(trusted_receipt_key, expected_completion.signing_bytes(), signature)
@@ -79,6 +81,7 @@ def verify_completed_history_coverage(
         acknowledged_manifest=expected_completion.manifest,
         encrypted_manifest=encrypted_manifest,
         read=read,
+        base=base,
     )
 
 
@@ -93,6 +96,7 @@ def recover_archived_save(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> SnapshotPacket:
     """Recover one exact Save using a pinned receipt and a separately held key."""
     scope, key = _unseal_receipt(
@@ -114,14 +118,14 @@ def recover_archived_save(
         "exact Save absent from completed archive",
     )
     assert selected is not None
-    if catalog.version == 3:
+    if catalog.version in (3, 4):
         # The receipt pins the catalog and metadata. Verify only the closure
         # of this exact Save, keeping recovery independent of other segments.
         image = read_archive_metadata(scope, key, catalog, read)
         with archive_image(image, scope.repository) as (db, _):
             verify_archived_saves(db, expected)
         return freeze_snapshot(
-            selected.state, archived_object_reader(scope, key, catalog, read).get
+            selected.state, archived_object_reader(scope, key, catalog, read, base).get
         )
     _, objects, _ = _verified_objects(
         scope=scope,
@@ -130,6 +134,7 @@ def recover_archived_save(
         acknowledged_manifest=manifest,
         encrypted_manifest=encrypted_manifest,
         read=read,
+        base=base,
     )
     return freeze_snapshot(selected.state, objects.get)
 
@@ -146,6 +151,7 @@ def recover_archived_restore(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> SnapshotPacket:
     """Recover an exact restore State for use as an ordinary Save on a fresh device."""
     if type(operation) is not RestoreOperationId or type(snapshot) is not SnapshotId:
@@ -159,6 +165,7 @@ def recover_archived_restore(
         expected=expected,
         encrypted_manifest=encrypted_manifest,
         read=read,
+        base=base,
     )
     with archive_image(image, expected_completion.scope.repository) as (db, _):
         roles = db.execute(
@@ -183,6 +190,7 @@ def recover_archive_objects(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> tuple[VerifiedHistoryCoverage, Mapping[StoredObjectId, bytes], bytes]:
     """Recover authenticated metadata and immutable objects without installing a store."""
     scope, key = _unseal_receipt(
@@ -195,6 +203,7 @@ def recover_archive_objects(
         acknowledged_manifest=expected_completion.manifest,
         encrypted_manifest=encrypted_manifest,
         read=read,
+        base=base,
     )
 
 

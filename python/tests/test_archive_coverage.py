@@ -12,13 +12,14 @@ from pathlib import Path
 import pytest
 from ed25519_fixture import external_signer
 from test_local_cli import REPO, SPACE, cmd, setup
-from yeokcham import codec
+from yeokcham import codec, content
 from yeokcham.archive_coverage import (
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
     MetadataDigest,
     verify_history_coverage,
+    walk_segmented_objects,
 )
 from yeokcham.archive_crypto import (
     AccountId,
@@ -34,12 +35,54 @@ from yeokcham.archive_receipt import (
 from yeokcham.archive_recovery_key import wrap_epoch_key
 from yeokcham.copy_out_recovery_store import CopyOutRecoveryReader
 from yeokcham.errors import ContentError
-from yeokcham.identities import CaptureId, SnapshotId, WorkspaceId
+from yeokcham.identities import CaptureId, SnapshotId, TreeId, WorkspaceId
 from yeokcham.snapshot_packet import freeze_snapshot
 
 
 def _identifier(data):
     return CiphertextId(hashlib.sha256(data).digest())
+
+
+def test_segmented_history_verifies_shared_content_once_per_walk(monkeypatch):
+    frames = {}
+
+    def put(raw):
+        identity = codec.object_id(raw)
+        frames[identity] = raw
+        return identity
+
+    data = b"same file in two Saves\x00" * 4096
+    binary = content.write_content((data,), frames.__setitem__, expected_size=len(data))
+    roots = []
+    for name in (b"earliest.bin", b"renamed.bin"):
+        tree = put(
+            content.encode_tree((content.File(name, content.Mode.REGULAR, binary),))
+        )
+        roots.append(SnapshotId(put(content.encode_snapshot(TreeId(tree.raw))).raw))
+    visits = []
+    chunked = []
+    original_chunk_bytes = content.chunk_bytes
+
+    def track_chunking(feeds):
+        chunked.append(True)
+        return original_chunk_bytes(feeds)
+
+    monkeypatch.setattr(content, "chunk_bytes", track_chunking)
+    footprint, seen = walk_segmented_objects(
+        tuple(roots), frames.get, lambda ref, _: visits.append(ref)
+    )
+    assert len(chunked) == 1
+    assert footprint.objects == len(frames) == len(visits)
+    assert seen == frames.keys()
+    assert footprint.unique_bytes == sum(map(len, frames.values()))
+
+    # A new pass must actually obtain each chunk again, even with the same roots.
+    missing = next(
+        ref for ref, raw in frames.items() if codec.unpack(raw, ref).kind == 13
+    )
+    del frames[missing]
+    with pytest.raises(ContentError, match="missing object"):
+        walk_segmented_objects(tuple(roots), frames.get, lambda *_: None)
 
 
 def test_archive_readback_requires_acknowledged_metadata_and_every_save(tmp_path):

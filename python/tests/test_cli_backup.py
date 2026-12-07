@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -13,7 +14,9 @@ from contextlib import contextmanager
 
 import pytest
 from test_contextual_cli import invoke, project, result
+from yeokcham.archive_artifact import open_archive
 from yeokcham.archive_workflow_store import _extend_archive_tables
+from yeokcham.cli_backup import _readback
 from yeokcham.governed_workflow_store import GovernedWorkflowStore
 from yeokcham.save_reference import SaveReference
 
@@ -80,6 +83,100 @@ def recovery_options(created, key_file):
         "--manifest",
         created["manifest"],
     )
+
+
+def test_incremental_backup_reuses_a_pinned_full_archive_and_recovers(tmp_path):
+    work, _, state = project(tmp_path)
+    original = random.Random(94271).randbytes(8 * 1024 * 1024)
+    (work / "asset.bin").write_bytes(original)
+    result(work, state, "init")
+    full, delta = tmp_path / "full", tmp_path / "delta"
+    offline = tmp_path / "offline"
+    offline.mkdir(mode=0o700)
+    key = offline / "key"
+    with signer(tmp_path) as (socket, public):
+        options = create_options(key, socket, public)[2:]
+        base = result(
+            work, state, "backup", "create", str(full), "--key", "full", *options
+        )
+        (work / "story").write_bytes(b"a newer private Save\n")
+        saved = result(work, state, "save")
+        flags = ("--base", str(full), "--base-manifest", base["manifest"])
+        command = ("backup", "create", str(delta), "--key", "delta", *options, *flags)
+        created = result(work, state, *command)
+        assert result(work, state, *command) == created
+        assert created["base_manifest"] == base["manifest"]
+        assert created["reused_objects"] == base["objects"]
+        assert created["new_objects"] > 0
+        archive_bytes = lambda path: sum(
+            blob.stat().st_size for blob in (path / "blobs").iterdir()
+        )
+        assert archive_bytes(delta) < archive_bytes(full) / 2
+        assert (
+            result(work, state, "backup", "status")["covering_manifest"]
+            == created["manifest"]
+        )
+
+        fresh = tmp_path / "fresh"
+        pins = recovery_options(created, key)
+        recover = ("backup", "recover", str(delta), *pins)
+        missing = invoke(tmp_path, fresh, *recover, "--json", code=1)
+        assert (
+            b"--base" in missing.stderr and base["manifest"].encode() in missing.stderr
+        )
+        assert not fresh.exists()
+        absent = invoke(
+            tmp_path, fresh, *recover, "--base", str(tmp_path / "missing"), code=1
+        )
+        assert b"Reconnect" in absent.stderr
+        wrong = invoke(tmp_path, fresh, *recover, "--base", str(delta), code=1)
+        assert b"separate directories" in wrong.stderr
+        wrong_base = tmp_path / "wrong-base"
+        shutil.copytree(delta, wrong_base)
+        wrong = invoke(tmp_path, fresh, *recover, "--base", str(wrong_base), code=1)
+        assert b"pinned manifest" in wrong.stderr
+
+        # Prove reused data still has an independently checked dependency.
+        with open_archive(full) as artifact:
+            original_catalog = _readback(
+                artifact,
+                manifest=artifact.completion.manifest,
+                receipt_key=bytes.fromhex(public),
+                key_path=key,
+            ).catalog
+        largest = max(
+            (full / "blobs" / ref.hex() for ref in original_catalog.objects.values()),
+            key=lambda blob: blob.stat().st_size,
+        )
+        held = largest.with_suffix(".offline")
+        largest.rename(held)
+        blocked = invoke(tmp_path, fresh, *recover, "--base", str(full), code=1)
+        assert (
+            b"Base archive" in blocked.stderr
+            and base["manifest"].encode() in blocked.stderr
+        )
+        held.rename(largest)
+
+        inventory = result(
+            tmp_path,
+            fresh,
+            "backup",
+            "inventory",
+            str(delta),
+            *pins,
+            "--base",
+            str(full),
+        )
+        assert inventory["base_manifest"] == base["manifest"]
+        recovered = result(tmp_path, fresh, *recover, "--base", str(full))
+        assert len(recovered["saves"]) == 2
+        checkout = work.parent / "recovered"
+        attached = result(
+            tmp_path, fresh, "attach", str(checkout), "--from", recovered["current"][0]
+        )
+        assert attached["state"] == saved["state"]
+        assert (checkout / "story").read_bytes() == b"a newer private Save\n"
+        assert (checkout / "asset.bin").read_bytes() == original
 
 
 def test_backup_replays_and_installs_a_managed_history_from_independent_storage(

@@ -5,7 +5,8 @@ import errno
 import hashlib
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
@@ -13,12 +14,14 @@ from typing import TypedDict
 from . import archive_limits, cli_context, codec
 from .archive_artifact import ArchiveArtifact, open_archive, write_archive
 from .archive_coverage import (
+    ArchiveBase,
     ArchiveCatalog,
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
     _read_manifest,
     read_archive_metadata,
+    require_archive_base,
     walk_segmented_objects,
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
@@ -70,6 +73,7 @@ class _RecoveryInputs(TypedDict):
     expected: ArchiveHistory
     encrypted_manifest: bytes
     read: Callable[[CiphertextId], bytes | None]
+    base: ArchiveBase | None
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     status.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     for operation in (create, recover, inventory, purge):
         operation.add_argument("archive", type=Path)
+        operation.add_argument(
+            "--base",
+            type=Path,
+            metavar="FULL_ARCHIVE",
+            help="full archive required by an incremental backup",
+        )
         operation.add_argument("--recovery-key", type=Path, required=True)
         operation.add_argument(
             "--receipt-key",
@@ -165,6 +175,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--progress",
         action="store_true",
         help="show encrypted backup progress on stderr",
+    )
+    create.add_argument(
+        "--base-manifest",
+        type=CiphertextId.from_hex,
+        metavar="MANIFEST",
+        help="independently recorded manifest of the verified full --base archive",
     )
     for operation in (recover, inventory, purge):
         operation.add_argument(
@@ -270,6 +286,61 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
     return archive, key
 
 
+@contextmanager
+def _open_base(
+    path: Path | None,
+    manifest: CiphertextId | None,
+    *,
+    archive: Path,
+    key: Path,
+    receipt_key: bytes,
+) -> Iterator[ArchiveBase | None]:
+    if path is None:
+        if manifest is not None:
+            raise ContentError(
+                Code.UNAVAILABLE,
+                f"Incremental backup needs base manifest {manifest.hex()}. "
+                "Supply the verified full archive with --base.",
+            )
+        yield None
+        return
+    if manifest is None:
+        raise ValueError(
+            "--base requires --base-manifest when creating an incremental backup"
+        )
+    path = checked_path(path.absolute())
+    if path.is_relative_to(archive) or archive.is_relative_to(path):
+        raise ValueError(
+            "keep the base and incremental archive in separate directories"
+        )
+    if key.is_relative_to(path) or path.is_relative_to(key):
+        raise ValueError("keep the recovery key outside the base archive directory")
+    with ExitStack() as stack:
+        try:
+            base = stack.enter_context(open_archive(path))
+        except FileNotFoundError as error:
+            raise ContentError(
+                Code.UNAVAILABLE,
+                f"Base archive {manifest.hex()} is unavailable or incomplete at {path}. "
+                "Reconnect the destination or supply the verified full archive with --base.",
+            ) from error
+        readback = _readback(
+            base, manifest=manifest, receipt_key=receipt_key, key_path=key
+        )
+        require(
+            readback.catalog.version == 3,
+            Code.UNSUPPORTED,
+            "Incremental backups require a full segmented archive as their base.",
+        )
+        yield ArchiveBase(
+            manifest,
+            base.completion.scope,
+            readback.epoch_key,
+            readback.catalog,
+            base.read,
+        )
+
+
 def _status(args: argparse.Namespace) -> dict[str, object]:
     if args.backup_request is not None:
         _key(args.backup_request)
@@ -349,24 +420,28 @@ def _bind_destination(
     request: bytes,
     archive: Path,
     key: Path,
+    base: CiphertextId | None,
 ) -> None:
     _key(request)
     directory = store._metadata.path.parent / "backup-requests"
     cli_context._private_directory(directory)
     name = hashlib.sha256(request).hexdigest().encode("ascii")
-    expected = hashlib.sha256(
-        codec.encode([os.fsencode(archive), os.fsencode(key)])
-    ).digest()
+    inputs: list[codec.Value] = [os.fsencode(archive), os.fsencode(key)]
+    if base is not None:
+        inputs.append(base.raw)
+    expected = hashlib.sha256(codec.encode(inputs)).digest()
     with _fd(os.open(directory, _DIR)) as bound:
         cli_context._publish_locator(bound, name, expected)
         if cli_context._read_small(bound, name, private=True) != expected:
             raise StoreError(
-                "RequestMismatch", "original backup and recovery key paths required"
+                "RequestMismatch", "original backup paths and base manifest required"
             )
         os.fsync(bound)
 
 
-def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, object]:
+def _create(
+    args: argparse.Namespace, archive: Path, key: Path, base: ArchiveBase | None
+) -> dict[str, object]:
     project = args.context_root
     if any(project in path.parents for path in (archive, key)) or project == archive:
         raise ValueError(
@@ -390,9 +465,18 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
         ),
         ArchiveBlobKind.MANIFEST,
     )
+    base_manifest = None if base is None else base.manifest
+    if base is not None:
+        require(
+            (base.scope.repository, base.scope.account) == (repository, scope.account),
+            Code.INTEGRITY,
+            "backup base names a different account or repository",
+        )
     with GovernedWorkflowStore.open(args.store, repository) as store:
-        _bind_destination(store, args.key, archive, key)
-        prepared = store.prepare_archive(args.key, scope, signer.public_key)
+        _bind_destination(store, args.key, archive, key, base_manifest)
+        prepared = store.prepare_archive(
+            args.key, scope, signer.public_key, base_manifest=base_manifest
+        )
         if not archive.exists():
             recovery = _recovery_key(key, scope, create=True)
             try:
@@ -404,6 +488,7 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
                     recovery,
                     signer,
                     _report if args.progress else None,
+                    base,
                 )
             except OSError as error:
                 if error.errno not in (errno.ENOSPC, errno.EDQUOT):
@@ -430,9 +515,18 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
                 key_path=key,
             )
             require(
-                readback.history == prepared.history,
+                readback.history == prepared.history
+                and readback.catalog.base_manifest == base_manifest,
                 Code.INTEGRITY,
                 "backup differs from pinned history",
+            )
+            reused = (
+                0
+                if base is None
+                else sum(
+                    base.catalog.objects.get(identity) == ref
+                    for identity, ref in readback.catalog.objects.items()
+                )
             )
             store.begin_archive_upload(args.key, completion.manifest)
             verified = store.complete_archive(
@@ -442,6 +536,7 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
                 encrypted_manifest=artifact.encrypted_manifest,
                 read=artifact.read,
                 recheck=True,
+                base=base,
             )
     return {
         "status": "Backed up",
@@ -451,6 +546,15 @@ def _create(args: argparse.Namespace, archive: Path, key: Path) -> dict[str, obj
         "objects": verified.objects,
         "saves": len(readback.history.saves),
         "receipt_key": signer.public_key.hex(),
+        **(
+            {}
+            if base_manifest is None
+            else {
+                "base_manifest": base_manifest.hex(),
+                "reused_objects": reused,
+                "new_objects": verified.objects - reused,
+            }
+        ),
     }
 
 
@@ -544,13 +648,10 @@ def _exact_archived_save(
 
 
 def _inventory(
-    args: argparse.Namespace, artifact: ArchiveArtifact, key: Path
+    args: argparse.Namespace, artifact: ArchiveArtifact, readback: _Readback
 ) -> dict[str, object]:
     if not 1 <= args.limit <= 100:
         raise ValueError("archive inventory page requires a limit of 1..100")
-    readback = _readback(
-        artifact, manifest=args.manifest, receipt_key=args.receipt_key, key_path=key
-    )
     check_runtime_build()
     completion = artifact.completion
     repo = completion.scope.repository
@@ -590,6 +691,13 @@ def _inventory(
     return {
         "status": "ArchiveInventory",
         "manifest": completion.manifest.hex(),
+        **(
+            {}
+            if readback.catalog.base_manifest is None
+            else {
+                "base_manifest": readback.catalog.base_manifest.hex(),
+            }
+        ),
         "generation": completion.generation,
         "space_count": len(cursors),
         "save_count": len(history.saves),
@@ -617,19 +725,12 @@ def _inventory(
 def _recover(
     args: argparse.Namespace,
     artifact: ArchiveArtifact,
-    key: Path,
+    readback: _Readback,
+    base: ArchiveBase | None,
 ) -> dict[str, object]:
     progress = _report if args.progress else None
-    if progress is not None:
-        progress("Checking the archive receipt and recovery key.")
     completion = artifact.completion
     args.repository = completion.scope.repository
-    readback = _readback(
-        artifact,
-        manifest=args.manifest,
-        receipt_key=args.receipt_key,
-        key_path=key,
-    )
     history = readback.history
     context = cli_context.Context(Path.cwd(), args.repository, WorkspaceId(bytes(16)))
     recover_input: _RecoveryInputs = {
@@ -641,6 +742,7 @@ def _recover(
         "expected": history,
         "encrypted_manifest": artifact.encrypted_manifest,
         "read": artifact.read,
+        "base": base,
     }
     if args.trust is not None:
         if any(
@@ -754,22 +856,42 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         return _plan(args)
     archive, key = _paths(args)
     if args.backup_mode == "create":
-        return _create(args, archive, key)
-    with open_archive(archive) as artifact:
+        with _open_base(
+            args.base,
+            args.base_manifest,
+            archive=archive,
+            key=key,
+            receipt_key=args.receipt_key,
+        ) as base:
+            return _create(args, archive, key, base)
+    if args.backup_mode == "recover" and args.progress:
+        _report("Checking the archive receipt and recovery key.")
+    with ExitStack() as stack:
+        artifact = stack.enter_context(open_archive(archive))
+        readback = _readback(
+            artifact, manifest=args.manifest, receipt_key=args.receipt_key, key_path=key
+        )
+        manifest = readback.catalog.base_manifest
+        if args.base is not None and manifest is None:
+            raise ValueError("this archive has no backup base")
+        base = stack.enter_context(
+            _open_base(
+                args.base,
+                manifest,
+                archive=archive,
+                key=key,
+                receipt_key=args.receipt_key,
+            )
+        )
+        require_archive_base(artifact.completion.scope, readback.catalog, base)
         if args.backup_mode == "recover":
-            return _recover(args, artifact, key)
+            return _recover(args, artifact, readback, base)
         if args.backup_mode == "inventory":
-            return _inventory(args, artifact, key)
+            return _inventory(args, artifact, readback)
         require(
             artifact.completion.scope.repository == args.repository,
             Code.INTEGRITY,
             "backup names a different repository",
-        )
-        readback = _readback(
-            artifact,
-            manifest=args.manifest,
-            receipt_key=args.receipt_key,
-            key_path=key,
         )
         with GovernedWorkflowStore.open(args.store, args.repository) as store:
             result = retire_restore_stage(
@@ -780,6 +902,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 epoch_key=readback.epoch_key,
                 encrypted_manifest=artifact.encrypted_manifest,
                 read=artifact.read,
+                base=base,
                 purge=True,
                 quiesced=args.confirm_quiesced,
                 quarantine_first=True,

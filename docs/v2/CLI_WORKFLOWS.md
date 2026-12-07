@@ -649,6 +649,33 @@ created archives can still be read using their original pins and key.
 Use a release with segmented archive support to open these archives and any
 Store whose archive catalog has grown past the earlier Save or object limit.
 
+### Back up changes against a verified full archive
+
+After a small edit, Save your work and create a new archive referencing the
+full segmented archive previously verified in this Store. Supply the manifest
+ID you recorded when you verified that full backup. Use the same receipt key
+and offline recovery key.
+
+```sh
+yeokcham-v2 backup create DELTA --key NEW_REQUEST \
+  --base FULL_ARCHIVE --base-manifest FULL_MANIFEST \
+  --signer-socket SOCKET --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --progress
+```
+
+The incremental archive stores the current metadata and any new objects. It
+reuses encrypted objects from the pinned full archive and reads both archives
+to verify current coverage before recording a receipt. Keep the full archive,
+the new archive, the offline key, and the independently recorded receipt key
+and latest manifest. Each incremental archive can refer directly to the same
+full backup. Make a new full backup when you want to move the base forward.
+
+Add `--base FULL_ARCHIVE` to `backup inventory`, `backup recover` or `backup
+purge` for the incremental archive. The latest pinned manifest records which
+full archive is required. On a fresh device, use the same pins and offline key
+with both archive directories. If the full archive is disconnected, reconnect
+it before retrying. An interrupted create still uses its original request key,
+paths and base manifest.
+
 ### Check a backup or an interrupted restore
 
 Run `backup status` from the checkout. It can read local receipts while

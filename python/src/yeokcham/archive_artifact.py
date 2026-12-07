@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from . import _observation_linux as linux
 from . import archive_limits, codec
 from .archive_coverage import (
+    ArchiveBase,
     CiphertextId,
     _identity,
     _managed_roots,
@@ -138,6 +139,7 @@ def write_archive(
     recovery_key: bytes,
     signer: ExternalEd25519Signer,
     progress: Callable[[str], None] | None = None,
+    base: ArchiveBase | None = None,
 ) -> None:
     """Write a segmented immutable archive from its pinned Store image."""
 
@@ -152,9 +154,16 @@ def write_archive(
         ]
         metadata = store._metadata
         inventory: dict[bytes, bytes] = {}
+        reused = 0
 
         def retain(identity: StoredObjectId, raw: bytes) -> None:
-            inventory[identity.raw] = seal(ArchiveBlobKind.OBJECT, raw)
+            nonlocal reused
+            inherited = None if base is None else base.catalog.objects.get(identity)
+            if inherited is None:
+                inventory[identity.raw] = seal(ArchiveBlobKind.OBJECT, raw)
+            else:
+                inventory[identity.raw] = inherited.raw
+                reused += 1
 
         with metadata._reader():
             walk_segmented_objects(
@@ -174,24 +183,33 @@ def write_archive(
                 for offset in range(0, len(rows), archive_limits.PAGE_ROWS)
             ]
 
-        return codec.encode(
-            [
-                3,
-                prepared.history.metadata_digest.raw,
-                [len(image), index],
-                pages(
-                    [
-                        [row.capture.workspace.raw, row.capture.sequence, row.state.raw]
-                        for row in prepared.history.saves
-                    ]
-                ),
-                pages(
-                    [[identity, inventory[identity]] for identity in sorted(inventory)]
-                ),
-            ]
-        )
+        result: list[codec.Value] = [
+            3 if base is None else 4,
+            prepared.history.metadata_digest.raw,
+            [len(image), index],
+            pages(
+                [
+                    [row.capture.workspace.raw, row.capture.sequence, row.state.raw]
+                    for row in prepared.history.saves
+                ]
+            ),
+            pages([[identity, inventory[identity]] for identity in sorted(inventory)]),
+        ]
+        if base is not None:
+            result.append(base.manifest.raw)
+            if progress is not None:
+                progress(f"Reused {reused} objects from the verified backup base.")
+        return codec.encode(result)
 
-    _write_resumable(destination, prepared, recovery_key, signer, manifest, progress)
+    _write_resumable(
+        destination,
+        prepared,
+        recovery_key,
+        signer,
+        manifest,
+        progress,
+        None if base is None else base.manifest,
+    )
 
 
 def _mkdir(directory: int, name: str) -> None:
@@ -217,24 +235,24 @@ def _write_resumable(
     signer: ExternalEd25519Signer,
     manifest: Callable[[Callable[[ArchiveBlobKind, bytes], bytes]], bytes],
     progress: Callable[[str], None] | None,
+    base: CiphertextId | None,
 ) -> None:
     destination = checked_path(destination)
     scope = prepared.scope
     leaf = os.fsencode(destination.name)
-    pin = hashlib.sha256(
-        codec.encode(
-            [
-                3,
-                leaf,
-                scope.repository.raw,
-                scope.account.raw,
-                scope.epoch.raw,
-                prepared.generation,
-                prepared.history.metadata_digest.raw,
-                signer.public_key,
-            ]
-        )
-    ).hexdigest()
+    fields: list[codec.Value] = [
+        3,
+        leaf,
+        scope.repository.raw,
+        scope.account.raw,
+        scope.epoch.raw,
+        prepared.generation,
+        prepared.history.metadata_digest.raw,
+        signer.public_key,
+    ]
+    if base is not None:
+        fields.append(base.raw)
+    pin = hashlib.sha256(codec.encode(fields)).hexdigest()
     stage_name = ".yeokcham-backup-" + pin
     with _fd(os.open(destination.parent, _DIR)) as parent:
         try:

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from . import _observation_linux as linux
 from . import archive_limits, codec, governed_workflow_schema
 from .archive_coverage import (
+    ArchiveBase,
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
@@ -526,6 +527,7 @@ def install_archive_history(
     expected: ArchiveHistory,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
     peer: ArchivedPeerHistory | None = None,
     managed: bool = False,
     progress: Callable[[str], None] | None = None,
@@ -545,6 +547,7 @@ def install_archive_history(
         expected=expected,
         encrypted_manifest=encrypted_manifest,
         read=read,
+        base=base,
     )
     inventory = set(objects)
     history = _read_image(

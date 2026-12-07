@@ -10,7 +10,7 @@ from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import codec
 from . import observation as obs
-from .archive_coverage import CiphertextId, _verified_objects
+from .archive_coverage import ArchiveBase, CiphertextId, _verified_objects
 from .archive_image import archive_image
 from .archive_receipt import ArchiveCompletion
 from .archive_workflow_store import ArchiveWorkflowStore, _load
@@ -48,6 +48,7 @@ def _read_backup(
     epoch_key: bytes,
     manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None,
 ) -> tuple[CiphertextId, Mapping[StoredObjectId, bytes], bytes]:
     metadata = store._metadata
     with metadata._reader(), metadata._connection() as db:
@@ -71,6 +72,7 @@ def _read_backup(
         acknowledged_manifest=identity,
         encrypted_manifest=manifest,
         read=read,
+        base=base,
     )
     require(
         coverage.objects == receipt[2],
@@ -179,6 +181,7 @@ def retire_restore_stage(
     epoch_key: bytes,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
     purge: bool = False,
     quiesced: bool = False,
     quarantine_first: bool = False,
@@ -189,7 +192,7 @@ def retire_restore_stage(
     if type(purge) is not bool or (purge and quiesced is not True):
         raise ValueError("native stage purge requires explicit workspace quiescence")
     archive, objects, image = _read_backup(
-        store, archive_key, epoch_key, encrypted_manifest, read
+        store, archive_key, epoch_key, encrypted_manifest, read, base
     )
     quarantine = b"retired-" + archive.hex().encode("ascii")
     purging = b"purging-" + archive.hex().encode("ascii")

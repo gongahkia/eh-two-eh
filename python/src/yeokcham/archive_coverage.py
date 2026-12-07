@@ -61,6 +61,16 @@ class ArchiveCatalog:
     metadata: tuple[CiphertextId, ...]
     metadata_size: int | None
     objects: dict[StoredObjectId, CiphertextId]
+    base_manifest: CiphertextId | None = None
+
+
+@dataclass(frozen=True)
+class ArchiveBase:
+    manifest: CiphertextId
+    scope: ArchiveScope
+    key: bytes
+    catalog: ArchiveCatalog
+    read: Callable[[CiphertextId], bytes | None]
 
 
 @dataclass(frozen=True)
@@ -186,6 +196,51 @@ def _collect_objects(
     return verified
 
 
+class _ArchiveVerifier(content.Verifier):
+    """Reuse canonical content proofs only within one immutable archive walk."""
+
+    def __init__(self, resolve: Callable[[StoredObjectId], bytes | None]) -> None:
+        super().__init__(resolve)
+        self._verified: dict[
+            ContentId, tuple[content.VerifiedContent, set[StoredObjectId]]
+        ] = {}
+        self._proof_references = 0
+        self._replayed_references = 0
+
+    def _content(
+        self,
+        identity: ContentId,
+        bound: int,
+        legacy: bool,
+        seen: set[StoredObjectId],
+        remaining: int | None = None,
+    ) -> content.VerifiedContent:
+        if bound != 0 or legacy or remaining is not None:
+            return super()._content(identity, bound, legacy, seen, remaining)
+        proof = self._verified.get(identity)
+        if proof is None:
+            frames: set[StoredObjectId] = set()
+            checked = super()._content(identity, 0, False, frames)
+            if self._proof_references + len(frames) <= archive_limits.OBJECTS:
+                self._verified[identity] = (checked, frames)
+                self._proof_references += len(frames)
+        else:
+            checked, frames = proof
+            self._replayed_references += len(frames)
+            require(
+                self._replayed_references <= archive_limits.CLOSURE_READS,
+                Code.RESOURCE_LIMIT,
+                "archive content proof reference limit",
+            )
+        seen.update(frames)
+        require(
+            len(seen) <= self.limits.objects,
+            Code.RESOURCE_LIMIT,
+            "resolved object budget",
+        )
+        return checked
+
+
 def walk_segmented_objects(
     roots: tuple[SnapshotId | ContentId, ...],
     fetch: Callable[[StoredObjectId], bytes | None],
@@ -235,7 +290,7 @@ def walk_segmented_objects(
             seen.add(identity)
         return data
 
-    verifier = content.Verifier(resolve)
+    verifier = _ArchiveVerifier(resolve)
     for root in roots:
         if isinstance(root, SnapshotId):
             verifier.verify_snapshot(root)
@@ -252,6 +307,7 @@ def verify_history_coverage(
     acknowledged_manifest: CiphertextId,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> VerifiedHistoryCoverage:
     """Check exact metadata and all retained Save objects before reporting coverage."""
     coverage, _, _ = _verified_objects(
@@ -261,6 +317,7 @@ def verify_history_coverage(
         acknowledged_manifest=acknowledged_manifest,
         encrypted_manifest=encrypted_manifest,
         read=read,
+        base=base,
     )
     return coverage
 
@@ -287,11 +344,20 @@ def _read_manifest(
         max_depth=4,
         max_items=3 * _MAX_OBJECTS + 4 * _MAX_SAVES + 8,
     )
-    if type(manifest) is not list or len(manifest) != 5 or type(manifest[0]) is not int:
+    if (
+        type(manifest) is not list
+        or len(manifest) not in (5, 6)
+        or type(manifest[0]) is not int
+    ):
         raise ContentError(Code.INVALID_ENCODING, "invalid private history manifest")
-    version, digest, metadata_ref, saves, objects = manifest
+    version, digest, metadata_ref, saves, objects = manifest[:5]
     assert type(version) is int
-    if version == 3:
+    require(
+        len(manifest) == (6 if version == 4 else 5),
+        Code.INVALID_ENCODING,
+        "invalid private history manifest fields",
+    )
+    if version in (3, 4):
         size, segments = content.array(metadata_ref, 2)
         require(
             type(size) is int and 0 < size <= archive_limits.IMAGE_BYTES,
@@ -321,6 +387,7 @@ def _read_manifest(
                 _read_pages(scope, key, objects, archive_limits.OBJECTS, read),
                 limit=archive_limits.OBJECTS,
             ),
+            CiphertextId(_identity(manifest[5])) if version == 4 else None,
         )
 
     require(version in (1, 2), Code.UNSUPPORTED, "private history manifest version")
@@ -455,16 +522,50 @@ def archived_object_reader(
     key: bytes,
     catalog: ArchiveCatalog,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> SegmentedObjects:
+    require_archive_base(scope, catalog, base)
+
     def fetch(identity: StoredObjectId) -> bytes | None:
         ref = catalog.objects.get(identity)
-        return (
-            None
-            if ref is None
-            else _open_ciphertext(scope, key, ArchiveBlobKind.OBJECT, ref, read)
-        )
+        if ref is None:
+            return None
+        if base is not None and base.catalog.objects.get(identity) == ref:
+            try:
+                return _open_ciphertext(
+                    base.scope, base.key, ArchiveBlobKind.OBJECT, ref, base.read
+                )
+            except ContentError as error:
+                raise ContentError(
+                    error.code,
+                    f"Base archive {base.manifest.hex()} cannot supply object "
+                    f"{identity.hex()}. {error}",
+                ) from error
+        return _open_ciphertext(scope, key, ArchiveBlobKind.OBJECT, ref, read)
 
     return SegmentedObjects(catalog.objects, fetch)
+
+
+def require_archive_base(
+    scope: ArchiveScope, catalog: ArchiveCatalog, base: ArchiveBase | None
+) -> None:
+    if catalog.base_manifest is None:
+        require(base is None, Code.INVALID_CONTENT, "this archive has no backup base")
+        return
+    if base is None:
+        raise ContentError(
+            Code.UNAVAILABLE,
+            f"Incremental backup needs base manifest {catalog.base_manifest.hex()}. "
+            "Supply the verified full archive with --base.",
+        )
+    require(
+        base.manifest == catalog.base_manifest
+        and base.catalog.version == 3
+        and base.scope.repository == scope.repository
+        and base.scope.account == scope.account,
+        Code.INTEGRITY,
+        "backup base manifest, account or repository differs",
+    )
 
 
 def _verified_objects(
@@ -475,6 +576,7 @@ def _verified_objects(
     acknowledged_manifest: CiphertextId,
     encrypted_manifest: bytes,
     read: Callable[[CiphertextId], bytes | None],
+    base: ArchiveBase | None = None,
 ) -> tuple[VerifiedHistoryCoverage, Mapping[StoredObjectId, bytes], bytes]:
     if (
         type(scope) is not ArchiveScope
@@ -499,9 +601,9 @@ def _verified_objects(
         if catalog.version == 1
         else _managed_roots(metadata, scope.repository, history)
     )
-    reader = archived_object_reader(scope, key, catalog, read)
+    reader = archived_object_reader(scope, key, catalog, read, base)
     verified: Mapping[StoredObjectId, bytes]
-    if catalog.version == 3:
+    if catalog.version in (3, 4):
         _, seen = walk_segmented_objects(roots, reader.get, lambda *_: None)
         verified = reader
     else:

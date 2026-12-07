@@ -11,6 +11,7 @@ from typing import Self
 from . import archive_limits, content
 from . import archive_workflow_schema as schema
 from .archive_coverage import (
+    ArchiveBase,
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
@@ -160,7 +161,12 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
         return cls(_Metadata.open(path, repository, timeout=timeout))
 
     def prepare_archive(
-        self, key: bytes, scope: ArchiveScope, receipt_key: bytes
+        self,
+        key: bytes,
+        scope: ArchiveScope,
+        receipt_key: bytes,
+        *,
+        base_manifest: CiphertextId | None = None,
     ) -> PreparedArchive:
         _key(key)
         store = self._metadata
@@ -185,6 +191,29 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
         with store._reader():
             with closing(sqlite3.connect(":memory:", autocommit=True)) as destination:
                 with store._connection(read_only=False) as source:
+                    covered: set[SnapshotId] = set()
+                    if base_manifest is not None:
+                        base = source.execute(
+                            """SELECT r.generation FROM archive_request r
+                                JOIN archive_upload u USING(generation)
+                                JOIN archive_receipt c USING(generation)
+                                WHERE u.manifest=? AND r.receipt_key=? AND r.account=?""",
+                            (base_manifest.raw, receipt_key, scope.account.raw),
+                        ).fetchone()
+                        require(
+                            base is not None,
+                            Code.UNAVAILABLE,
+                            "Backup base has no completed verification in this Store. "
+                            "Use a full archive verified here with the same receipt key.",
+                        )
+                        assert base is not None
+                        covered = {
+                            SnapshotId(raw)
+                            for (raw,) in source.execute(
+                                "SELECT snapshot FROM archive_save_pin WHERE generation=?",
+                                base,
+                            )
+                        }
                     prior = _load(source, store.repository, key)
                     if prior is not None:
                         return replay(prior)
@@ -205,7 +234,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                 Code.RESOURCE_LIMIT,
                 "archive metadata byte limit",
             )
-            for snapshot in {save.state for save in saves}:
+            for snapshot in {save.state for save in saves} - covered:
                 store._verify(snapshot)
 
             def put(identity: StoredObjectId, raw: bytes) -> None:
@@ -322,6 +351,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
         encrypted_manifest: bytes,
         read: Callable[[CiphertextId], bytes | None],
         recheck: bool = False,
+        base: ArchiveBase | None = None,
     ) -> VerifiedHistoryCoverage:
         _key(key)
         store = self._metadata
@@ -364,6 +394,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                 expected=prior.history,
                 encrypted_manifest=encrypted_manifest,
                 read=read,
+                base=base,
             )
             with store._transaction("archive-complete") as db:
                 existing = db.execute(
