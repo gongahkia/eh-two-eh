@@ -550,6 +550,7 @@ def install_archive_history(
         base=base,
     )
     inventory = set(objects)
+    segmented = managed and isinstance(objects, SegmentedObjects)
     history = _read_image(
         image,
         repository,
@@ -558,21 +559,34 @@ def install_archive_history(
         inventory,
         require_peers=managed,
         manifest=expected_completion.manifest if managed else None,
-        segmented=(
-            managed
-            and isinstance(objects, SegmentedObjects)
-            and len(expected.saves) > archive_limits.LEGACY_SAVES
-        ),
+        segmented=segmented,
     )
     states = (
         history.cursors() if isinstance(history, PortableHistory) else history.states
     )
 
+    def projection(db: sqlite3.Connection) -> _History | PortableHistory:
+        # Older releases replayed small linear archives into an ordinary
+        # Store. Keep accepting that exact installed or interrupted projection.
+        if (
+            segmented
+            and isinstance(history, PortableHistory)
+            and len(expected.saves) <= archive_limits.LEGACY_SAVES
+            and db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='archive_install'"
+            ).fetchone()
+            is None
+        ):
+            with archive_image(image, repository) as (archived_db, _):
+                return _history(archived_db, expected, inventory)
+        return history
+
     def verify(store: DetachedStore) -> None:
         with store._reader():
             verified = None
             with store._connection() as db:
-                if isinstance(history, PortableHistory):
+                installed = projection(db)
+                if isinstance(installed, PortableHistory):
                     portable = db.execute(
                         "SELECT 1 FROM sqlite_schema WHERE name='archive_install'"
                     ).fetchone()
@@ -583,32 +597,43 @@ def install_archive_history(
                     )
                     require(
                         db.execute("SELECT manifest FROM archive_install").fetchall()
-                        == [(history.manifest.raw,)]
-                        and project_history(db, expected, history.manifest, inventory)
-                        == history,
+                        == [(installed.manifest.raw,)]
+                        and project_history(db, expected, installed.manifest, inventory)
+                        == installed,
                         Code.INTEGRITY,
                         "installed portable history differs",
                     )
-                    for _, space, key, *_ in history.drafts:
+                    for _, space, key, *_ in installed.drafts:
                         store._draft(db, WorkspaceId(space), key)
-                    roots = history.roots()
+                    roots = installed.roots()
                 else:
                     require(
-                        _history(db, expected, inventory) == history,
+                        _history(db, expected, inventory) == installed,
                         Code.INTEGRITY,
                         "installed archive history differs",
                     )
-                    for draft in history.drafts:
+                    for draft in installed.drafts:
                         store._draft(db, draft.before.workspace, draft.key)
-                    roots = {item.snapshot for item in history.requests}
+                    roots = {item.snapshot for item in installed.requests}
                 if peer is not None:
                     verified = _verify_peer(db, repository, peer)
             if verified is not None:
                 graph, trust = verified
                 verify_incremental_content(graph, store._files.read, lambda *_: None)
                 graph.verify_records(trust, store._files.read, incremental=True)
-            for root in roots:
-                store._verify(root)
+            if segmented and isinstance(installed, PortableHistory):
+                # This recovery already verified the full archived closure and
+                # the projection pins. Check each installed frame by its exact
+                # content address instead of re-chunking every retained Save.
+                for identity in objects:
+                    require(
+                        store._files.read(identity) is not None,
+                        Code.INTEGRITY,
+                        f"missing installed archive object {identity.hex()}",
+                    )
+            else:
+                for root in roots:
+                    store._verify(root)
             store._files.check_binding()
 
     def bind() -> AbstractContextManager[tuple[int, ...]]:
@@ -717,11 +742,13 @@ def install_archive_history(
                     else "Installing private history."
                 )
             with open_stage(path) as store:
-                if isinstance(history, PortableHistory):
-                    install_portable_history(store, history, objects, progress)
+                with store._connection() as db:
+                    target_history = projection(db)
+                if isinstance(target_history, PortableHistory):
+                    install_portable_history(store, target_history, objects, progress)
                 else:
                     _install_requests(
-                        store, history, objects, resume=resume, progress=progress
+                        store, target_history, objects, resume=resume, progress=progress
                     )
                 if progress is not None:
                     progress("Verifying staged history before making it available.")

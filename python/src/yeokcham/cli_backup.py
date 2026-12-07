@@ -26,6 +26,7 @@ from .archive_coverage import (
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
 from .archive_install import (
+    ArchivedLayout,
     ArchivedPeerHistory,
     inspect_archive_layout,
     install_archive_history,
@@ -61,6 +62,7 @@ from .restore_stage_retirement import retire_restore_stage
 from .retained_roots import retained_roots
 from .save_reference import SaveReference
 from .signing_provider import verify_ed25519
+from .snapshot_packet import SnapshotPacket
 from .ssh_agent_signer import ssh_agent_signer
 
 
@@ -213,7 +215,25 @@ def configure(parser: argparse.ArgumentParser) -> None:
     recover.add_argument("--policy", type=RecordId.from_hex)
     recover.add_argument("--operation", type=RestoreOperationId.from_hex)
     recover.add_argument("--state", type=SnapshotId.from_hex)
-    recover.add_argument("--save", type=SaveReference.parse, metavar="REFERENCE")
+    selection = recover.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--save",
+        type=SaveReference.parse,
+        metavar="REFERENCE",
+        help="recover one exact private Save",
+    )
+    selection.add_argument(
+        "--current",
+        type=Path,
+        metavar="DIRECTORY",
+        help="open the archived current Save in a new attached checkout",
+    )
+    recover.add_argument(
+        "--space",
+        type=WorkspaceId.from_hex,
+        metavar="SPACE",
+        help="choose an archived Space for --current",
+    )
     recover.add_argument(
         "--progress", action="store_true", help="show recovery progress on stderr"
     )
@@ -647,6 +667,107 @@ def _exact_archived_save(
     return selected
 
 
+def _archive_layout(artifact: ArchiveArtifact, readback: _Readback) -> ArchivedLayout:
+    completion = artifact.completion
+    metadata = read_archive_metadata(
+        completion.scope, readback.epoch_key, readback.catalog, artifact.read
+    )
+    return inspect_archive_layout(
+        metadata,
+        completion.scope.repository,
+        readback.history,
+        set(readback.catalog.objects),
+        completion.manifest,
+    )
+
+
+def _current_reference(
+    artifact: ArchiveArtifact, readback: _Readback, space: WorkspaceId | None
+) -> SaveReference:
+    layout = _archive_layout(artifact, readback)
+    cursors = {
+        item.cursor
+        for item in layout.spaces
+        if (space is None or item.workspace == space) and item.cursor is not None
+    }
+    if not cursors:
+        raise ContentError(
+            Code.UNAVAILABLE, "no current Save in the selected archived Space"
+        )
+    if len(cursors) != 1:
+        raise ContentError(
+            Code.UNAVAILABLE,
+            "Archive has multiple current Saves. Run backup inventory, then add --space SPACE.",
+        )
+    cursor = next(iter(cursors))
+    row = next(
+        (item for item in readback.history.saves if item.capture == cursor), None
+    )
+    if row is None:
+        raise ContentError(Code.INTEGRITY, "archived Space cursor lacks an exact Save")
+    return SaveReference(artifact.completion.scope.repository, row.capture, row.state)
+
+
+def _publish_recovered(
+    store: GovernedWorkflowStore, space: WorkspaceId, packet: SnapshotPacket, key: bytes
+) -> SaveReference:
+    store.register_workspace(space)
+    frames = dict(packet.objects)
+    metadata = store._metadata
+    with metadata._writer(space):
+        # The packet has already proved the exact closure. Publish its named
+        # frames directly and let Save verify the retained closure before commit.
+        saved = metadata._append_capture_locked(
+            space,
+            packet.state,
+            frames.get,
+            expected=SpaceState(space, 0, None, 0),
+            key=key,
+            reuse_existing=True,
+            observed_objects=tuple(frames),
+        )
+    return SaveReference(metadata.repository, saved.capture, saved.snapshot)
+
+
+def _recover_checkout(
+    args: argparse.Namespace,
+    source: SaveReference,
+    packet: SnapshotPacket,
+    progress: Callable[[str], None] | None,
+) -> dict[str, object]:
+    context, token, staging = cli_context._checkout(args.current, source.repository)
+    root = context.root
+    if not context.store.exists():
+        cli_context._initialize_store(context)
+    key = (
+        b"yeokcham/cli/recovered-checkout/v1\0"
+        + hashlib.sha256(source.fork_key()).digest()
+    )
+    with GovernedWorkflowStore.open(context.store, context.repository) as store:
+        reference = _publish_recovered(store, context.space, packet, key)
+        if progress is not None:
+            progress("Attaching the checkout.")
+        store._attach(
+            context.space,
+            parent=root.parent,
+            staging=staging,
+            leaf=os.fsencode(root.name),
+            key=key,
+            token=token,
+            initial=reference.state,
+        )
+        store.enroll_rebind(context.space)
+        store.register_managed(context.space)
+    args.space = context.space
+    return {
+        "status": "Recovered checkout",
+        "path": str(root),
+        "archive_reference": str(source),
+        "reference": str(reference),
+        "state": reference.state.hex(),
+    }
+
+
 def _inventory(
     args: argparse.Namespace, artifact: ArchiveArtifact, readback: _Readback
 ) -> dict[str, object]:
@@ -657,15 +778,7 @@ def _inventory(
     repo = completion.scope.repository
     args.repository = repo
     history = readback.history
-    metadata = read_archive_metadata(
-        completion.scope,
-        readback.epoch_key,
-        readback.catalog,
-        artifact.read,
-    )
-    layout = inspect_archive_layout(
-        metadata, repo, history, set(readback.catalog.objects), completion.manifest
-    )
+    layout = _archive_layout(artifact, readback)
     cursors = {space.workspace: space.cursor for space in layout.spaces}
     require(
         args.space is None or args.space in cursors,
@@ -778,11 +891,27 @@ def _recover(
         )
     if (args.operation is None) != (args.state is None):
         raise ValueError("recover a displaced State with both --operation and --state")
-    selective = args.operation is not None or args.save is not None
-    if args.operation is not None and args.save is not None:
-        raise ValueError("choose one exact Save or one retained restore State")
+    if args.space is not None and args.current is None:
+        raise ValueError("--space requires --current for recovery")
+    if args.operation is not None and (
+        args.save is not None or args.current is not None
+    ):
+        raise ValueError("choose --save, --current, or one retained restore State")
+    selective = (
+        args.operation is not None or args.save is not None or args.current is not None
+    )
     if selective and args.peer_checkpoint is not None:
         raise ValueError("recover a selected State separately from peer history")
+    if args.current is not None:
+        source = _current_reference(artifact, readback, args.space)
+        if progress is not None:
+            progress("Verifying the archived current Save.")
+        packet = recover_archived_save(capture=source.capture, **recover_input)
+        if progress is not None:
+            progress("Installing the selected Save.")
+        cli_context._private_directory(cli_context.state_root())
+        cli_context._private_directory(context.store.parent)
+        return _recover_checkout(args, source, packet, progress)
     cli_context._private_directory(cli_context.state_root())
     cli_context._private_directory(context.store.parent)
     if selective:
@@ -805,21 +934,12 @@ def _recover(
         operation = b"yeokcham/cli/rescued-state/v1\0" + selection
         space = WorkspaceId(hashlib.sha256(operation).digest()[:16])
         with GovernedWorkflowStore.open(context.store, args.repository) as store:
-            store.register_workspace(space)
-            saved = store.append_capture(
-                space,
-                rescued.state,
-                dict(rescued.objects).get,
-                expected=SpaceState(space, 0, None, 0),
-                key=operation,
-            )
+            reference = _publish_recovered(store, space, rescued, operation)
         return {
             "status": "Recovered Save"
             if args.save is not None
             else "Recovered working State",
-            "reference": str(
-                SaveReference(args.repository, saved.capture, saved.snapshot)
-            ),
+            "reference": str(reference),
         }
     if args.peer_checkpoint is not None:
         with open_incremental(str(args.peer_checkpoint)) as (header, fetch):

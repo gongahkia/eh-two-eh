@@ -180,6 +180,73 @@ def test_inventory_and_exact_recovery_of_a_governed_archive_after_restore(tmp_pa
     assert not fresh.exists()
 
     recover = ("backup", "recover", archive, *options)
+    recovery_parent = tmp_path / "quick-checkouts"
+    recovery_parent.mkdir(mode=0o700)
+    current = recovery_parent / "project"
+    quick_state = tmp_path / "quick-state"
+    choose = (*recover, "--current", current)
+    ambiguous = invoke(tmp_path, quick_state, *choose, "--json", code=1)
+    assert b"--space" in ambiguous.stderr and not quick_state.exists()
+    wrong_space = invoke(
+        tmp_path, quick_state, *choose, "--space", "ff" * 16, "--json", code=1
+    )
+    assert b"no current Save" in wrong_space.stderr and not quick_state.exists()
+    chosen = (*choose, "--space", milestone_space)
+    interrupted = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import os, signal, sys
+from yeokcham.cli import main
+from yeokcham.detached_store import DetachedStore
+
+original = DetachedStore._event
+def cut(self, event):
+    original(self, event)
+    if event == "completion-committed":
+        os.kill(os.getpid(), signal.SIGKILL)
+
+DetachedStore._event = cut
+raise SystemExit(main(sys.argv[1:]))
+""",
+            *chosen,
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "XDG_STATE_HOME": str(quick_state)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert interrupted.returncode == -signal.SIGKILL and not current.exists()
+    quick = result(tmp_path, quick_state, *chosen)
+    assert quick["status"] == "Recovered checkout"
+    assert quick["archive_reference"] == original["reference"]
+    assert (current / "story").read_bytes() == b"Dispatch through Gate A.\n"
+    assert not (current / "working-only").exists()
+    assert result(tmp_path, quick_state, *chosen) == quick
+    assert result(current, quick_state, "history")["saves"] == [
+        {"save": 0, "parent": None, "state": original["state"]}
+    ]
+    other = recovery_parent / "keep"
+    other.mkdir()
+    (other / "note").write_bytes(b"Existing project.\n")
+    blocked = invoke(
+        tmp_path,
+        quick_state,
+        *recover,
+        "--current",
+        other,
+        "--space",
+        milestone_space,
+        "--json",
+        code=1,
+    )
+    assert json.loads(blocked.stderr)["code"] == "DestinationExists"
+    assert (other / "note").read_bytes() == b"Existing project.\n"
+
     incomplete = invoke(
         tmp_path, fresh, *recover, "--peer-checkpoint", checkpoint, "--json", code=1
     )
@@ -231,6 +298,19 @@ raise SystemExit(cli.main(sys.argv[1:]))
     assert b"archive objects (" in cut.stderr
     staged = list(fresh.rglob("FORMAT"))
     assert len(staged) == 1 and staged[0].parent.name == "history"
+    # The archive's verified closure does not authorize changed local bytes.
+    objects = staged[0].parent / "objects"
+    frame = next(file for file in objects.iterdir() if len(file.name) == 64)
+    intact = frame.read_bytes()
+    frame.chmod(0o600)
+    frame.write_bytes(intact[:-1] + bytes((intact[-1] ^ 1,)))
+    frame.chmod(0o400)
+    damaged = invoke(tmp_path, fresh, *full, "--json", code=1)
+    assert json.loads(damaged.stderr)["code"] == "IntegrityFailure"
+    assert not (staged[0].parent.parent.parent / "store").exists()
+    frame.chmod(0o600)
+    frame.write_bytes(intact)
+    frame.chmod(0o400)
     recovered = result(tmp_path, fresh, *full)
     assert recovered["status"] == "Recovered history"
     assert recovered["saves"] == list(by_reference)

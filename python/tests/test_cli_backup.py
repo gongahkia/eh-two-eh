@@ -373,8 +373,17 @@ main(sys.argv[1:])
     recover = ("backup", "recover", str(archive), *options)
     cut = """
 import os, signal, sys
+from yeokcham import archive_install
 from yeokcham.cli import main
 from yeokcham.detached_store import DetachedStore
+
+# Simulate a process interrupted by a previous release during linear replay.
+read_image = archive_install._read_image
+def old_layout(*args, **kwargs):
+    kwargs["segmented"] = False
+    return read_image(*args, **kwargs)
+archive_install._read_image = old_layout
+
 original = DetachedStore._event
 commits = 0
 def interrupted(self, event):

@@ -772,11 +772,28 @@ archive object data before installing it.
 Choose a private workspace parent separate from `XDG_STATE_HOME`. This
 example uses a new `state` directory and a sibling `checkouts` directory.
 For an incremental archive, add `--base FULL_ARCHIVE` to the recovery command.
+To get back to work immediately, open the archived current Save directly.
 
 ```sh
 mkdir -p -m 700 "$HOME/yeokcham-recovery"
 mkdir -m 700 "$HOME/yeokcham-recovery/state" "$HOME/yeokcham-recovery/checkouts"
 export XDG_STATE_HOME="$HOME/yeokcham-recovery/state"
+yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --progress \
+  --current "$HOME/yeokcham-recovery/checkouts/project"
+```
+
+If the archive contains several current Saves, run `backup inventory` and
+add `--space SPACE` to select one. `--current` uses that Space's cursor at
+backup time, which may point to an earlier Save after a restore. The new
+checkout starts a private Save 0. The output prints both the archived Save
+reference and the new reference. Repeat the exact command with the same
+pins, state directory, and checkout path to resume after an interruption.
+
+For whole-history recovery, use fresh state. Select a separate state
+directory if you already opened a Save with `--current` or `--save`.
+
+```sh
 yeokcham-v2 backup recover ARCHIVE --manifest MANIFEST \
   --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --progress
 # After recovery prints the reference:

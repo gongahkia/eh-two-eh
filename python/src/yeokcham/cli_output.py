@@ -105,6 +105,10 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
         yield from _identity("Next page (--after)", result["next_after"], terminal)
     if saves:
         yield from terminal.wrap(
+            "Open the archived current Save with backup recover --current DIRECTORY. "
+            "Use the same pins and add --space SPACE if there is more than one current Save."
+        )
+        yield from terminal.wrap(
             "To recover one Save, run backup recover with the same pins and --save REFERENCE."
         )
 
@@ -992,6 +996,13 @@ def human(
             else:
                 yield "Run backup create to freeze and verify an archive."
             yield "This preview does not create an archive or cover unsaved edits."
+        case "backup" if result["status"] == "Recovered checkout":
+            yield "Opened the archived current Save in a new checkout."
+            yield from _identity("Checkout", result["path"], terminal)
+            yield from _identity(
+                "Archived source", result["archive_reference"], terminal
+            )
+            yield from _identity("Private Save #0", result["reference"], terminal)
         case "backup" if result["status"] == "Recovered history":
             yield f"Recovered {len(cast(list[str], result['saves']))} private Saves."
             for reference in cast(list[str], result["current"]):
