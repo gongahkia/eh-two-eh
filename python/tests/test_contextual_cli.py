@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 
 import pytest
-from yeokcham import codec, content, local_inspection
+from yeokcham import cli, cli_context, codec, content, local_inspection
 from yeokcham.attachment_reader import _AttachmentMetadata
 from yeokcham.cli import main
 
@@ -97,6 +97,35 @@ def test_save_and_diff_reuse_chunk_checks_without_skipping_object_reads(
     assert json.loads(capsys.readouterr().err)["code"] == "IntegrityFailure"
     assert main(["status", "--recorded", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["result"]["cursor"]["save"] == 1
+
+
+def test_foreground_service_admits_only_owned_recovery_placement(
+    tmp_path, monkeypatch, capsys
+):
+    work, _, state = project(tmp_path)
+    result(work, state, "init")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    placement = cli_context.native.Placement
+    launched = []
+
+    def run(args):
+        launched.append(args.context_root)
+        return 0
+
+    monkeypatch.setattr(cli, "_service", run)
+    monkeypatch.setattr(
+        cli_context.native, "inspect", lambda *_: placement.RECOVERY_REQUIRED
+    )
+    assert main(["service-run", "--once"]) == 0
+    assert launched == [work]
+
+    monkeypatch.setattr(
+        cli_context.native, "inspect", lambda *_: placement.FOREIGN_OR_SUBSTITUTED
+    )
+    assert main(["service-run", "--once", "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["code"] == "RecoveryRequired"
+    assert launched == [work]
 
 
 def test_doctor_checks_paths_without_initializing_a_store(tmp_path):
