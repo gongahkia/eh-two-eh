@@ -492,6 +492,7 @@ to use with `clone`.
 ### Resolve conflicts between signed proposals
 
 Run `preview FIRST SECOND` to find the conflicting paths and related revisions.
+An unresolved preview exits 1 to show that a choice is required.
 Repeat `--choose PATH=RECORD` for each conflict, using the full ID of the signed
 revision whose version should appear at that path. A directory conflict takes
 the chosen subtree. The preview combines the other compatible changes from

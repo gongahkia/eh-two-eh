@@ -701,10 +701,13 @@ def human(
                 )
                 yield from terminal.wrap(guidance)
                 if result.get("resolution_available"):
-                    yield "Repeat preview with --choose PATH=RECORD for each conflict you want to resolve."
-                yield from terminal.wrap(
-                    "Select compatible revisions or share a revised proposal."
-                )
+                    yield from terminal.wrap(
+                        "Repeat preview with --choose PATH=RECORD for each conflicting path."
+                    )
+                else:
+                    yield from terminal.wrap(
+                        "Select compatible revisions or share a revised proposal."
+                    )
             elif result.get("reconciliation") and result.get("conflicts"):
                 yield "Repeat reconcile with --choose PATH=HEAD for each conflict."
             if "comparison" in result:

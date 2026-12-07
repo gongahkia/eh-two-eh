@@ -71,12 +71,18 @@ class ComposedIntent:
             fields.append(self.review_context.raw)
         domain = _RESOLVED_DOMAIN if self.choices else _DOMAIN
         raw = domain + codec.encode(fields)
-        # resolved intents must fit the existing composed acceptance envelope
-        require(
-            not self.choices or len(raw) <= MAX_BYTES - 80,
-            Code.RESOURCE_LIMIT,
-            "resolved acceptance signing budget",
-        )
+        if self.choices:
+            # reserve the review cut and signature when sizing an unsigned proposal
+            reviewed = (
+                raw
+                if self.review_context is not None
+                else domain + codec.encode([*fields, bytes(32)])
+            )
+            require(
+                len(codec.encode([reviewed, bytes(64)])) <= MAX_BYTES,
+                Code.RESOURCE_LIMIT,
+                "resolved acceptance signing budget",
+            )
         return raw
 
     @classmethod
