@@ -75,7 +75,8 @@ Ignored files stay on disk and are outside future Saves. Verify a new rule
 with `diff` before relying on it.
 
 To hand off work, give the next person or agent the **Reference** printed by
-`save` or `history`. With the same local repository, they can run
+`save` or `history`, a starting directory, and the `XDG_STATE_HOME` value
+if you set one. With access to the same local Store, they can run
 `yeokcham-v2 diff REFERENCE` to compare it with its exact starting point,
 then `yeokcham-v2 attach ../next --from REFERENCE` to work in a separate
 directory. The new Space starts from the Save you handed off. Any later

@@ -328,6 +328,10 @@ def _parser(
         auto_key=True,
     )
     if not explicit:
+        restore.description = (
+            "Give a Save number to preview the file changes and retain the working "
+            "State. Working files change only when you run the printed confirmation."
+        )
         restore.add_argument("save", metavar="SAVE", nargs="?", type=int)
         restore.add_argument(
             "--path",
@@ -527,6 +531,7 @@ def _parser(
     if not explicit and not expanded:
         visible = {
             "init",
+            "doctor",
             "save",
             "status",
             "history",

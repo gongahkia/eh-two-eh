@@ -101,6 +101,11 @@ def test_save_and_diff_reuse_chunk_checks_without_skipping_object_reads(
 
 def test_doctor_checks_paths_without_initializing_a_store(tmp_path):
     work, _, state = project(tmp_path)
+    assert b"doctor" in invoke(work, state, "--help").stdout
+    help_text = b" ".join(invoke(work, state, "restore", "--help").stdout.split())
+    assert (
+        b"Working files change only when you run the printed confirmation" in help_text
+    )
     checked = result(tmp_path, state, "doctor", str(work))
     assert checked == {
         "status": "RuntimeReady",
