@@ -3,9 +3,10 @@
 import hashlib
 import os
 import secrets
+import sqlite3
 import stat
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,12 +15,13 @@ from . import _attachment_linux as native
 from . import _observation_linux as linux
 from . import codec
 from .attachment_control import AttachmentToken
-from .attachment_reader import RecordedPhase
+from .attachment_reader import AttachmentEvidence, RecordedPhase
 from .attachment_writer import _RENAME_NOREPLACE, _native_errors
 from .authority_bundle import EpochId
 from .errors import Code, ContentError
 from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowStore
 from .identities import RecordId, RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
+from .managed_rebind import _capture_binding
 from .object_files import StoreError, check_runtime, checked_path, private_stat
 from .observation import _binding, _components, _fd, _stamp
 from .publication_reference import PublicationReference
@@ -27,6 +29,8 @@ from .save_reference import SaveReference, verify_reference
 
 if TYPE_CHECKING:
     from .transfer_progress import TransferProgress
+
+type InspectionView = Callable[[], AbstractContextManager[sqlite3.Connection]]
 
 PROFILE = "governed-workflow"
 _DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -117,6 +121,39 @@ def discover(start: Path, *, allow_recovery: bool = False) -> Context:
 def open_context(
     start: Path, *, allow_recovery: bool = False
 ) -> Iterator[tuple[Context, GovernedWorkflowReader]]:
+    with _open_binding(start) as (context, reader, marker):
+        evidence = reader.inspect_capture_attachment(context.space)
+        _verify(reader, context, marker, allow_recovery, evidence)
+        yield context, reader
+
+
+@contextmanager
+def open_inspection(
+    start: Path, *, allow_recovery: bool = False
+) -> Iterator[tuple[Context, GovernedWorkflowReader, InspectionView]]:
+    """Check ownership and supply its image for the first inspection read."""
+    with _open_binding(start) as (context, reader, marker), ExitStack() as lease:
+        metadata = reader._metadata
+        lease.enter_context(metadata._reader())
+        db = lease.enter_context(metadata._connection())
+        evidence = _capture_binding(db, metadata._claim_evidence(db, context.space))
+        _verify(reader, context, marker, allow_recovery, evidence)
+
+        @contextmanager
+        def view() -> Iterator[sqlite3.Connection]:
+            try:
+                yield db
+            finally:
+                # A live scan must release the metadata lease before reading files.
+                lease.close()
+
+        yield context, reader, view
+
+
+@contextmanager
+def _open_binding(
+    start: Path,
+) -> Iterator[tuple[Context, GovernedWorkflowReader, bytes]]:
     start = start.resolve(strict=True)
     for root in (start, *start.parents):
         raw = _marker(root)
@@ -132,8 +169,7 @@ def open_context(
         context = Context(root, RepositoryId(repository), WorkspaceId(space))
         _require_store(context)
         with GovernedWorkflowReader.open(context.store, context.repository) as reader:
-            _verify(reader, context, raw, allow_recovery)
-            yield context, reader
+            yield context, reader, raw
             return
     raise ContentError(
         Code.UNAVAILABLE, "run init in the directory you want Yeokcham to Save"
@@ -145,8 +181,8 @@ def _verify(
     context: Context,
     marker: bytes,
     allow_recovery: bool,
+    evidence: AttachmentEvidence | None,
 ) -> None:
-    evidence = reader.inspect_capture_attachment(context.space)
     if (
         evidence is None
         or evidence.phase is not RecordedPhase.ACTIVATION

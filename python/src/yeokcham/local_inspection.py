@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from typing import TYPE_CHECKING
 
 from . import _attachment_linux as native
 from .attached_observation import observe_attached
@@ -19,6 +20,9 @@ from .private_store import MAX_SEQUENCE, Capture
 from .reference_workflow_store import ReferenceWorkflowReader
 from .restore_operation_store import _lookup_operation
 from .save_reference import _references
+
+if TYPE_CHECKING:
+    from .cli_context import InspectionView
 
 Fields = dict[str, object]
 
@@ -67,10 +71,11 @@ def space_status(
     *,
     detailed: bool = False,
     live: bool = False,
+    view: "InspectionView | None" = None,
 ) -> Fields:
     metadata = reader._metadata
     with metadata._reader():
-        with metadata._connection() as db:
+        with metadata._connection() if view is None else view() as db:
             result, state, cursor, attachment = _recorded_status(
                 reader, db, space, detailed=detailed, live=live
             )
@@ -192,10 +197,14 @@ def save_history(
     limit: int,
     *,
     detailed: bool,
+    view: "InspectionView | None" = None,
 ) -> Fields:
     metadata = reader._metadata
     metadata._history_bounds(after, limit)
-    with metadata._reader(), metadata._connection() as db:
+    with (
+        metadata._reader(),
+        metadata._connection() if view is None else view() as db,
+    ):
         state = metadata._state(db, space)
         history: Fields = {
             "space": space.hex(),
@@ -492,6 +501,8 @@ def compare_working(
     space: WorkspaceId,
     limit: int,
     after_path: tuple[bytes, ...],
+    *,
+    view: "InspectionView | None" = None,
 ) -> Fields:
     if not 1 <= limit <= 1000:
         raise ValueError("diff page requires a limit of 1..1000")
@@ -499,7 +510,7 @@ def compare_working(
         raise StoreError("RecoveryRequired", "working comparison needs a managed Space")
     metadata = reader._metadata
     with metadata._reader():
-        with metadata._connection() as db:
+        with metadata._connection() if view is None else view() as db:
             state = _working_position(reader, db, space)
             if state.cursor is None:
                 raise StoreError("RecoveryRequired", "this Space has no current Save")

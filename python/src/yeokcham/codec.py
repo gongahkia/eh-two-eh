@@ -11,6 +11,7 @@ from .identities import StoredObjectId
 
 Value: TypeAlias = int | bool | None | bytes | str | list["Value"] | dict[int, "Value"]
 MAX_OBJECT = 128 * 1024 * 1024
+_MINIMAL_ARGUMENT = (24, 256, 65536, 2**32)
 
 
 def decode(
@@ -39,10 +40,12 @@ def decode(
         return out
 
     def read(depth: int) -> Value:
-        nonlocal remaining
+        nonlocal at, remaining
         require(remaining > 0, C.RESOURCE_LIMIT, "CBOR item budget")
         remaining -= 1
-        tag = take(1)[0]
+        require(at < len(raw), C.INVALID_ENCODING, "truncated CBOR")
+        tag = raw[at]
+        at += 1
         major, arg = tag >> 5, tag & 31
         if major == 7:
             require(arg in (20, 21, 22), C.INVALID_ENCODING, "unsupported simple value")
@@ -50,10 +53,11 @@ def decode(
         require(major <= 5, C.INVALID_ENCODING, "unsupported CBOR major type")
         if arg >= 24:
             require(arg <= 27, C.INVALID_ENCODING, "indefinite/reserved argument")
-            width = 1 << (arg - 24)
+            form = arg - 24
+            width = 1 << form
             n = int.from_bytes(take(width), "big")
             require(
-                n >= {1: 24, 2: 256, 4: 65536, 8: 2**32}[width],
+                n >= _MINIMAL_ARGUMENT[form],
                 C.INVALID_ENCODING,
                 "nonminimal argument",
             )
@@ -102,12 +106,20 @@ def encode(value: Value) -> bytes:
     remaining = 131200
 
     def head(major: int, n: int) -> None:
+        prefix = major << 5
         if n < 24:
-            output.append((major << 5) | n)
+            output.append(prefix | n)
+            return
+        if n < 256:
+            width, arg = 1, 24
+        elif n < 65536:
+            width, arg = 2, 25
+        elif n < 2**32:
+            width, arg = 4, 26
         else:
-            width = next(w for w in (1, 2, 4, 8) if n < 1 << (w * 8))
-            output.append((major << 5) | {1: 24, 2: 25, 4: 26, 8: 27}[width])
-            output.extend(n.to_bytes(width, "big"))
+            width, arg = 8, 27
+        output.append(prefix | arg)
+        output.extend(n.to_bytes(width, "big"))
 
     def write(item: Value, depth: int) -> None:
         nonlocal remaining

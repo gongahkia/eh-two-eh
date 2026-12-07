@@ -211,17 +211,17 @@ def test_contextual_reads_share_metadata_and_live_status_rechecks_after_scan(
         assert images == expected_images
         return json.loads(capsys.readouterr().out)["result"]
 
-    recorded = read("status", "--recorded", expected_images=3)
+    recorded = read("status", "--recorded", expected_images=2)
     assert recorded["working_state"] == "unknown"
     assert recorded["cursor"] == {"save": 0, "state": initial["state"]}
     assert (
-        read("history", "--limit", "50", expected_images=3)["reference"]
+        read("history", "--limit", "50", expected_images=2)["reference"]
         == (initial["reference"])
     )
     (work / "story").write_bytes(b"unsaved\n")
-    live = read("status", expected_images=4)
+    live = read("status", expected_images=3)
     assert live["working_state"] == "modified"
-    assert read("diff", expected_images=4)["changes"][0]["path"] == "story"
+    assert read("diff", expected_images=3)["changes"][0]["path"] == "story"
 
     observe_attached = local_inspection.observe_attached
 
@@ -233,11 +233,11 @@ def test_contextual_reads_share_metadata_and_live_status_rechecks_after_scan(
 
     with monkeypatch.context() as changed:
         changed.setattr(local_inspection, "observe_attached", save_after_scan)
-        stale = read("status", expected_images=4)
+        stale = read("status", expected_images=3)
     assert stale["cursor"] == recorded["cursor"]
     assert stale["working_state"] == "unknown"
     assert "changed during inspection" in stale["working_reason"]
-    assert read("status", expected_images=4)["working_state"] == "clean"
+    assert read("status", expected_images=3)["working_state"] == "clean"
 
 
 def test_incomplete_scan_identifies_the_limit_and_keeps_previous_save(tmp_path):
@@ -333,8 +333,9 @@ def test_discovery_refuses_copied_workspace_marker(tmp_path):
     result(nested, state, "init", "..")
     foreign = work.with_name("foreign")
     shutil.copytree(work, foreign)
-    denied = invoke(foreign, state, "save", code=1)
-    assert b"does not own this directory" in denied.stderr
+    for command in ("save", "status", "history", "diff"):
+        denied = invoke(foreign, state, command, code=1)
+        assert b"does not own this directory" in denied.stderr
     work.rename(work.with_name("original"))
     foreign.rename(work)
     denied = invoke(work, state, "save", code=1)

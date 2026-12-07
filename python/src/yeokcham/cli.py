@@ -1121,7 +1121,12 @@ def _copy_status(
     return status
 
 
-def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
+def _read(
+    reader: CopyOutRecoveryReader,
+    args: argparse.Namespace,
+    *,
+    view: cli_context.InspectionView | None = None,
+) -> JsonLine:
     if args.command == "space-list":
         return list_spaces(
             reader, args.after, args.limit, recorded_paths=args.human_output
@@ -1133,12 +1138,15 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
             space,
             detailed=args.detailed,
             live=getattr(args, "recorded", True) is False,
+            view=view,
         )
     if args.command == "diff":
         if args.from_save is None:
             if args.to_space is not None:
                 raise ValueError("--to-space requires a retained Save comparison")
-            return compare_working(reader, space, args.limit, args.after_path_hex)
+            return compare_working(
+                reader, space, args.limit, args.after_path_hex, view=view
+            )
         before, after = _diff_saves(reader, args)
         return compare_saves(
             reader,
@@ -1158,7 +1166,7 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
         if args.before is not None:
             raise ValueError("--before requires --path")
         return save_history(
-            reader, space, args.after, args.limit, detailed=args.detailed
+            reader, space, args.after, args.limit, detailed=args.detailed, view=view
         )
     if args.command == "label":
         if args.name is None:
@@ -1776,12 +1784,20 @@ def main(argv: list[str] | None = None) -> int:
             ) as reader:
                 result.update(_reference_fields(reader, CaptureId(context.space, 0)))
         elif not explicit and (
-            args.command in ("status", "history", "history-verify", "space-list")
+            args.command == "status"
+            or (args.command == "history" and args.path is None)
+            or (args.command == "diff" and args.from_save is None)
+        ):
+            with cli_context.open_inspection(
+                Path.cwd(), allow_recovery=args.command == "status"
+            ) as (context, reader, view):
+                _set_context(args, context)
+                result = _read(reader, args, view=view)
+        elif not explicit and (
+            args.command in ("history", "history-verify", "space-list")
             or (args.command == "diff" and not _reference_diff(args))
         ):
-            with cli_context.open_context(
-                Path.cwd(), allow_recovery=args.command == "status"
-            ) as (context, reader):
+            with cli_context.open_context(Path.cwd()) as (context, reader):
                 _set_context(args, context)
                 result = _read(reader, args)
         else:
