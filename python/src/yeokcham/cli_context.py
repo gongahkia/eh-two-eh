@@ -5,6 +5,7 @@ import os
 import secrets
 import sqlite3
 import stat
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
@@ -12,7 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import _attachment_linux as native
-from . import _observation_linux as linux
+from . import _observation_darwin as apfs
+from . import _observation_linux as btrfs
 from . import codec
 from ._native_rename import rename_noreplace
 from .attachment_control import AttachmentToken
@@ -24,7 +26,7 @@ from .governed_workflow_store import GovernedWorkflowReader, GovernedWorkflowSto
 from .identities import RecordId, RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
 from .managed_rebind import _capture_binding
 from .object_files import StoreError, check_runtime, checked_path, private_stat
-from .observation import _binding, _components, _fd, _stamp
+from .observation import _binding, _components, _fd, _stamp, native_path, native_root
 from .publication_reference import PublicationReference
 from .save_reference import SaveReference, verify_reference
 
@@ -52,6 +54,9 @@ class Context:
 
 def state_root() -> Path:
     xdg = os.environ.get("XDG_STATE_HOME")
+    if sys.platform == "darwin":
+        base = Path(xdg) if xdg else Path(os.fsdecode(apfs.root_path())) / "state"
+        return checked_path(base / "yeokcham-v2")
     base = (
         Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".local/state"
     )
@@ -60,6 +65,8 @@ def state_root() -> Path:
 
 def _private_directory(path: Path) -> None:
     checked_path(path)
+    if sys.platform == "darwin":
+        check_runtime(path)
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     with _fd(os.open(path, _DIRECTORY)) as fd:
         private_stat(fd, directory=True)
@@ -67,7 +74,7 @@ def _private_directory(path: Path) -> None:
     for parent in path.parents:
         with _fd(os.open(parent, _DIRECTORY)) as fd:
             os.fsync(fd)
-        if parent == Path("/home"):
+        if os.fsencode(parent) == native_root():
             break
 
 
@@ -156,7 +163,11 @@ def _open_binding(
     start: Path,
 ) -> Iterator[tuple[Context, GovernedWorkflowReader, bytes]]:
     start = start.resolve(strict=True)
+    if sys.platform == "darwin":
+        check_runtime(start)
     for root in (start, *start.parents):
+        if sys.platform == "darwin" and os.fsencode(root) == native_root():
+            break
         raw = _marker(root)
         if raw is None:
             continue
@@ -189,8 +200,7 @@ def _verify(
         or evidence.phase is not RecordedPhase.ACTIVATION
         or evidence.seal is None
         or evidence.seal.marker != marker
-        or b"/home/"
-        + b"/".join((*evidence.claim.parent.components, evidence.claim.leaf))
+        or native_path((*evidence.claim.parent.components, evidence.claim.leaf))
         != os.fsencode(context.root)
     ):
         raise StoreError("InvalidStore", "the Store does not own this directory")
@@ -200,9 +210,14 @@ def _verify(
     if placement is not native.Placement.DESTINATION and (
         not allow_recovery or placement is not native.Placement.RECOVERY_REQUIRED
     ):
+        guidance = (
+            "The APFS pilot needs the original workspace in the same mount and boot session."
+            if sys.platform == "darwin"
+            else "Start with status and rebind-status"
+        )
         raise StoreError(
             "RecoveryRequired",
-            f"workspace placement is {placement}. Start with status and rebind-status",
+            f"workspace placement is {placement}. {guidance}",
         )
 
 
@@ -231,6 +246,29 @@ def for_publication(reference: PublicationReference) -> Context:
 
 
 def _publish_locator(directory: int, name: bytes, value: bytes) -> None:
+    if sys.platform == "darwin":
+        temporary = b".locator-" + secrets.token_hex(16).encode("ascii")
+        with _fd(
+            os.open(
+                temporary,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC,
+                0o600,
+                dir_fd=directory,
+            )
+        ) as fd:
+            try:
+                if os.write(fd, value) != len(value):
+                    raise OSError("short workspace locator write")
+                os.fsync(fd)
+                rename_noreplace(directory, temporary, directory, name)
+            except FileExistsError:
+                pass
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+        return
     with _fd(
         os.open(
             b".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=directory
@@ -318,6 +356,8 @@ def _project_root(root: Path) -> None:
         _components(os.fsencode(root))
         _components(os.fsencode(root.parent))
         _components(os.fsencode(state))
+    if sys.platform == "darwin":
+        check_runtime(state)
     if root.parent in state.parents or state in (root, *root.parents):
         raise ContentError(
             Code.INVALID_CONTENT,
@@ -348,30 +388,33 @@ def doctor(path: Path) -> dict[str, object]:
     if state.exists():
         with _fd(os.open(state, _DIRECTORY)) as directory:
             private_stat(directory, directory=True)
-    with _native_errors():
-        state_parts = (
-            () if existing == Path("/home") else _components(os.fsencode(existing))
-        )
-        with (
-            _binding(_components(os.fsencode(root.parent)), frozenset()) as parent,
-            _fd(
-                linux.open_at(parent[-1], os.fsencode(root.name), _DIRECTORY)
-            ) as project,
-            _binding(state_parts, frozenset()),
-            _fd(os.open("/tmp", _DIRECTORY)) as temporary,
-        ):
-            if os.fstat(project).st_dev != os.fstat(parent[-1]).st_dev:
-                raise StoreError(
-                    "UnsupportedRuntime", "workspace crosses a Btrfs subvolume"
-                )
-            if linux.filesystem(temporary) != linux.TMPFS:
-                raise StoreError("UnsupportedRuntime", "mount tmpfs at /tmp")
     warnings = []
-    for check in (check_worker_runtime, _sodium):
-        try:
-            check()
-        except (StoreError, ContentError) as error:
-            warnings.append(str(error).removeprefix(f"{error.code}: "))
+    if sys.platform == "darwin":
+        warnings.append("Experimental APFS profile. Automatic Saves are unavailable.")
+    else:
+        with _native_errors():
+            state_parts = (
+                () if existing == Path("/home") else _components(os.fsencode(existing))
+            )
+            with (
+                _binding(_components(os.fsencode(root.parent)), frozenset()) as parent,
+                _fd(
+                    btrfs.open_at(parent[-1], os.fsencode(root.name), _DIRECTORY)
+                ) as project,
+                _binding(state_parts, frozenset()),
+                _fd(os.open("/tmp", _DIRECTORY)) as temporary,
+            ):
+                if os.fstat(project).st_dev != os.fstat(parent[-1]).st_dev:
+                    raise StoreError(
+                        "UnsupportedRuntime", "workspace crosses a Btrfs subvolume"
+                    )
+                if btrfs.filesystem(temporary) != btrfs.TMPFS:
+                    raise StoreError("UnsupportedRuntime", "mount tmpfs at /tmp")
+        for check in (check_worker_runtime, _sodium):
+            try:
+                check()
+            except (StoreError, ContentError) as error:
+                warnings.append(str(error).removeprefix(f"{error.code}: "))
     return {
         "status": "RuntimeReady",
         "path": str(root),
@@ -401,7 +444,8 @@ def initialize(path: Path) -> tuple[Context, dict[str, object]]:
             key=b"yeokcham/cli/init/v1",
             token=token,
         )
-        store.register_managed(context.space)
+        if sys.platform != "darwin":
+            store.register_managed(context.space)
     with GovernedWorkflowReader.open(context.store, context.repository) as reader:
         initial = reader.history(context.space, limit=1)[0]
     return context, {

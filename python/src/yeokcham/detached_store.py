@@ -4,6 +4,7 @@ import hashlib
 import os
 import sqlite3
 import stat
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -189,6 +190,10 @@ def _configured(connection: sqlite3.Connection, *, read_only: bool = False) -> N
         connection.execute("PRAGMA query_only=ON")
     else:
         connection.execute("PRAGMA synchronous=EXTRA")
+        if sys.platform == "darwin":
+            connection.execute("PRAGMA fullfsync=ON")
+            if connection.execute("PRAGMA fullfsync").fetchone() != (1,):
+                raise StoreError("UnsupportedRuntime", "SQLite fullfsync unavailable")
     for setting in ("foreign_keys", "recursive_triggers"):
         connection.execute(f"PRAGMA {setting}=ON")
         if connection.execute(f"PRAGMA {setting}").fetchone() != (1,):

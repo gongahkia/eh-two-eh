@@ -71,6 +71,25 @@ from .terminal import Terminal
 
 JsonLine = dict[str, object]
 
+_APFS_COMMANDS = frozenset(
+    {
+        "doctor",
+        "init",
+        "status",
+        "save",
+        "history",
+        "history-verify",
+        "diff",
+        "restore",
+        "restore-plan",
+        "restore-status",
+        "restore-resume",
+        "restore-cancel",
+        "restore-recovery-plan",
+        "restore-recover",
+    }
+)
+
 
 def _save_argument(value: str) -> int | SaveReference:
     return SaveReference.parse(value) if value.startswith("yc2:") else int(value)
@@ -1747,6 +1766,13 @@ def main(argv: list[str] | None = None) -> int:
     versioned = "--json" in tokens
     try:
         args = _parse(tokens, versioned, explicit)
+        if sys.platform == "darwin" and (
+            explicit or args.command not in _APFS_COMMANDS
+        ):
+            raise StoreError(
+                "UnsupportedRuntime",
+                "the experimental APFS profile supports local Saves, diffs and restore recovery",
+            )
         if args.command == "doctor":
             result = cli_context.doctor(args.directory)
         elif args.command == "backup" and args.backup_mode in ("inventory", "recover"):

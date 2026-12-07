@@ -21,6 +21,8 @@ The original design recorded delivery as a separate milestone. The current desig
 
 The experimental Python CLI runs on qualified Linux x86-64 with CPython 3.14.8, the approved SQLite 3.54.0 binaries, local `noatime` Btrfs under `/home`, and tmpfs at `/tmp`. Follow the [installation instructions](docs/INSTALL.md) and the [local quickstart](docs/v2/QUICKSTART.md) to prepare a project.
 
+The [Apple Silicon APFS pilot](docs/INSTALL.md#experimental-macos-apfs-pilot) covers manual private Saves, diffs and restores on a disposable case-sensitive volume.
+
 ```sh
 yeokcham-v2 init          # record Save 0 in an existing directory
 # Edit files, then save the next version.

@@ -14,7 +14,7 @@ end
 macos = jobs.fetch('macos')
 abort 'expected a hosted macOS job' unless macos.fetch('runs-on') == 'macos-15'
 macos_commands = macos.fetch('steps').filter_map { |step| step['run'] }.join("\n")
-%w[test-portable test-platform build].each do |target|
+%w[test-portable test-platform test-apfs build].each do |target|
   abort "macOS CI is missing #{target}" unless macos_commands.split.include?(target)
 end
 native = jobs.fetch('native')

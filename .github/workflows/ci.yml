@@ -43,20 +43,13 @@ jobs:
           python-version: '3.14'
       - run: brew install libsodium
       - run: make setup
-      - run: make test-portable test-platform build
+      - run: make test-portable test-platform test-apfs build
       - name: Run the installed wheel outside the checkout
         run: |
           python -m venv "$RUNNER_TEMP/yc-wheel"
           "$RUNNER_TEMP/yc-wheel/bin/python" -m pip install --no-deps python/dist/*.whl
           cd "$RUNNER_TEMP"
-          cli="$RUNNER_TEMP/yc-wheel/bin/yeokcham-v2"
-          "$cli" --help
-          if "$cli" doctor > doctor.log 2>&1; then
-            cat doctor.log
-            exit 1
-          fi
-          cat doctor.log
-          grep -F 'Use CPython 3.14.8 on Linux x86-64.' doctor.log
+          "$RUNNER_TEMP/yc-wheel/bin/yeokcham-v2" --help
 
   native:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.native

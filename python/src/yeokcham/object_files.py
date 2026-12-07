@@ -1,4 +1,4 @@
-"""Private immutable files and process locks for the restricted Linux store."""
+"""Private immutable files and process locks for the native Store profiles."""
 
 import _sqlite3
 import errno
@@ -16,6 +16,7 @@ from functools import cache
 from pathlib import Path
 from typing import Literal
 
+from . import _observation_darwin as apfs
 from . import codec, content
 from .errors import Code, ContentError, require
 from .identities import ContentId, StoredObjectId, TreeId
@@ -169,6 +170,18 @@ def _check_sqlite_build(version: str, extension: str, library: str) -> None:
 
 
 def check_runtime_build() -> None:
+    if sys.platform == "darwin":
+        if (
+            platform.machine() != "arm64"
+            or platform.python_implementation() != "CPython"
+            or sys.version_info < (3, 13)
+            or sqlite3.sqlite_version_info < (3, 37, 0)
+        ):
+            raise StoreError(
+                "UnsupportedRuntime",
+                "APFS pilot requires Apple Silicon, CPython 3.13+ and SQLite 3.37+",
+            )
+        return
     if (
         sys.version_info[:3] != (3, 14, 8)
         or sys.platform != "linux"
@@ -200,6 +213,14 @@ def check_runtime_build() -> None:
 
 def check_runtime(path: Path) -> None:
     check_runtime_build()
+    if sys.platform == "darwin":
+        try:
+            apfs.check_path(path)
+        except OSError as error:
+            raise StoreError(
+                "UnsupportedRuntime", error.strerror or str(error)
+            ) from error
+        return
     target = path if path.exists() else path.parent
     if _mount_filesystem(target, Path("/proc/self/mountinfo").read_text()) != "btrfs":
         raise StoreError(

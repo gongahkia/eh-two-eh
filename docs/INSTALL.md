@@ -1,6 +1,6 @@
 # Install the Python CLI
 
-The filesystem commands use Linux x86-64, CPython 3.14.8, and an exact SQLite 3.54.0 build. On the reference Arch Linux host the distribution packages are `python 3.14.8-1` and `sqlite 3.54.0-1`. Use those matching package builds when provisioning a test machine. The guard checks the hashes of both the standard library extension and the loaded SQLite library, its source ID and compile options. The Python package's `>=3.13` floor also covers the content library. [Qualified binary identities](v2/implementation/M2_0_NATIVE_QUALIFICATION.md) · [Runtime checks](../python/src/yeokcham/object_files.py)
+The qualified Linux profile uses Linux x86-64, CPython 3.14.8, and an exact SQLite 3.54.0 build. On the reference Arch Linux host the distribution packages are `python 3.14.8-1` and `sqlite 3.54.0-1`. Use those matching package builds when provisioning a test machine. The guard checks the hashes of both the standard library extension and the loaded SQLite library, its source ID and compile options. The Python package's `>=3.13` floor also covers the content library. [Qualified binary identities](v2/implementation/M2_0_NATIVE_QUALIFICATION.md) · [Runtime checks](../python/src/yeokcham/object_files.py)
 
 The reference kernel was Linux 7.2.15-4-omarchy. Native observation uses Linux filesystem operations including the regular-file-only open flag. Automatic Saves need writable shared memory at `/dev/shm`. Signed exchange and encrypted archives load `libsodium.so.26` and can use a local OpenSSH agent for signing. [Qualification host](v2/implementation/V2_CLI_ACCEPTANCE_QUALIFICATION.md)
 
@@ -84,10 +84,14 @@ From the checkout root, run `make setup` to install an editable package and its 
 - `make test-platform` exercises atomic renames, signing with a disposable OpenSSH agent and archive encryption. Run it on Linux with `libsodium.so.26` or macOS with `brew install libsodium` under the standard Homebrew prefix.
 - `make test` runs the full suite on the qualified host. It creates short-lived fixtures on Btrfs under your home directory. The integration fixtures use Git, OpenSSL, OpenSSH tools, a C compiler and Bubblewrap. Install Jujutsu (`jj`) for the comparative handoff cases.
 - `make ci` also runs Ruff, strict mypy, documentation and workflow checks, and builds the source distribution and wheel under `python/dist/`. The workflow checks use Ruby.
-- GitHub-hosted Linux and macOS CI run the portable tests and install the wheel in a fresh environment. The macOS job also exercises the platform primitives. Select the `native` option when dispatching CI from `main` to run the full suite on a self-hosted runner labeled `yeokcham-native` with the qualified Linux runtime above.
+- GitHub-hosted Linux and macOS CI run the portable tests and install the wheel in a fresh environment. The macOS job also runs the platform primitives and `make test-apfs`. Select the `native` option when dispatching CI from `main` to run the full suite on a self-hosted runner labeled `yeokcham-native` with the qualified Linux runtime above.
 
-## macOS port status
+## Experimental macOS APFS pilot
 
-The native Store still requires the qualified Linux profile. The macOS checks cover the wheel entry point, atomic renames, signing, archive encryption and the portable content library. The first native macOS milestone is `init`, `save`, `diff` and `restore` on local APFS. It needs descriptor-relative observation with path and mount checks, workspace identity across restarts, case and Unicode collision handling, and interrupted restore verification. Automatic Saves also need a macOS watcher and login service.
+The pilot targets Apple Silicon, CPython 3.13 or newer and SQLite 3.37 or newer. `make setup && make test-apfs` creates and detaches a disposable case-sensitive APFS image. The test uses `init`, `save`, `diff`, and `restore` through separate CLI processes and kills a restore immediately after its first file move. It retries the same confirmation and checks the recovered bytes and names.
+
+For an interactive pilot, set `YEOKCHAM_APFS_VOLUME` to the canonical absolute mount point of a writable, local, case-sensitive APFS volume mounted with `nodev` and ownership enabled. Create a private project parent and put the project below it. The default state is `state/yeokcham-v2` on that volume. An `XDG_STATE_HOME` override must be on the same volume and separate from the project parent. Start with `yeokcham-v2 doctor` on a disposable workspace.
+
+The pilot supports ordinary files and directories with NFC UTF-8 names. It verifies exact spellings, including on a volume that can resolve a decomposed name to its composed equivalent. Use the same mount and boot session when reopening a workspace or retrying a restore. Cross-boot recovery, power-loss qualification, Automatic Saves and team workflows are outside the APFS pilot.
 
 For an existing OCaml V1 store, use the [archived build and platform instructions](https://github.com/gongahkia/yeokcham/blob/63f6c2095e9261d78e4d7bd90265062b33cb8b6a/docs/INSTALL.md).
