@@ -770,6 +770,81 @@ for `status --recorded` on both the one-file and 10,000-file fixtures. The
 fresh-process p95 remains above the interactive target.
 [CLI startup measurements](V2_CLI_READ_STARTUP_QUALIFICATION.md)
 
+## Checkout updates, membership receipts and incremental recovery
+
+A new participant received signed Friday and Monday invitations in an
+existing Tuesday checkout. Both receipts left Tuesday's working files in
+place. The participant previewed and applied the exact Friday record in the
+same directory. The preview added the loading checklist, changed delivery
+to Friday and removed the old map. Save 0 still contained Tuesday's map.
+The original confirmation replay returned the same Save. A second checkout
+with overlapping private edits refused the update. The participant opened
+Monday separately and verified all original working-file hashes. The native
+test also kills the process after one file move, resumes the journal, and
+exercises recovery when another edit arrives after the interruption.
+A fresh repeat discarded the first confirmation response. The CLI reported
+that the update was already applied, and the two history receipts matched
+byte for byte. The original Friday files opened from Save 0 in a separate
+checkout, and all 37 input exchange files matched their original checksums.
+[Checkout workflow](../CLI_WORKFLOWS.md#bring-a-checkout-forward) ·
+[Native update test](../../../python/tests/test_checkout_update.py)
+
+An independent publisher missed two membership updates. The operator's
+receipt list stayed unchanged after the publisher received the latest
+invitation and issued an acknowledgment. Recording the signed receipt
+confirmed that publisher for the exact epoch and policy. Replaying delivery
+and recording left the receipt list byte-identical. The original private
+Save and unsaved edits also matched. The CLI refused acknowledgment before
+receipt and after trying to acknowledge the skipped policy.
+[Membership workflow](../CLI_WORKFLOWS.md#confirm-receipt-of-a-membership-update) ·
+[Membership receipt test](../../../python/tests/test_membership_receipt.py)
+
+For a project with an 88 MiB binary, a full archive was verified, then one
+line was appended to a text file and saved. The incremental archive reused
+1,315 objects and wrote 65 new objects. Both timed operations covered the
+same two Saves. The incremental request ran first. The full backup also
+includes metadata for that preceding request. Both times include reading
+the archive back and verifying the retained contents.
+
+| Second backup | Elapsed | Encrypted blob bytes written |
+| --- | ---: | ---: |
+| Full | 73.364 s | 95,058,226 |
+| Incremental | 53.405 s | 2,179,809 |
+
+A fresh recovery user had only the latest archive at first. The CLI named
+the required base manifest and instructed the user to supply `--base`.
+With the full archive available, recovery returned both original Save
+references. Both opened checkouts matched the independent binary checksum.
+The first attach exposed the requirement for a separate workspace parent.
+The updated recovery guide gives a directory layout and calls out the base
+option next to the recovery command. A fresh offline Btrfs guest installed
+the wheel and repeated the recovery and content checks.
+The 88 MiB fixture also restored both exact Save references and the current
+cursor. The attached checkout matched the independent binary checksum and
+the new checklist. With the native suite running, whole-history recovery
+took 348.489 s and attachment took 80.859 s.
+[Incremental backup workflow](../CLI_WORKFLOWS.md#back-up-changes-against-a-verified-full-archive) ·
+[Backup recovery test](../../../python/tests/test_cli_backup.py)
+
+Another participant recovered the archive and made an unsaved edit. Live
+status detected it, recorded status marked the working files unchecked,
+and the working diff showed the exact extra line. Warm recorded status p95
+on the 10,000-file fixture was 49 ms. A fresh process took 646 ms p95. With
+the integrated runtime code and no concurrent test suite, the 100 MiB
+Automatic Save fixture verified 12 exact States at 1.59 s p95.
+[Inspection measurements](V2_CLI_READ_STARTUP_QUALIFICATION.md) ·
+[Automatic Save fixture](../../../python/tests/native_qualification/managed_save_latency.py)
+
+The runtime candidate `9beb79d` used CPython 3.14.8, SQLite 3.54.0 and
+local `noatime` Btrfs. The first native run found a collaboration test
+expecting the older clone hint. The corrected test checks the separate
+checkout guidance for dirty workspaces. The full rerun at `453540f` passed
+1,486 tests with seven fork deprecation warnings. The host skipped the
+trusted system binary test because its runtime was in a user-owned directory.
+That test passed with the guest's root-owned system binaries. All 376 portable
+tests passed, along with lint, strict mypy, documentation and workflow checks,
+and the wheel build.
+
 ## Coverage matrix
 
 | User activity or condition | Evidence and remaining question |
@@ -792,13 +867,15 @@ fresh-process p95 remains above the interactive target.
 | Receive the wrong artifact, corrupt material, a stale proof or a duplicate | Unit and integration tests cover pinned receipt, tampering and immutable replay. The distinct-key trial verified wrong revision IDs and attempted authority rollback. [Incremental history tests](../../../python/tests/test_reference_incremental.py) · [Authority tests](../../../python/tests/test_authority_bundle.py) |
 | Receive or publish through a remote connection | Loopback and separately provisioned guest trials interrupted pinned HTTPS transfers and verified object reuse on retry. The guest received its trust reference independently. Production wide-area latency remains unqualified. [Remote peer trial](#clean-guest-remote-peer-and-long-private-history) |
 | Rotate signing roles during offline work | A three-Store pilot exercised independent accepting keys, reviewer replacement with the authority key present, refusal of an old trust proof and reissue of the original accepted record under current authority. [Turnover pilot](#concurrent-checkout-and-reviewer-turnover-pilot) |
+| Confirm a membership update reached a returning peer | A publisher missed two updates, received the latest, and returned a signed receipt for the exact current membership. The operator verified replay and historical receipt behavior. [Membership receipts](#checkout-updates-membership-receipts-and-incremental-recovery) |
 | Approve, self-approve, withdraw or block | Independent approval and the self-approval refusal to satisfy policy were exercised in the trial. Withdrawal, blockers and renewed eligibility have targeted tests. A human review-policy recovery drill remains open. [Review workflow tests](../../../python/tests/test_review_workflow.py) |
 | Accept, retry after losing the response, or reconnect after accepting independently | Blind and scripted trials observed exact replay. Two isolated Stores independently accepted conflicting changes and verified an independently approved join. [Carry and reconnect pilot](#carry-and-reconnect-pilot) · [Governed reconciliation tests](../../../python/tests/test_governed_reconciliation.py) |
+| Keep working in a checkout after shared history advances | A fresh participant previewed and applied an exact intermediate record after receiving a newer one. The updated checkout retained its earlier Save, and a separate dirty checkout refused the update. [Checkout update trial](#checkout-updates-membership-receipts-and-incremental-recovery) |
 | Back up, recover an exact Save on a clean device, or use incorrect pins | Fresh recipients recovered exact private bytes. In the outage trial, local recovery kept edits without a new archive receipt, while a fresh Store recovered the earlier covered Save. Lost recovery material and long-term retention still warrant a pilot. [Outage trial](#restore-interruption-during-a-backup-outage) · [Backup drill](V2_TEAM_BOOTSTRAP_QUALIFICATION.md#follow-up-backup-recovery-drill) |
+| Create a second backup and recover it after reconnecting a missing base | The incremental backup reused encrypted objects from a verified full archive. Independent local and guest recovery opened both Saves from the two archives and matched the binary checksum. [Incremental recovery trial](#checkout-updates-membership-receipts-and-incremental-recovery) |
 | Recover a snapshot displaced by restore, quarantine it or purge native data | Guest tests verified archive-backed retirement, explicit quiescence and interruption replay. Tests cover missing archive contents and a changed stage. [Purge tests](../../../python/tests/test_restore_stage_retirement.py) |
 | Continue everyday work across shifts with separately authorized participants | A one-machine pilot exercised watcher interruption, a stale dock proposal, a full archive destination, offboarding and a reviewer handoff. A live week of ordinary work remains open. [Shift handoff](#shift-handoff-with-a-full-backup-destination) |
 
-The one-machine pilot demonstrates exchange, review and offboarding under
-the supported Linux profile. During ordinary team use, measure whether
-operators can track who has received a membership update and whether
-contributors can resume after accepted history moves ahead of their checkout.
+The one-machine pilots exercise exchange, review, offboarding and checkout
+continuation on the supported Linux profile. Ordinary team use and a human
+newcomer run remain open.
