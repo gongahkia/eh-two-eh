@@ -697,7 +697,9 @@ Store whose archive catalog has grown past the earlier Save or object limit.
 
 Check the remaining capacity in `backup plan` before a busy run of Saves or
 large binary edits. The plan distinguishes the archive limits from free
-filesystem space. A new full base or an incremental archive still covers the
+filesystem space. In JSON, a successful plan command can report a blocked
+archive. Check `result.blocked` before treating the plan as usable.
+A new full base or an incremental archive still covers the
 entire retained closure and has the same limits. At the limit, verify and
 retain the last archive that fits. If later Saves no longer fit, check their
 exact coverage with `backup status --save NUMBER`. Use
