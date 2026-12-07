@@ -141,6 +141,9 @@ def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
             "Required base manifest", result["base_manifest"], terminal
         )
     yield f"{result['save_count']} private Saves across {result['space_count']} Spaces."
+    if result.get("save_range"):
+        selection = cast(Fields, result["save_range"])
+        yield f"Standalone private Save range #{selection['first']} through #{selection['last']}."
     if result["shared_record"] is not None:
         yield from _identity(
             "Archived shared record", result["shared_record"], terminal
@@ -1113,6 +1116,9 @@ def human(
             yield "Archive files stay in place."
         case "backup" if result["status"] == "BackupPlan":
             yield f"Planned archive includes {result['save_count']} retained private Saves."
+            ranged = bool(result.get("save_range"))
+            if ranged:
+                yield "Standalone range. Use selective recovery for its Saves."
             yield f"Saves without a recorded verified backup: {result['unprotected']}."
             for row in _rows(result["planned_spaces"]):
                 yield from _identity("Space", row["space"], terminal)
@@ -1128,6 +1134,8 @@ def human(
                     "save_request_limit",
                 ),
             ):
+                if ranged and used_key == "save_request_count":
+                    continue
                 limit = cast(int, result[limit_key])
                 used = cast(int | None, result[used_key])
                 if used is None:
@@ -1153,10 +1161,13 @@ def human(
                 yield from terminal.paragraph(
                     "Backup would be blocked. " + _safe(result["blocked"])
                 )
-                yield from terminal.paragraph(
-                    "Full and incremental backups use the same retained-history limits. "
-                    "Keep your verified archives and use backup status to check coverage."
+                message = (
+                    "Try a smaller Save range. Keep existing archives and check their coverage."
+                    if ranged
+                    else "Use backup plan --from-save FIRST --through-save LAST to "
+                    "check a standalone range. Keep your verified archives."
                 )
+                yield from terminal.paragraph(message)
             else:
                 yield "Run backup create to freeze and verify an archive."
             yield "This preview does not create an archive or cover unsaved edits."
@@ -1243,10 +1254,20 @@ def human(
                         yield "Use backup create with a fresh request key to cover this Save."
             if result.get("new_archive_blocked"):
                 yield from terminal.paragraph(_safe(result["new_archive_blocked"]))
+                yield from terminal.paragraph(
+                    "Plan a standalone range with backup plan --from-save FIRST --through-save LAST."
+                )
             if previous is not None:
                 yield "Archive availability was last checked when its receipt was recorded."
         case "backup":
             yield _safe(result["status"])
+            if result.get("save_range"):
+                selection = cast(Fields, result["save_range"])
+                yield f"Verified private Saves #{selection['first']} through #{selection['last']}."
+                yield from terminal.paragraph(
+                    "Keep this archive and its pins with your other verified ranges. "
+                    "Recover an exact Save with --save or open this range's last Save with --current."
+                )
             for key in (
                 "archive",
                 "manifest",

@@ -6,7 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 
-from . import archive_limits, codec, content
+from . import archive_limits, archive_range, codec, content
 from .archive_crypto import ArchiveBlobKind, ArchiveScope, open_archive_blob
 from .archive_image import archive_image
 from .errors import Code, ContentError, require
@@ -149,11 +149,26 @@ def verify_archived_saves(db: sqlite3.Connection, history: ArchiveHistory) -> No
 
 
 def _managed_roots(
-    image: bytes, repository: RepositoryId, history: ArchiveHistory
+    image: bytes,
+    repository: RepositoryId,
+    history: ArchiveHistory,
+    *,
+    ranged: bool = False,
 ) -> tuple[SnapshotId | ContentId, ...]:
+    if ranged:
+        check_save_range(image, repository, history)
+        return tuple(dict.fromkeys(save.state for save in history.saves))
     with archive_image(image, repository) as (db, profile):
         verify_archived_saves(db, history)
         return retained_roots(db, profile)
+
+
+def check_save_range(
+    image: bytes, repository: RepositoryId, history: ArchiveHistory
+) -> archive_range.SaveRange:
+    return archive_range.read_range(
+        image, repository, tuple(save.capture for save in history.saves)
+    )
 
 
 def _collect_objects(
@@ -362,7 +377,7 @@ def _read_manifest(
         Code.INVALID_ENCODING,
         "invalid private history manifest fields",
     )
-    if version in (3, 4):
+    if version in (3, 4, archive_range.CATALOG_VERSION):
         size, segments = content.array(metadata_ref, 2)
         require(
             type(size) is int and 0 < size <= archive_limits.IMAGE_BYTES,
@@ -604,11 +619,16 @@ def _verified_objects(
     roots: tuple[SnapshotId | ContentId, ...] = (
         tuple(dict.fromkeys(save.state for save in history.saves))
         if catalog.version == 1
-        else _managed_roots(metadata, scope.repository, history)
+        else _managed_roots(
+            metadata,
+            scope.repository,
+            history,
+            ranged=catalog.version == archive_range.CATALOG_VERSION,
+        )
     )
     reader = archived_object_reader(scope, key, catalog, read, base)
     verified: Mapping[StoredObjectId, bytes]
-    if catalog.version in (3, 4):
+    if catalog.version in (3, 4, archive_range.CATALOG_VERSION):
         _, seen = walk_segmented_objects(roots, reader.get, lambda *_: None)
         verified = reader
     else:

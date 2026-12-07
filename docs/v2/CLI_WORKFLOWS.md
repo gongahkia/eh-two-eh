@@ -701,15 +701,43 @@ filesystem space. In JSON, a successful plan command can report a blocked
 archive. Check `result.blocked` before treating the plan as usable.
 A new full base or an incremental archive still covers the
 entire retained closure and has the same limits. At the limit, verify and
-retain the last archive that fits. If later Saves no longer fit, check their
-exact coverage with `backup status --save NUMBER`. Use
-[owner-only private exchange](#continue-private-work-across-two-offline-devices)
-to preserve selected newer Saves on another device while keeping the existing
-archive and local history. Private exchange covers individual Saves.
+retain the last archive that fits. Use standalone Save ranges to continue
+backing up later work. Check a previous receipt with
+`backup status --save NUMBER`.
 
 Whole-history installation also has a 16,384 Save-request limit. A no-change
 request may use a slot without creating a new Save. When the plan or inventory
 reports that limit, use selective recovery to open the archived Saves.
+
+### Continue backing up with standalone Save ranges
+
+Choose inclusive Save numbers in this checkout's Space. For example, if the
+last verified archive covered through #16383, and #16500 is the latest Save
+you want to protect, plan a range starting at #16384.
+
+```sh
+yeokcham-v2 backup plan --from-save 16384 --through-save 16500
+yeokcham-v2 backup create ARCHIVE_2 --from-save 16384 --through-save 16500 \
+  --key RANGE_2 --signer-socket SOCKET --receipt-key RECEIPT_KEY \
+  --recovery-key OFFLINE_KEY --progress
+yeokcham-v2 backup status --save 16500
+```
+
+If the range is blocked, use fewer Saves per archive. Each range is a signed,
+encrypted archive with its own verified receipt. Keep earlier archives, their
+pins, and the offline key. In a repository with several Spaces, run this from
+each relevant checkout to protect its work. After interruption, repeat the
+original command with the same paths, request key and Save bounds. Use a
+fresh request key for a new range.
+
+An archive range contains only those private Saves. Use a whole-Store
+archive for shared history or interrupted restore operations. Run
+`backup inventory` to find original exact references in a range. Use
+`backup recover --save REFERENCE` for a selected Save or
+`backup recover --current DIRECTORY` to open the last included Save. You can
+recover exact Saves from several ranges into the same new Store. Each
+recovered checkout starts its own local history. Older releases cannot open
+the Save-range archive format.
 
 ### Back up changes against a verified full archive
 

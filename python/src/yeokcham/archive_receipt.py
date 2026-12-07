@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
-from . import codec
+from . import archive_range, codec
 from .archive_coverage import (
     ArchiveBase,
     ArchiveHistory,
@@ -12,6 +12,7 @@ from .archive_coverage import (
     _read_manifest,
     _verified_objects,
     archived_object_reader,
+    check_save_range,
     read_archive_metadata,
     verify_archived_saves,
     verify_history_coverage,
@@ -118,12 +119,15 @@ def recover_archived_save(
         "exact Save absent from completed archive",
     )
     assert selected is not None
-    if catalog.version in (3, 4):
+    if catalog.version in (3, 4, archive_range.CATALOG_VERSION):
         # The receipt pins the catalog and metadata. Verify only the closure
         # of this exact Save, keeping recovery independent of other segments.
         image = read_archive_metadata(scope, key, catalog, read)
-        with archive_image(image, scope.repository) as (db, _):
-            verify_archived_saves(db, expected)
+        if catalog.version == archive_range.CATALOG_VERSION:
+            check_save_range(image, scope.repository, expected)
+        else:
+            with archive_image(image, scope.repository) as (db, _):
+                verify_archived_saves(db, expected)
         return freeze_snapshot(
             selected.state, archived_object_reader(scope, key, catalog, read, base).get
         )

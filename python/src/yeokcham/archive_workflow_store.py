@@ -4,11 +4,11 @@ import hashlib
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
-from . import archive_lifecycle, archive_limits, content
+from . import archive_lifecycle, archive_limits, archive_range, content
 from . import archive_workflow_schema as schema
 from .archive_coverage import (
     ArchiveBase,
@@ -108,6 +108,24 @@ def _saved_rows(db: sqlite3.Connection) -> tuple[ArchivedSave, ...]:
     )
 
 
+def saved_range(
+    db: sqlite3.Connection, selection: archive_range.SaveRange
+) -> tuple[ArchivedSave, ...]:
+    rows = tuple(
+        ArchivedSave(CaptureId(selection.space, seq), SnapshotId(raw))
+        for seq, raw in db.execute(
+            "SELECT seq,snapshot FROM save WHERE space=? AND seq BETWEEN ? AND ? ORDER BY seq",
+            (selection.space.raw, selection.first, selection.last),
+        )
+    )
+    require(
+        len(rows) == selection.last - selection.first + 1,
+        Code.UNAVAILABLE,
+        "One or more requested Saves are absent from this Space. Check history.",
+    )
+    return rows
+
+
 def _load(
     db: sqlite3.Connection, repository: RepositoryId, key: bytes
 ) -> PreparedArchive | None:
@@ -168,6 +186,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
         receipt_key: bytes,
         *,
         base_manifest: CiphertextId | None = None,
+        selection: archive_range.SaveRange | None = None,
     ) -> PreparedArchive:
         _key(key)
         store = self._metadata
@@ -182,6 +201,25 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             Code.INVALID_CONTENT,
             "exact local archive scope and receipt key required",
         )
+        range_metadata = (
+            None if selection is None else selection.encode(store.repository)
+        )
+        if range_metadata is not None:
+            require(
+                base_manifest is None,
+                Code.INVALID_CONTENT,
+                "A Save range is standalone. Omit the backup base.",
+            )
+            scope = replace(
+                scope,
+                epoch=ArchiveEpochId(
+                    hashlib.sha256(
+                        b"yeokcham/archive/range-epoch/v1\0"
+                        + scope.epoch.raw
+                        + range_metadata
+                    ).digest()
+                ),
+            )
         base_id = None if base_manifest is None else base_manifest.raw
 
         def live_base(db: sqlite3.Connection) -> int | None:
@@ -213,21 +251,28 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             return prior
 
         with store._reader():
-            with closing(sqlite3.connect(":memory:", autocommit=True)) as destination:
-                with store._connection(read_only=False) as source:
-                    covered: set[SnapshotId] = set()
-                    base = live_base(source)
-                    if base is not None:
-                        covered = {
-                            SnapshotId(raw)
-                            for (raw,) in source.execute(
-                                "SELECT snapshot FROM archive_save_pin WHERE generation=?",
-                                (base,),
-                            )
-                        }
-                    prior = _load(source, store.repository, key)
-                    if prior is not None:
-                        return replay(source, prior)
+            with (
+                closing(sqlite3.connect(":memory:", autocommit=True)) as destination,
+                store._connection(read_only=False) as source,
+            ):
+                covered: set[SnapshotId] = set()
+                base = live_base(source)
+                if base is not None:
+                    covered = {
+                        SnapshotId(raw)
+                        for (raw,) in source.execute(
+                            "SELECT snapshot FROM archive_save_pin WHERE generation=?",
+                            (base,),
+                        )
+                    }
+                prior = _load(source, store.repository, key)
+                if prior is not None:
+                    return replay(source, prior)
+                if selection is not None:
+                    assert range_metadata is not None
+                    saves = saved_range(source, selection)
+                    image = range_metadata
+                else:
                     # Bound the destination allocation before SQLite copies any pages.
                     page_count = source.execute("PRAGMA page_count").fetchone()[0]
                     page_size = source.execute("PRAGMA page_size").fetchone()[0]
@@ -237,8 +282,8 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                         "completed archive metadata exceeds the envelope budget",
                     )
                     source.backup(destination)
-                saves = _saved_rows(destination)
-                image = destination.serialize()
+                    saves = _saved_rows(destination)
+                    image = destination.serialize()
             store._event("archive-image-copied")
             require(
                 len(image) <= _IMAGE_LIMIT,

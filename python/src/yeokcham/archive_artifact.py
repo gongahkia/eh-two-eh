@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
-from . import archive_limits, codec
+from . import archive_limits, archive_range, codec
 from .archive_coverage import (
     ArchiveBase,
     CiphertextId,
@@ -165,9 +165,17 @@ def write_archive(
                 inventory[identity.raw] = inherited.raw
                 reused += 1
 
+        ranged = archive_range.is_range(image)
+        require(
+            not ranged or base is None,
+            Code.INVALID_CONTENT,
+            "a Save range has no backup base",
+        )
         with metadata._reader():
             walk_segmented_objects(
-                _managed_roots(image, prepared.scope.repository, prepared.history),
+                _managed_roots(
+                    image, prepared.scope.repository, prepared.history, ranged=ranged
+                ),
                 metadata._files.read,
                 retain,
             )
@@ -184,7 +192,7 @@ def write_archive(
             ]
 
         result: list[codec.Value] = [
-            3 if base is None else 4,
+            archive_range.CATALOG_VERSION if ranged else (3 if base is None else 4),
             prepared.history.metadata_digest.raw,
             [len(image), index],
             pages(

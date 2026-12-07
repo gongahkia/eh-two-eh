@@ -130,7 +130,7 @@ def test_archive_capacity_and_selective_recovery_above_request_limit(
     assert cli.main(["backup", "status"]) == 0
     status = " ".join(capsys.readouterr().out.split())
     assert "Private Save #1 has no verified backup receipt" in status
-    assert "new backup would exceed the 1-Save archive limit" in status
+    assert "new whole-Store backup would exceed the 1-Save archive limit" in status
     assert "fresh request key" not in status
 
     monkeypatch.chdir(work.parent)
@@ -145,6 +145,144 @@ def test_archive_capacity_and_selective_recovery_above_request_limit(
         == 0
     )
     assert (checkout / asset.name).read_bytes() == original
+
+
+def test_save_range_rollover_preserves_exact_receipts_after_a_cut(
+    tmp_path, monkeypatch, capsys
+):
+    work, _, state = project(tmp_path)
+    story = work / "story"
+    refs = [result(work, state, "init")["reference"]]
+    story.write_text("version one\n")
+    refs.append(result(work, state, "save")["reference"])
+    old, new = tmp_path / "old", tmp_path / "new"
+    offline = tmp_path / "offline"
+    with signer(tmp_path) as (socket, public):
+        sign = create_options(offline, socket, public)[2:]
+        first = result(work, state, "backup", "create", old, "--key", "full", *sign)
+        for number in (2, 3):
+            story.write_text(f"version {number}\n")
+            refs.append(result(work, state, "save")["reference"])
+        with monkeypatch.context() as small:
+            small.chdir(work)
+            small.setenv("XDG_STATE_HOME", str(state))
+            small.setattr(archive_limits, "SAVES", 2)
+            assert cli.main(["backup", "plan", "--json"]) == 0
+            assert json.loads(capsys.readouterr().out)["result"]["blocked"]
+            assert (
+                cli.main(
+                    [
+                        "backup",
+                        "plan",
+                        "--from-save",
+                        "2",
+                        "--through-save",
+                        "3",
+                        "--json",
+                    ]
+                )
+                == 0
+            )
+            plan = json.loads(capsys.readouterr().out)["result"]
+            assert (
+                plan["blocked"] is None
+                and plan["save_count"] == plan["unprotected"] == 2
+            )
+        bounds = ("--from-save", "2", "--through-save", "3")
+        options = ("backup", "create", new, "--key", "next", *bounds, *sign)
+        cut = """
+import os, signal, sys
+from yeokcham import archive_artifact
+from yeokcham.cli import main
+original = archive_artifact._write_stage_file
+def interrupted(directory, name, raw):
+    original(directory, name, raw)
+    if len(name) == 64:
+        os.kill(os.getpid(), signal.SIGKILL)
+archive_artifact._write_stage_file = interrupted
+raise SystemExit(main(sys.argv[1:]))
+"""
+        killed = subprocess.run(
+            [sys.executable, "-B", "-c", cut, *options],
+            cwd=work,
+            env={**os.environ, "XDG_STATE_HOME": str(state)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert killed.returncode == -signal.SIGKILL, killed.stderr
+        assert not new.exists()
+        assert (
+            result(work, state, "backup", "status", "--key", "next")["request"]["state"]
+            == "Prepared"
+        )
+        story.write_text("later private version\n")
+        result(work, state, "save")
+        mismatch = invoke(
+            work,
+            state,
+            "backup",
+            "create",
+            new,
+            "--key",
+            "next",
+            "--from-save",
+            "2",
+            "--through-save",
+            "4",
+            *sign,
+            "--json",
+            code=1,
+        )
+        assert json.loads(mismatch.stderr)["code"] == "RequestMismatch"
+        second = result(work, state, *options)
+        assert result(work, state, *options) == second
+        assert second["save_range"]["first"] == 2 and second["save_range"]["last"] == 3
+    for number, manifest in [
+        (0, first["manifest"]),
+        (3, second["manifest"]),
+        (4, None),
+    ]:
+        assert (
+            result(work, state, "backup", "status", "--save", str(number))[
+                "covering_manifest"
+            ]
+            == manifest
+        )
+    fresh = tmp_path / "fresh"
+    pins = recovery_options(second, offline)
+    catalog = result(tmp_path, fresh, "backup", "inventory", new, *pins)
+    assert catalog["save_range"] == second["save_range"]
+    assert [row["reference"] for row in catalog["saves"]] == refs[2:]
+    invoke(tmp_path, fresh, "backup", "recover", new, *pins, code=1)
+    assert not fresh.exists()
+    old_ref = result(
+        tmp_path,
+        fresh,
+        "backup",
+        "recover",
+        old,
+        *recovery_options(first, offline),
+        "--save",
+        refs[0],
+    )
+    result(work.parent, fresh, "attach", "first", "--from", old_ref["reference"])
+    old.rename(tmp_path / "offline-old")
+    opened = result(
+        tmp_path,
+        fresh,
+        "backup",
+        "recover",
+        new,
+        *pins,
+        "--current",
+        work.with_name("later"),
+    )
+    assert opened["archive_reference"] == refs[3]
+    assert (work.with_name("first") / "story").read_text() == "first\n"
+    assert (work.with_name("later") / "story").read_text() == "version 3\n"
+    assert story.read_text() == "later private version\n"
 
 
 def test_incremental_backup_reuses_a_pinned_full_archive_and_recovers(tmp_path):

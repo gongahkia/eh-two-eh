@@ -12,13 +12,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import _observation_linux as linux
-from . import archive_limits, codec, governed_workflow_schema
+from . import archive_limits, archive_range, codec, governed_workflow_schema
 from .archive_coverage import (
     ArchiveBase,
     ArchivedSave,
     ArchiveHistory,
     CiphertextId,
     SegmentedObjects,
+    check_save_range,
     verify_archived_saves,
 )
 from .archive_image import archive_image
@@ -69,6 +70,7 @@ class ArchivedLayout:
     shared_record: RecordId | None
     whole_history_limit: str | None
     pending_review: tuple[RecordId, ...] = ()
+    save_range: archive_range.SaveRange | None = None
 
 
 @dataclass(frozen=True)
@@ -364,8 +366,18 @@ def inspect_archive_layout(
     manifest: CiphertextId,
     *,
     inspect_review: bool = False,
+    ranged: bool = False,
 ) -> ArchivedLayout:
     """Describe the authenticated image without verifying or installing object files."""
+    if ranged:
+        selection = check_save_range(metadata, repo, history)
+        last = CaptureId(selection.space, selection.last)
+        return ArchivedLayout(
+            (SpaceState(selection.space, 0, last, None),),
+            None,
+            "this archive contains only its selected private Save range",
+            save_range=selection,
+        )
     with archive_image(metadata, repo) as (db, profile):
         verify_archived_saves(db, history)
         spaces = _spaces(db)

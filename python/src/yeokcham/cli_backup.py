@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
 
-from . import archive_lifecycle, archive_limits, cli_context, codec
+from . import archive_lifecycle, archive_limits, archive_range, cli_context, codec
 from .archive_artifact import ArchiveArtifact, open_archive, write_archive
 from .archive_coverage import (
     ArchiveBase,
@@ -43,6 +43,7 @@ from .archive_recovery_key import (
     provision_recovery_key,
     recover_epoch_key,
 )
+from .archive_workflow_store import saved_range
 from .authority_bundle import EpochId
 from .detached_store import SpaceState
 from .errors import Code, ContentError, require
@@ -136,6 +137,20 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="exact manifest to retire from this Store's active backup coverage",
     )
     plan.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    for operation in (plan, create):
+        operation.set_defaults(space=None)
+        operation.add_argument(
+            "--from-save",
+            type=int,
+            metavar="FIRST",
+            help="start a standalone private Save range in this Space",
+        )
+        operation.add_argument(
+            "--through-save",
+            type=int,
+            metavar="LAST",
+            help="include this last Save in the standalone range",
+        )
     status.add_argument(
         "--space",
         type=WorkspaceId.from_hex,
@@ -470,7 +485,7 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
         result["available_bytes"] = filesystem.f_bavail * filesystem.f_frsize
     if retained > archive_limits.SAVES:
         result["new_archive_blocked"] = (
-            f"A new backup would exceed the {archive_limits.SAVES:,}-Save archive limit. "
+            f"A new whole-Store backup would exceed the {archive_limits.SAVES:,}-Save archive limit. "
             "Existing receipts still identify the covered Saves."
         )
     return result
@@ -482,6 +497,7 @@ def _bind_destination(
     archive: Path,
     key: Path,
     base: CiphertextId | None,
+    selection: archive_range.SaveRange | None,
 ) -> None:
     _key(request)
     directory = store._metadata.path.parent / "backup-requests"
@@ -490,18 +506,24 @@ def _bind_destination(
     inputs: list[codec.Value] = [os.fsencode(archive), os.fsencode(key)]
     if base is not None:
         inputs.append(base.raw)
+    if selection is not None:
+        inputs.append(selection.encode(store._metadata.repository))
     expected = hashlib.sha256(codec.encode(inputs)).digest()
     with _fd(os.open(directory, _DIR)) as bound:
         cli_context._publish_locator(bound, name, expected)
         if cli_context._read_small(bound, name, private=True) != expected:
             raise StoreError(
-                "RequestMismatch", "original backup paths and base manifest required"
+                "RequestMismatch", "original backup paths, base and Save range required"
             )
         os.fsync(bound)
 
 
 def _create(
-    args: argparse.Namespace, archive: Path, key: Path, base: ArchiveBase | None
+    args: argparse.Namespace,
+    archive: Path,
+    key: Path,
+    base: ArchiveBase | None,
+    selection: archive_range.SaveRange | None,
 ) -> dict[str, object]:
     project = args.context_root
     if any(project in path.parents for path in (archive, key)) or project == archive:
@@ -534,12 +556,16 @@ def _create(
             "backup base names a different account or repository",
         )
     with GovernedWorkflowStore.open(args.store, repository) as store:
-        _bind_destination(store, args.key, archive, key, base_manifest)
+        _bind_destination(store, args.key, archive, key, base_manifest, selection)
         prepared = store.prepare_archive(
-            args.key, scope, signer.public_key, base_manifest=base_manifest
+            args.key,
+            scope,
+            signer.public_key,
+            base_manifest=base_manifest,
+            selection=selection,
         )
         if not archive.exists():
-            recovery = _recovery_key(key, scope, create=True)
+            recovery = _recovery_key(key, prepared.scope, create=True)
             try:
                 write_archive(
                     archive,
@@ -577,7 +603,9 @@ def _create(
             )
             require(
                 readback.history == prepared.history
-                and readback.catalog.base_manifest == base_manifest,
+                and readback.catalog.base_manifest == base_manifest
+                and (readback.catalog.version == archive_range.CATALOG_VERSION)
+                == (selection is not None),
                 Code.INTEGRITY,
                 "backup differs from pinned history",
             )
@@ -599,11 +627,16 @@ def _create(
                 recheck=True,
                 base=base,
             )
-            image = read_archive_metadata(
-                completion.scope, readback.epoch_key, readback.catalog, artifact.read
-            )
-            with archive_image(image, repository) as (db, _):
-                shared = archived_shared_record(db)
+            shared = None
+            if selection is None:
+                image = read_archive_metadata(
+                    completion.scope,
+                    readback.epoch_key,
+                    readback.catalog,
+                    artifact.read,
+                )
+                with archive_image(image, repository) as (db, _):
+                    shared = archived_shared_record(db)
     return {
         "status": "Backed up",
         "archive": str(archive),
@@ -612,6 +645,7 @@ def _create(
         "objects": verified.objects,
         "saves": len(readback.history.saves),
         "receipt_key": signer.public_key.hex(),
+        **({} if selection is None else {"save_range": selection.fields()}),
         **({} if shared is None else {"shared_record": shared.hex()}),
         **(
             {}
@@ -629,28 +663,59 @@ def _report(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def _plan(args: argparse.Namespace) -> dict[str, object]:
+def _save_range(args: argparse.Namespace) -> archive_range.SaveRange | None:
+    first, last = args.from_save, args.through_save
+    if first is None and last is None:
+        return None
+    if first is None or last is None:
+        raise ValueError("a Save range requires both --from-save and --through-save")
+    return archive_range.SaveRange(args.space, first, last)
+
+
+def _plan(
+    args: argparse.Namespace, selection: archive_range.SaveRange | None
+) -> dict[str, object]:
     with GovernedWorkflowReader.open(args.store, args.repository) as reader:
         metadata = reader._metadata
         with metadata._reader(), metadata._connection() as db:
             db.execute("BEGIN")
+            where = ""
+            bindings: tuple[bytes | int, ...] = ()
+            selected: tuple[ArchivedSave, ...] = ()
+            if selection is not None:
+                selected = saved_range(db, selection)
+                where = "WHERE s.space=? AND s.seq BETWEEN ? AND ?"
+                bindings = (selection.space.raw, selection.first, selection.last)
             counts = db.execute(
                 f"""SELECT count(*),coalesce(sum(NOT EXISTS (
                        SELECT 1 FROM archive_save_pin p
                          JOIN {archive_lifecycle.active_receipts(db)} r USING(generation)
                        WHERE (p.space,p.seq,p.snapshot)=(s.space,s.seq,s.snapshot)
-                   )),0) FROM save s"""
+                   )),0) FROM save s {where}""",
+                bindings,
             ).fetchone()
-            metadata_bytes = (
-                db.execute("PRAGMA page_count").fetchone()[0]
-                * db.execute("PRAGMA page_size").fetchone()[0]
-            )
-            space_rows = db.execute(
-                "SELECT space,min(seq),max(seq),count(*) FROM save GROUP BY space ORDER BY space LIMIT 4097"
-            ).fetchall()
-            request_count = db.execute("SELECT count(*) FROM save_request").fetchone()[
-                0
-            ]
+            if selection is None:
+                metadata_bytes = (
+                    db.execute("PRAGMA page_count").fetchone()[0]
+                    * db.execute("PRAGMA page_size").fetchone()[0]
+                )
+                space_rows = db.execute(
+                    "SELECT space,min(seq),max(seq),count(*) FROM save GROUP BY space ORDER BY space LIMIT 4097"
+                ).fetchall()
+                request_count = db.execute(
+                    "SELECT count(*) FROM save_request"
+                ).fetchone()[0]
+            else:
+                metadata_bytes = len(selection.encode(args.repository))
+                space_rows = [
+                    (
+                        selection.space.raw,
+                        selection.first,
+                        selection.last,
+                        len(selected),
+                    )
+                ]
+                request_count = 0
             result: dict[str, object] = {
                 "status": "BackupPlan",
                 "save_count": counts[0],
@@ -675,6 +740,8 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
                 "save_request_count": request_count,
                 "save_request_limit": archive_limits.SAVE_REQUESTS,
             }
+            if selection is not None:
+                result["save_range"] = selection.fields()
             if counts[0] > archive_limits.SAVES:
                 result["blocked"] = (
                     f"Retained history exceeds the {archive_limits.SAVES:,}-Save archive limit."
@@ -690,7 +757,9 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
             else:
                 try:
                     footprint, _ = walk_segmented_objects(
-                        retained_roots(db, metadata.profile),
+                        retained_roots(db, metadata.profile)
+                        if selection is None
+                        else tuple(dict.fromkeys(save.state for save in selected)),
                         metadata._files.read,
                         lambda *_: None,
                     )
@@ -739,6 +808,7 @@ def _archive_layout(
         set(readback.catalog.objects),
         completion.manifest,
         inspect_review=inspect_review,
+        ranged=readback.catalog.version == archive_range.CATALOG_VERSION,
     )
 
 
@@ -898,6 +968,11 @@ def _inventory(
         if layout.shared_record is None
         else layout.shared_record.hex(),
         "whole_history_limit": layout.whole_history_limit,
+        **(
+            {}
+            if layout.save_range is None
+            else {"save_range": layout.save_range.fields()}
+        ),
         "pending_review": [record.hex() for record in layout.pending_review[:20]],
         "more_pending_review": len(layout.pending_review) > 20,
         "object_data_verified": False,
@@ -923,6 +998,13 @@ def _recover(
     base: ArchiveBase | None,
 ) -> dict[str, object]:
     progress = _report if args.progress else None
+    if readback.catalog.version == archive_range.CATALOG_VERSION:
+        require(
+            args.operation is None
+            and (args.save is not None or args.current is not None),
+            Code.UNSUPPORTED,
+            "A Save range supports recovery with --save or --current. Use backup inventory to list its Saves.",
+        )
     completion = artifact.completion
     args.repository = completion.scope.repository
     history = readback.history
@@ -1057,13 +1139,20 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     if args.backup_mode == "status":
         return _status(args)
     if args.backup_mode == "plan":
-        return _plan(args)
+        return _plan(args, _save_range(args))
     if args.backup_mode == "storage":
         from . import cli_storage
 
         return cli_storage.inspect(args)
     archive, key = _paths(args)
     if args.backup_mode == "create":
+        selection = _save_range(args)
+        if selection is not None and (
+            args.base is not None or args.base_manifest is not None
+        ):
+            raise ValueError(
+                "a Save range is standalone. Omit --base and --base-manifest"
+            )
         with _open_base(
             args.base,
             args.base_manifest,
@@ -1071,7 +1160,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             key=key,
             receipt_key=args.receipt_key,
         ) as base:
-            return _create(args, archive, key, base)
+            return _create(args, archive, key, base, selection)
     if args.backup_mode == "recover" and args.progress:
         _report("Checking the archive receipt and recovery key.")
     with ExitStack() as stack:
@@ -1102,6 +1191,11 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             return _recover(args, artifact, readback, base)
         if args.backup_mode == "inventory":
             return _inventory(args, artifact, readback)
+        require(
+            readback.catalog.version != archive_range.CATALOG_VERSION,
+            Code.UNSUPPORTED,
+            "A Save range cannot authorize purge of a restore operation.",
+        )
         require(
             artifact.completion.scope.repository == args.repository,
             Code.INTEGRITY,
