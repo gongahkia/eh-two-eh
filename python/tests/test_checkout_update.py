@@ -234,6 +234,18 @@ def test_update_preview_guards_private_work_and_resumes_exact_record(tmp_path):
             "clone_trust"
         ]
         peer.command("receive", checkpoint, "--trust", new_trust)
+        receipt = tmp_path / "membership.receipt"
+        peer.command("team", "acknowledge", receipt, "--trust", new_trust, *peer.sign)
+        peer.command("team", "record-receipt", receipt)
+        offline = tmp_path / "offline"
+        offline.mkdir(mode=0o700)
+        full, archive, offline_key = (
+            tmp_path / "full",
+            tmp_path / "archive",
+            offline / "key",
+        )
+        backup_options = create_options(offline_key, reviewer.socket, reviewer.key)
+        base = peer.command("backup", "create", full, *backup_options)
         plan = peer.command("update", restored["record"])
         assert plan["actions"] == []
         basis_only = peer.command(
@@ -251,14 +263,17 @@ def test_update_preview_guards_private_work_and_resumes_exact_record(tmp_path):
 
         # Managed whole-history recovery preserves both exact Save occurrences.
         peer.command("catch-up", "--record", restored["record"], *reviewer.sign)
-        offline = tmp_path / "offline"
-        offline.mkdir(mode=0o700)
-        archive, offline_key = tmp_path / "archive", offline / "key"
         created = peer.command(
             "backup",
             "create",
             archive,
-            *create_options(offline_key, reviewer.socket, reviewer.key),
+            "--key",
+            "incremental",
+            *backup_options[2:],
+            "--base",
+            full,
+            "--base-manifest",
+            base["manifest"],
         )
         fresh = tmp_path / "fresh"
         recovered_history = result(
@@ -268,6 +283,8 @@ def test_update_preview_guards_private_work_and_resumes_exact_record(tmp_path):
             "recover",
             archive,
             *recovery_options(created, offline_key),
+            "--base",
+            full,
             "--peer-checkpoint",
             checkpoint,
             "--trust-file",
