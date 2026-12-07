@@ -195,8 +195,8 @@ import os, signal, sys
 from yeokcham import archive_artifact
 from yeokcham.cli import main
 original = archive_artifact._write_stage_file
-def interrupted(directory, name, raw):
-    original(directory, name, raw)
+def interrupted(directory, name, raw, **options):
+    original(directory, name, raw, **options)
     if len(name) == 64:
         os.kill(os.getpid(), signal.SIGKILL)
 archive_artifact._write_stage_file = interrupted
@@ -437,8 +437,8 @@ import os, signal, sys
 from yeokcham import archive_artifact
 from yeokcham.cli import main
 original = archive_artifact._write_stage_file
-def interrupted(directory, name, raw):
-    original(directory, name, raw)
+def interrupted(directory, name, raw, **options):
+    original(directory, name, raw, **options)
     if len(name) == 64:
         os.kill(os.getpid(), signal.SIGKILL)
 archive_artifact._write_stage_file = interrupted
@@ -465,6 +465,45 @@ main(sys.argv[1:])
         assert cut_early.returncode == -signal.SIGKILL, cut_early.stderr
         assert not archive.exists()
         assert len(list(tmp_path.glob(".yeokcham-backup-*/memo/*"))) == 1
+        assert not list(tmp_path.glob(".yeokcham-backup-*/archive/blobs/*"))
+
+        during_link = """
+import os, signal, sys
+from yeokcham import archive_artifact
+from yeokcham.cli import main
+original = os.link
+def interrupted(source, destination, **options):
+    original(source, destination, **options)
+    if len(source) == len(destination) == 64:
+        os.kill(os.getpid(), signal.SIGKILL)
+archive_artifact._STAGING_BATCH = 2
+os.link = interrupted
+raise SystemExit(main(sys.argv[1:]))
+"""
+        cut_batch = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                during_link,
+                "backup",
+                "create",
+                str(archive),
+                *options,
+            ],
+            cwd=work,
+            env={**os.environ, "XDG_STATE_HOME": str(state)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert cut_batch.returncode == -signal.SIGKILL, cut_batch.stderr
+        assert not archive.exists()
+        (partially_linked,) = tmp_path.glob(".yeokcham-backup-*/archive/blobs/*")
+        assert partially_linked.read_bytes() in [
+            path.read_bytes() for path in tmp_path.glob(".yeokcham-backup-*/memo/*")
+        ]
 
         cut = """
 import os, signal, sys

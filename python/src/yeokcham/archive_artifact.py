@@ -40,6 +40,7 @@ from .reference_incremental_io import _DIR, _file, _write_file
 from .signing_provider import ExternalEd25519Signer
 
 _BLOB_LIMIT = 8 * 1024 * 1024 + 512
+_STAGING_BATCH = 128
 
 
 @dataclass(frozen=True)
@@ -226,14 +227,17 @@ def _mkdir(directory: int, name: str) -> None:
         os.fsync(directory)
 
 
-def _write_stage_file(directory: int, name: str, data: bytes) -> None:
+def _write_stage_file(
+    directory: int, name: str, data: bytes, *, sync_directory: bool = True
+) -> None:
     # The stage lease excludes another writer. A cut can leave this temporary name.
     scratch = ".writing"
     with suppress(FileNotFoundError):
         os.unlink(scratch, dir_fd=directory)
     _write_file(directory, scratch, data)
     os.rename(scratch, name, src_dir_fd=directory, dst_dir_fd=directory)
-    os.fsync(directory)
+    if sync_directory:
+        os.fsync(directory)
 
 
 def _write_resumable(
@@ -307,6 +311,32 @@ def _write_resumable(
                 with _fd(os.open("blobs", _DIR, dir_fd=archive)) as blobs:
                     private_stat(blobs, directory=True)
                     written = reused = 0
+                    pending_links: dict[str, str] = {}
+
+                    def flush_blobs() -> None:
+                        if not pending_links:
+                            return
+                        # Persist all memo names before linking their ciphertext
+                        # into the archive. A retry can rebuild an unlinked batch.
+                        os.fsync(memo)
+                        for identity, name in pending_links.items():
+                            try:
+                                os.link(
+                                    name,
+                                    identity,
+                                    src_dir_fd=memo,
+                                    dst_dir_fd=blobs,
+                                    follow_symlinks=False,
+                                )
+                            except FileExistsError:
+                                require(
+                                    _bytes(blobs, identity, _BLOB_LIMIT)
+                                    == _bytes(memo, name, _BLOB_LIMIT),
+                                    Code.INTEGRITY,
+                                    "staged archive link differs",
+                                )
+                        os.fsync(blobs)
+                        pending_links.clear()
 
                     def seal(kind: ArchiveBlobKind, raw: bytes) -> bytes:
                         nonlocal written, reused
@@ -323,7 +353,9 @@ def _write_resumable(
                             encrypted = _bytes(memo, name, _BLOB_LIMIT)
                         except FileNotFoundError:
                             encrypted = seal_archive_blob(aad, epoch, raw)
-                            _write_stage_file(memo, name, encrypted)
+                            _write_stage_file(
+                                memo, name, encrypted, sync_directory=False
+                            )
                             written += 1
                         else:
                             require(
@@ -333,35 +365,25 @@ def _write_resumable(
                             )
                             reused += 1
                         identity = hashlib.sha256(encrypted).digest()
-                        try:
-                            os.link(
-                                name,
-                                identity.hex(),
-                                src_dir_fd=memo,
-                                dst_dir_fd=blobs,
-                                follow_symlinks=False,
-                            )
-                        except FileExistsError:
-                            require(
-                                _bytes(blobs, identity.hex(), _BLOB_LIMIT) == encrypted,
-                                Code.INTEGRITY,
-                                "staged archive link differs",
-                            )
+                        pending_links[identity.hex()] = name
+                        if len(pending_links) >= _STAGING_BATCH:
+                            flush_blobs()
                         if (
                             progress is not None
                             and (written + reused) % archive_limits.PAGE_ROWS == 0
                         ):
+                            flush_blobs()
                             progress(
                                 f"Staged {written + reused} encrypted blobs ({reused} reused)."
                             )
                         return identity
 
                     catalog = seal(ArchiveBlobKind.MANIFEST, manifest(seal))
+                    flush_blobs()
                     if progress is not None:
                         progress(
                             f"Staged {written + reused} encrypted blobs ({reused} reused)."
                         )
-                    os.fsync(blobs)
                 completion = ArchiveCompletion(
                     scope, prepared.generation, CiphertextId(catalog)
                 )
