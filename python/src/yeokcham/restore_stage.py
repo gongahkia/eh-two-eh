@@ -50,6 +50,7 @@ def load_state(
     target: bool = False,
     copy_ignore_bytes: bool = False,
     limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
+    canonical_manifests: set[ContentId] | None = None,
 ) -> StageState:
     object_bytes = 0
     seen: set[StoredObjectId] = set()
@@ -64,7 +65,9 @@ def load_state(
                 raise ContentError(Code.RESOURCE_LIMIT, "restore object byte budget")
         return raw
 
-    verifier = content.Verifier(read, limits=_limits(limits))
+    verifier = content.Verifier(
+        read, limits=_limits(limits), _canonical_manifests=canonical_manifests
+    )
     flat = verifier.snapshot(
         snapshot,
         max_file_bytes=limits.source_bytes if target else 0,
@@ -98,9 +101,15 @@ def load_copy_out_state(
     resolve: obs.Resolver,
     *,
     limits: obs.ObservationLimits = obs.DEFAULT_LIMITS,
+    canonical_manifests: set[ContentId] | None = None,
 ) -> StageState:
     return load_state(
-        snapshot, resolve, target=True, copy_ignore_bytes=True, limits=limits
+        snapshot,
+        resolve,
+        target=True,
+        copy_ignore_bytes=True,
+        limits=limits,
+        canonical_manifests=canonical_manifests,
     )
 
 

@@ -13,7 +13,14 @@ from typing import Literal, Self
 
 from . import codec, content, detached_schema
 from .errors import Code, ContentError
-from .identities import CaptureId, RepositoryId, SnapshotId, StoredObjectId, WorkspaceId
+from .identities import (
+    CaptureId,
+    ContentId,
+    RepositoryId,
+    SnapshotId,
+    StoredObjectId,
+    WorkspaceId,
+)
 from .object_files import (
     ObjectFiles,
     StorageCode,
@@ -612,9 +619,13 @@ class DetachedStore:
             None,
         )
 
-    def _verify(self, snapshot: SnapshotId) -> None:
+    def _verify(
+        self, snapshot: SnapshotId, canonical_manifests: set[ContentId] | None = None
+    ) -> None:
         with self._closure_errors():
-            content.Verifier(self._files.read_frame).verify_snapshot(snapshot)
+            content.Verifier(
+                self._files.read_frame, _canonical_manifests=canonical_manifests
+            ).verify_snapshot(snapshot)
 
     def _tree(
         self, snapshot: SnapshotId, *, max_file_bytes: int
@@ -704,6 +715,7 @@ class DetachedStore:
         *,
         reuse_existing: bool = False,
         observed_objects: tuple[StoredObjectId, ...] | None = None,
+        canonical_manifests: set[ContentId] | None = None,
     ) -> None:
         published: set[StoredObjectId] = set()
         retained = False
@@ -733,7 +745,9 @@ class DetachedStore:
             return raw
 
         if observed_objects is None:
-            content.Verifier(get).verify_snapshot(snapshot)
+            content.Verifier(
+                get, _canonical_manifests=canonical_manifests
+            ).verify_snapshot(snapshot)
         else:
             # Native observation supplies the addresses from the detached scan.
             for identity in observed_objects:
@@ -749,7 +763,7 @@ class DetachedStore:
                     )
         if retained:
             self._files.sync_existing_directory()
-        self._verify(snapshot)
+        self._verify(snapshot, canonical_manifests)
 
     def _require_unowned(
         self, connection: sqlite3.Connection, space: WorkspaceId
@@ -811,6 +825,7 @@ class DetachedStore:
         key: bytes,
         reuse_existing: bool = False,
         observed_objects: tuple[StoredObjectId, ...] | None = None,
+        canonical_manifests: set[ContentId] | None = None,
     ) -> CaptureResult:
         parent = None if expected.cursor is None else expected.cursor.sequence
         digest = _arguments(space, expected.version, parent, snapshot)
@@ -829,13 +844,14 @@ class DetachedStore:
         if request is not None:
             self._seal()
             if request.result is not None:
-                self._verify(snapshot)
+                self._verify(snapshot, canonical_manifests)
                 return request.result
         self._publish(
             snapshot,
             resolver,
             reuse_existing=reuse_existing,
             observed_objects=observed_objects,
+            canonical_manifests=canonical_manifests,
         )
         self._event("objects-durable")
         with self._transaction("completion") as connection:

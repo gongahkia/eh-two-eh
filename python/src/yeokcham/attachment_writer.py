@@ -673,12 +673,15 @@ class AttachmentWriter:
         key: bytes,
         token: AttachmentToken,
         initial: SnapshotId | None,
+        canonical_manifests: set[ContentId] | None = None,
     ) -> AttachmentReceipt:
         self._validate_request(key, token)
         _component(leaf, first=True)
         metadata = self._metadata
         if initial is not None and not metadata._seeded_attachment:
             raise ContentError(Code.UNSUPPORTED, "seeded attachment profile required")
+        if initial is not None and canonical_manifests is None:
+            canonical_manifests = set()
         with metadata._writer(space), _native_errors():
             parent_parts = obs._components(os.fsencode(parent))
             stage_parts = obs._components(os.fsencode(staging))
@@ -712,7 +715,7 @@ class AttachmentWriter:
                     objects = {tree_id: tree, codec.object_id(snapshot): snapshot}
                     metadata._publish(INITIAL_STATE, objects.get)
                 else:
-                    metadata._verify(initial)
+                    metadata._verify(initial, canonical_manifests)
                 evidence = metadata.claim(
                     space, key, token, target, stage, leaf, initial
                 )
@@ -730,7 +733,7 @@ class AttachmentWriter:
                 raise StoreError(
                     "RequestMismatch", "original attachment placement required"
                 )
-            return self._resume(evidence, key, token)
+            return self._resume(evidence, key, token, canonical_manifests)
 
     def resume(
         self, space: WorkspaceId, *, key: bytes, token: AttachmentToken
@@ -749,6 +752,7 @@ class AttachmentWriter:
         evidence: AttachmentEvidence,
         key: bytes,
         token: AttachmentToken,
+        canonical_manifests: set[ContentId] | None = None,
     ) -> AttachmentReceipt:
         claim = evidence.claim
         if (claim.request, claim.token) != (key, token):
@@ -769,8 +773,9 @@ class AttachmentWriter:
 
             target = load_copy_out_state(
                 claim.initial_state,
-                metadata._files.read,
+                metadata._files.read_frame,
                 limits=metadata._capture_export_limits,
+                canonical_manifests=canonical_manifests,
             )
             for path, entry in target.entries.items():
                 if isinstance(entry.reference, ContentId):
@@ -780,7 +785,7 @@ class AttachmentWriter:
                         hashlib.sha256(entry.data).digest(),
                     )
         else:
-            metadata._verify(claim.initial_state)
+            metadata._verify(claim.initial_state, canonical_manifests)
         if evidence.seal is None:
             evidence = metadata.record_seal(
                 evidence, _stage_image(metadata, claim, protected, target, contents)

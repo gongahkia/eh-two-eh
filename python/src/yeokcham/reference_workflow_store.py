@@ -38,6 +38,7 @@ from .detached_store import SpaceState, UnknownProfile
 from .errors import Code, ContentError, require
 from .identities import (
     CaptureId,
+    ContentId,
     RecordId,
     RepositoryId,
     SnapshotId,
@@ -1185,6 +1186,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             )
         self.register_workspace(space)
         initial = source.state
+        canonical_manifests: set[ContentId] = set()
         with metadata._writer(space):
             metadata._append_capture_locked(
                 space,
@@ -1193,6 +1195,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 expected=SpaceState(space, 0, None, 0),
                 key=source.fork_key(),
                 reuse_existing=True,
+                canonical_manifests=canonical_manifests,
             )
             if carried is not None:
                 initial, frames = carried
@@ -1205,6 +1208,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     expected=SpaceState(space, 1, CaptureId(space, 0), 1),
                     key=b"yeokcham/cli/carry-result/v1",
                     reuse_existing=True,
+                    canonical_manifests=canonical_manifests,
                 )
         return self._attach(
             space,
@@ -1214,6 +1218,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
             key=key,
             token=token,
             initial=initial,
+            canonical_manifests=canonical_manifests,
         )
 
     def _capture_checkout(

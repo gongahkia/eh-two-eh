@@ -497,3 +497,35 @@ def test_chunk_cuts_between_minimum_and_maximum_across_feeds():
         389582,
         401231,
     ]
+
+
+def test_manifest_boundary_reuse_still_verifies_the_current_object_bytes(monkeypatch):
+    _, codec, content, errors = api()
+    data = hashlib.shake_256(b"same manifest, different reads").digest(200_001)
+    frames = {}
+    identity = content.write_content((data,), frames.__setitem__)
+    proofs = set()
+
+    def read():
+        return content.Verifier(frames.get, _canonical_manifests=proofs).content(
+            identity, max_bytes=len(data)
+        )
+
+    initial = read()
+    assert initial.data == data
+    assert proofs == {identity}
+
+    def unexpected_rechunk(_):
+        pytest.fail("already proved canonical cuts were recomputed")
+
+    monkeypatch.setattr(content, "chunk_bytes", unexpected_rechunk)
+    assert read() == initial
+    chunk = next(key for key, raw in frames.items() if codec.unpack(raw, key).kind == 13)
+    raw = frames.pop(chunk)
+    with pytest.raises(errors.ContentError) as missing:
+        read()
+    assert missing.value.code is errors.Code.UNAVAILABLE
+    frames[chunk] = raw[:-1] + bytes([raw[-1] ^ 1])
+    with pytest.raises(errors.ContentError) as corrupt:
+        read()
+    assert corrupt.value.code is errors.Code.INTEGRITY

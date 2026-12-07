@@ -205,9 +205,11 @@ class Verifier:
         resolver: Callable[[StoredObjectId], bytes | None],
         *,
         limits: Limits = Limits(),
+        _canonical_manifests: set[ContentId] | None = None,
     ):
         self.resolver = resolver
         self.limits = limits
+        self._canonical_manifests = _canonical_manifests
 
     def _get(
         self, identity: StoredObjectId, seen: set[StoredObjectId]
@@ -318,13 +320,6 @@ class Verifier:
             lengths.append(n)
         require(sum(lengths) == total, C.INVALID_CONTENT, "manifest length sum")
         output = bytearray()
-        offset = 0
-        actual_ends = []
-        expected_ends = []
-        for n in lengths:
-            offset += n
-            expected_ends.append(offset)
-
         def feeds() -> Iterator[bytes]:
             for rid, n in zip(identities, lengths):
                 k, v = self._get(rid, seen)
@@ -339,12 +334,22 @@ class Verifier:
                     output.extend(data)
                 yield data
 
-        offset = 0
-        for chunk in chunk_bytes(feeds()):
-            offset += len(chunk)
-            actual_ends.append(offset)
-        require(actual_ends == expected_ends, C.NONCANONICAL, "noncanonical chunk cuts")
+        proofs = self._canonical_manifests
+        if proofs is not None and identity in proofs:
+            # The manifest fixes every chunk address and length. Recheck those
+            # addresses and the full digest on this read, reusing only the
+            # earlier rolling-hash proof of the boundaries.
+            for _ in feeds():
+                pass
+        else:
+            require(
+                [len(chunk) for chunk in chunk_bytes(feeds())] == lengths,
+                C.NONCANONICAL,
+                "noncanonical chunk cuts",
+            )
         require(digest.digest() == expected_full, C.INTEGRITY, "full content identity")
+        if proofs is not None:
+            proofs.add(identity)
         return VerifiedContent(
             identity,
             FullContentId(digest.digest()),
