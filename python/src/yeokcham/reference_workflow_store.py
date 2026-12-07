@@ -32,6 +32,7 @@ from .candidate_reference import (
     VerifiedCandidate,
     candidate_intent,
     stage_candidate,
+    verify_compact_candidate_packet,
 )
 from .composition import Path as RawPath
 from .detached_store import SpaceState, UnknownProfile
@@ -110,7 +111,12 @@ from .reference_reconcile import (
 )
 from .save_reference import SaveReference, fork_origin
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
-from .snapshot_packet import SnapshotPacket, freeze_snapshot, verify_snapshot_packet
+from .snapshot_packet import (
+    SnapshotPacket,
+    freeze_snapshot,
+    read_snapshot_basis,
+    verify_snapshot_packet,
+)
 
 _CAPABILITIES = codec.encode(
     [2, b"path-frontiers-v1", b"line-hunks-v1", b"reference-direct-v1"]
@@ -332,6 +338,7 @@ class ReferenceOffer:
     capabilities: bytes
     candidate: bytes
     packet: SnapshotPacket
+    compact: bool = False
 
 
 @dataclass(frozen=True)
@@ -1298,7 +1305,10 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 "SELECT snapshot FROM workflow_basis WHERE record=?", (record.raw,)
             ).fetchone()
             require(
-                row is not None, Code.UNAVAILABLE, "missing exact local accepted basis"
+                row is not None,
+                Code.UNAVAILABLE,
+                f"missing exact local accepted basis {record.hex()}. "
+                "Receive a trusted invitation for that record and retry.",
             )
             assert row is not None
             state = SnapshotId(row[0])
@@ -1586,25 +1596,40 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     )
             return candidate
 
-    def offer(self, record: RecordId) -> ReferenceOffer:
+    def offer(self, record: RecordId, *, compact: bool = False) -> ReferenceOffer:
         store = self._metadata
         with store._reader():
             with store._connection(read_only=False) as db:
                 candidate = _read_candidate(db, record)
                 trust = self._authority(db)
+                intent = candidate.intent
+                if compact:
+                    require(
+                        self._basis(db, intent.basis.kind, intent.basis.record)
+                        == intent.basis,
+                        Code.INTEGRITY,
+                        "candidate direct basis changed",
+                    )
             require(
                 trust is not None,
                 Code.UNAVAILABLE,
                 "repository has no pinned authority",
             )
             assert trust is not None
-            intent = candidate.intent
             key = trust.bundle.historical_key(
                 intent.epoch, intent.author, Permission.PUBLISH
             )
             verify_ed25519(key, intent.signing_bytes(), candidate.signature)
             packet = freeze_snapshot(intent.state, store._files.read)
-            return ReferenceOffer(_CAPABILITIES, candidate.encode(), packet)
+            if compact:
+                _, known = read_snapshot_basis(intent.basis.state, store._files.read)
+                packet = replace(
+                    packet,
+                    objects=tuple(
+                        item for item in packet.objects if item[0] not in known
+                    ),
+                )
+            return ReferenceOffer(_CAPABILITIES, candidate.encode(), packet, compact)
 
     def receive(
         self, offer: ReferenceOffer, *, expected: RecordId | None = None
@@ -1628,8 +1653,12 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     "SELECT wire FROM workflow_candidate WHERE record=?",
                     (candidate.identity.raw,),
                 ).fetchone()
+                basis = (
+                    self._basis(db, intent.basis.kind, intent.basis.record)
+                    if existing is None or offer.compact
+                    else None
+                )
                 if existing is None:
-                    basis = self._basis(db, intent.basis.kind, intent.basis.record)
                     prior = (
                         None
                         if intent.previous is None
@@ -1642,7 +1671,17 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                     Code.INTEGRITY,
                     "candidate replay differs",
                 )
-                verify_snapshot_packet(intent.state, offer.packet)
+                if offer.compact:
+                    require(
+                        basis == intent.basis,
+                        Code.INTEGRITY,
+                        "candidate direct basis changed",
+                    )
+                    verify_compact_candidate_packet(
+                        intent, store._files.read, offer.packet
+                    )
+                else:
+                    verify_snapshot_packet(intent.state, offer.packet)
                 store._seal()
                 return candidate.identity
             require(
@@ -1650,7 +1689,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 Code.UNAVAILABLE,
                 "repository has no pinned authority",
             )
-            assert trust is not None
+            assert trust is not None and basis is not None
             predecessor = (
                 None
                 if prior is None
@@ -1668,6 +1707,7 @@ class ReferenceWorkflowStore(ReboundRestoreStore):
                 public=store._files.read,
                 packet=offer.packet,
                 predecessor=predecessor,
+                compact=offer.compact,
             )
             store._publish(
                 intent.state, dict(verified.packet.objects).get, reuse_existing=True

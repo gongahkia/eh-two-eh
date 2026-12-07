@@ -1083,7 +1083,10 @@ def human(
             yield from _identity("Based on accepted record", result["basis"], terminal)
             yield from _identity("State", result["state"], terminal)
             if result.get("offer") is not None:
-                yield from _identity("Offer", result["offer"], terminal)
+                label = "Compact offer" if result.get("compact_offer") else "Offer"
+                yield from _identity(label, result["offer"], terminal)
+                if result.get("compact_offer"):
+                    yield "The recipient needs the exact verified publication base."
         case "workflow-accept":
             if result.get("replayed"):
                 yield "Replayed acceptance receipt. Working files stay in place."

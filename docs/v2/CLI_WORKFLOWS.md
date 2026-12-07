@@ -462,6 +462,15 @@ continued from that clone keep the same base. In a project started with
 receipt identifies the base. An offer can include files from that already
 accepted version, so treat the entire offer as team data. Private
 unselected files stay local.
+
+When the recipient uses a release with compact offers and already has the
+exact publication base, add `--compact` to `share --offer` or `publish --offer`.
+The file carries the same signed revision with only the objects missing
+from its base. The recipient uses the same `receive` command. If the base is
+missing, receive a trusted invitation for that exact record and retry the
+offer. For a recipient using an earlier release, export a full offer of the
+same revision with `yeokcham-v2 workflow-offer "$REVISION" notes.offer`.
+
 Receipt leaves the recipient's working files and accepted history in place.
 Use `preview RECORD --published` to check exactly what a signed offer
 contains against its publication base, even when local shared review is

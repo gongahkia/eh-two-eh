@@ -113,6 +113,9 @@ def test_two_pinned_peers_bootstrap_and_receive_exact_public_bytes(
         assert all(b"private scratch" not in raw for _, raw in offer.packet.objects)
         assert all(b"private scratch" not in raw for _, raw in boot.packet.objects)
         write_offer(remote / "candidate", offer)
+        write_offer(
+            remote / "compact-candidate", source.offer(candidate.identity, compact=True)
+        )
         intent = AcceptanceIntent(
             genesis,
             candidate.identity,
@@ -307,6 +310,18 @@ with ReferenceWorkflowStore.open(Path(path), RepositoryId.from_hex(repo)) as sto
             )
             assert (
                 cli(recipient, *receive, candidate.identity.hex())["record"]
+                == candidate.identity.hex()
+            )
+            assert (
+                cli(
+                    recipient,
+                    "workflow-receive",
+                    origin + "/compact-candidate",
+                    "--ca-file",
+                    cert,
+                    "--record",
+                    candidate.identity.hex(),
+                )["record"]
                 == candidate.identity.hex()
             )
             assert (

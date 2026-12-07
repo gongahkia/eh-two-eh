@@ -50,6 +50,59 @@ def verify_snapshot_packet(
     packet: SnapshotPacket,
 ) -> SnapshotPacket:
     """Verify exact admitted State scope before returning any staged result."""
+    available = _packet_objects(expected, packet)
+    reduced = freeze_snapshot(expected, available.get)
+    require(
+        len(reduced.objects) == len(available),
+        Code.INVALID_CONTENT,
+        "packet has objects outside the authorized closure",
+    )
+    return reduced
+
+
+def read_snapshot_basis(
+    state: SnapshotId, read: Callable[[StoredObjectId], bytes | None]
+) -> tuple[dict[tuple[bytes, ...], content.Entry], set[StoredObjectId]]:
+    """Verify the basis and collect only its reachable object addresses."""
+    identities: set[StoredObjectId] = set()
+
+    def get(identity: StoredObjectId) -> bytes | None:
+        identities.add(identity)
+        return read(identity)
+
+    tree = content.Verifier(get).snapshot(state, max_file_bytes=0)
+    return tree, identities
+
+
+def verify_compact_snapshot_packet(
+    expected: SnapshotId,
+    packet: SnapshotPacket,
+    basis: set[StoredObjectId],
+    read: Callable[[StoredObjectId], bytes | None],
+) -> SnapshotPacket:
+    """Rebuild an exact result using a previously verified basis closure."""
+    available = _packet_objects(expected, packet)
+    require(
+        available.keys().isdisjoint(basis),
+        Code.NONCANONICAL,
+        "compact packet repeats a basis object",
+    )
+
+    def get(identity: StoredObjectId) -> bytes | None:
+        return read(identity) if identity in basis else available.get(identity)
+
+    reduced = freeze_snapshot(expected, get)
+    require(
+        available.keys() <= {identity for identity, _ in reduced.objects},
+        Code.INVALID_CONTENT,
+        "packet has objects outside the authorized closure",
+    )
+    return reduced
+
+
+def _packet_objects(
+    expected: SnapshotId, packet: SnapshotPacket
+) -> dict[StoredObjectId, bytes]:
     if type(expected) is not SnapshotId or type(packet) is not SnapshotPacket:
         raise TypeError("expected an exact State and snapshot packet")
     require(
@@ -77,10 +130,4 @@ def verify_snapshot_packet(
         size += len(raw)
         require(size <= _MAX_BYTES, Code.RESOURCE_LIMIT, "packet byte limit")
         available[identity] = raw
-    reduced = freeze_snapshot(expected, available.get)
-    require(
-        len(reduced.objects) == len(available),
-        Code.INVALID_CONTENT,
-        "packet has objects outside the authorized closure",
-    )
-    return reduced
+    return available

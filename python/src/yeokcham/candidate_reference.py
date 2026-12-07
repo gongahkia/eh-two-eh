@@ -19,7 +19,12 @@ from .identities import Identity, RecordId, RepositoryId, SnapshotId
 from .public_projection import Resolver, changed_scope
 from .publication_preview import SavedPublicationPreview
 from .signing_provider import ExternalEd25519Signer, verify_ed25519
-from .snapshot_packet import SnapshotPacket, verify_snapshot_packet
+from .snapshot_packet import (
+    SnapshotPacket,
+    read_snapshot_basis,
+    verify_compact_snapshot_packet,
+    verify_snapshot_packet,
+)
 
 _DOMAIN = b"yeokcham/reference/candidate/v2\0"
 _MAX_BODY = 2 * 1024 * 1024
@@ -247,6 +252,15 @@ def sign_candidate(
     return SignedCandidate(intent, signer.sign_exact(intent.signing_bytes()))
 
 
+def verify_compact_candidate_packet(
+    intent: CandidateIntent, public: Resolver, packet: SnapshotPacket
+) -> tuple[SnapshotPacket, dict[Path, content.Entry]]:
+    baseline, objects = read_snapshot_basis(intent.basis.state, public)
+    return verify_compact_snapshot_packet(
+        intent.state, packet, objects, public
+    ), baseline
+
+
 def stage_candidate(
     candidate: SignedCandidate,
     *,
@@ -256,6 +270,7 @@ def stage_candidate(
     public: Resolver,
     packet: SnapshotPacket,
     predecessor: VerifiedCandidate | None = None,
+    compact: bool = False,
 ) -> VerifiedCandidate:
     """Verify isolated receipt using an already verified predecessor, if any."""
     intent = candidate.intent
@@ -278,8 +293,11 @@ def stage_candidate(
     authority = verify_authority_extension(checkpoint, epochs)
     key = authority.admission_key(intent.epoch, intent.author, Permission.PUBLISH)
     verify_ed25519(key, intent.signing_bytes(), candidate.signature)
-    verified = verify_snapshot_packet(intent.state, packet)
-    baseline = content.Verifier(public).snapshot(basis.state, max_file_bytes=0)
+    if compact:
+        verified, baseline = verify_compact_candidate_packet(intent, public, packet)
+    else:
+        verified = verify_snapshot_packet(intent.state, packet)
+        baseline = content.Verifier(public).snapshot(basis.state, max_file_bytes=0)
     result = content.Verifier(dict(verified.objects).get).snapshot(
         verified.state, max_file_bytes=0
     )

@@ -4,10 +4,12 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
+from hashlib import shake_256
 from pathlib import Path
 
 from test_cli_backup import signer
 from test_contextual_cli import invoke, result
+from yeokcham.reference_offer_io import read_offer
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,112 @@ def accept(peer, intent, *records):
     assert committed["state"] == preview["state"]
     assert peer.command(*command) == committed
     return committed
+
+
+def test_compact_offer_reuses_the_exact_accepted_base(tmp_path):
+    with ExitStack() as signers:
+        reviewer_key, reviewer_socket = identity(tmp_path / "reviewer", signers)
+        author_key, author_socket = identity(tmp_path / "author", signers)
+        work = tmp_path / "draft" / "project"
+        work.parent.mkdir(mode=0o700)
+        work.mkdir()
+        catalog = shake_256(b"accepted catalog fixture").digest(512 * 1024)
+        (work / "catalog.bin").write_bytes(catalog)
+        reviewer = Peer(work, tmp_path / "draft-state", reviewer_key, reviewer_socket)
+        author = Peer(work, reviewer.state, author_key, author_socket)
+        reviewer.command("init")
+        reviewer.command(
+            "team",
+            "init",
+            "--publisher",
+            author_key,
+            "--reviewer",
+            reviewer_key,
+            "--signer-socket",
+            reviewer_socket,
+        )
+        first_invite = tmp_path / "genesis"
+        first = reviewer.command("invite", first_invite, *reviewer.sign)
+        recipient = clone(
+            tmp_path,
+            "recipient",
+            first_invite,
+            first["clone_trust"],
+            reviewer_key,
+            reviewer_socket,
+        )
+
+        baseline = share(author, 0, tmp_path / "baseline.offer", "catalog.bin")
+        base = accept(reviewer, tmp_path / "baseline.intent", baseline)
+        base_offer = tmp_path / "catalog"
+        invited = reviewer.command("invite", base_offer, *reviewer.sign)
+        (work / "guide.md").write_text("Use the catalog offline.\n")
+        (work / "private.txt").write_text("Unselected draft.\n")
+        save = author.command("save")["save"]
+        compact_path, full_path = tmp_path / "compact.offer", tmp_path / "full.offer"
+        args = ("share", str(save), "guide.md", *author.sign, "--key", "guide")
+        compact = author.command(*args, "--offer", compact_path, "--compact")
+        full = author.command(*args, "--offer", full_path)
+        revision = compact["record"]
+        assert compact["compact_offer"] and compact["basis"] == base["record"]
+        assert (full["record"], full["state"]) == (revision, compact["state"])
+        full_offer, compact_offer = read_offer(full_path), read_offer(compact_path)
+        assert full_offer.candidate == compact_offer.candidate
+        assert compact_offer.compact and not full_offer.compact
+        assert compact_path.stat().st_size < full_path.stat().st_size / 10
+        prepared = author.command(
+            "share",
+            str(save),
+            "guide.md",
+            "--author",
+            author.key,
+            "--key",
+            "guide",
+            "--prepare",
+        )
+        delegated = tmp_path / "delegated.offer"
+        signed = author.command(
+            "publish",
+            prepared["publication_reference"],
+            "--signer-socket",
+            author.socket,
+            "--offer",
+            delegated,
+            "--compact",
+        )
+        assert (
+            signed["record"] == revision
+            and delegated.read_bytes() == compact_path.read_bytes()
+        )
+
+        absent = recipient.refuse("receive", compact_path, "--record", revision)
+        assert base["record"].encode() in absent.stderr
+        assert b"Receive a trusted invitation" in absent.stderr
+        recipient.command("receive", base_offer, "--trust", invited["clone_trust"])
+        assert (
+            recipient.command("receive", compact_path, "--record", revision)["record"]
+            == revision
+        )
+        assert (
+            recipient.command("receive", full_path, "--record", revision)["record"]
+            == revision
+        )
+        assert (
+            recipient.command("receive", compact_path, "--record", revision)["record"]
+            == revision
+        )
+        patch = recipient.command("preview", revision, "--published")
+        assert [change["path"] for change in patch["comparison"]["changes"]] == [
+            "guide.md"
+        ]
+
+        recipient.command("catch-up", "--record", base["record"], *recipient.sign)
+        accepted = accept(recipient, tmp_path / "guide.intent", revision)
+        checkout = recipient.work.parent / "verified"
+        recipient.command("checkout", accepted["record"], checkout)
+        assert (checkout / "catalog.bin").read_bytes() == catalog
+        assert (checkout / "guide.md").read_text() == "Use the catalog offline.\n"
+        assert not (checkout / "private.txt").exists()
 
 
 def test_one_machine_team_conflict_and_offboarding_pilot(tmp_path):

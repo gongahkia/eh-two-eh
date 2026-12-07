@@ -14,6 +14,7 @@ from .reference_workflow_store import _CAPABILITIES, ReferenceOffer
 from .snapshot_packet import _MAX_BYTES, _MAX_OBJECTS, SnapshotPacket
 
 _OFFER_MAGIC = b"YEOKCHAM-REFERENCE-OFFER\n\x01"
+_COMPACT_OFFER_MAGIC = b"YEOKCHAM-REFERENCE-OFFER\n\x02"
 _BOOTSTRAP_MAGIC = b"YEOKCHAM-REFERENCE-BOOTSTRAP\n\x01"
 _HEADER_LIMIT = 2 * 1024 * 1024 + 1024
 MAX_TRANSFER = _MAX_BYTES + _HEADER_LIMIT + _MAX_OBJECTS * 36 + 64
@@ -57,8 +58,9 @@ def _packet(stream: BinaryIO, state: codec.Value, count: codec.Value) -> Snapsho
 
 
 def read_offer_stream(stream: BinaryIO) -> ReferenceOffer:
+    magic = _exact(stream, len(_OFFER_MAGIC))
     require(
-        _exact(stream, len(_OFFER_MAGIC)) == _OFFER_MAGIC,
+        magic in (_OFFER_MAGIC, _COMPACT_OFFER_MAGIC),
         Code.UNSUPPORTED,
         "reference offer framing",
     )
@@ -76,7 +78,12 @@ def read_offer_stream(stream: BinaryIO) -> ReferenceOffer:
     )
     require(type(candidate) is bytes, Code.INVALID_ENCODING, "reference offer header")
     assert isinstance(candidate, bytes)
-    return ReferenceOffer(_CAPABILITIES, candidate, _packet(stream, state, count))
+    return ReferenceOffer(
+        _CAPABILITIES,
+        candidate,
+        _packet(stream, state, count),
+        compact=magic == _COMPACT_OFFER_MAGIC,
+    )
 
 
 def read_bootstrap_stream(stream: BinaryIO) -> ReferenceBootstrap:
@@ -225,7 +232,7 @@ def write_offer(path: Path, offer: ReferenceOffer) -> None:
     )
     _write_artifact(
         path,
-        magic=_OFFER_MAGIC,
+        magic=_COMPACT_OFFER_MAGIC if offer.compact else _OFFER_MAGIC,
         fields=[offer.capabilities, offer.candidate],
         packet=offer.packet,
         same=lambda parent: read_offer(Path(path.name), parent=parent) == offer,

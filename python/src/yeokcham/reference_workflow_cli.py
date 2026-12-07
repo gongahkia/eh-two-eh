@@ -228,7 +228,9 @@ def configure[P: argparse.ArgumentParser](
         invite.add_argument(
             "--signer-socket", required=True, type=Path, help=_SOCKET_HELP
         )
-        invite.set_defaults(history=True, incremental=True, bootstrap=False)
+        invite.set_defaults(
+            history=True, incremental=True, bootstrap=False, compact=False
+        )
         share = commands.add_parser(
             "share", help="publish selected paths from one private Save"
         )
@@ -276,6 +278,12 @@ def configure[P: argparse.ArgumentParser](
         publish.add_argument("--limit", type=int, default=1000)
         publish.add_argument("--after-path-hex", type=diff_cursor, default=())
         publish.set_defaults(space=None)
+        for exporter in (share, publish):
+            exporter.add_argument(
+                "--compact",
+                action="store_true",
+                help="omit objects from the exact publication base in --offer FILE",
+            )
         preview = commands.add_parser(
             "preview", help="inspect selected revisions before accepting them"
         )
@@ -363,6 +371,11 @@ def configure[P: argparse.ArgumentParser](
     )
     mode.add_argument(
         "--history", action="store_true", help="offer the verified accepted history"
+    )
+    mode.add_argument(
+        "--compact",
+        action="store_true",
+        help="offer only revision objects absent from its exact publication base",
     )
     offer.add_argument(
         "--incremental",
@@ -585,16 +598,21 @@ def _provider(args: argparse.Namespace) -> ExternalEd25519Signer:
 
 
 def _published_receipt(
-    store: ReferenceWorkflowStore, candidate: SignedCandidate, offer: Path | None
+    store: ReferenceWorkflowStore,
+    candidate: SignedCandidate,
+    offer: Path | None,
+    *,
+    compact: bool,
 ) -> dict[str, object]:
     if offer is not None:
-        write_offer(offer, store.offer(candidate.identity))
+        write_offer(offer, store.offer(candidate.identity, compact=compact))
     return {
         "status": "Published",
         "record": candidate.identity.hex(),
         "state": candidate.intent.state.hex(),
         "basis": candidate.intent.basis.record.hex(),
         "offer": None if offer is None else str(offer),
+        **({"compact_offer": True} if compact else {}),
     }
 
 
@@ -605,6 +623,8 @@ def _publish_handoff(
 ) -> dict[str, object]:
     reference: PublicationReference = args.publication
     signing = args.signer_socket is not None
+    if args.compact and args.offer is None:
+        raise ValueError("--compact requires --offer FILE")
     if args.offer is not None and not signing:
         raise ValueError(
             "--offer requires --signer-socket to publish the prepared revision"
@@ -636,7 +656,7 @@ def _publish_handoff(
             ssh_agent_signer(args.signer_socket, intent.author),
             expected=reference.intent_digest,
         )
-        return _published_receipt(store, signed, args.offer)
+        return _published_receipt(store, signed, args.offer, compact=args.compact)
 
 
 def _receive(
@@ -1379,6 +1399,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                 "state": basis.state.hex(),
             }
         if args.command == "share":
+            if args.compact and args.offer is None:
+                raise ValueError("--compact requires --offer FILE")
             if not args.paths and not args.delete:
                 raise ValueError(
                     "share needs at least one selected path or explicit deletion"
@@ -1414,7 +1436,9 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             candidate = store.publish(
                 args.space, args.key, ssh_agent_signer(args.signer_socket, args.author)
             )
-            return _published_receipt(store, candidate, args.offer)
+            return _published_receipt(
+                store, candidate, args.offer, compact=args.compact
+            )
         if args.command == "workflow-reserve":
             return _reserve(store, args)
         if args.command == "workflow-publish":
@@ -1477,7 +1501,9 @@ def run(args: argparse.Namespace) -> dict[str, object]:
                     raise ValueError(
                         "offer signer options require --bootstrap or --history"
                     )
-                write_offer(args.destination, store.offer(args.record))
+                write_offer(
+                    args.destination, store.offer(args.record, compact=args.compact)
+                )
             return {"status": "Offered", "record": args.record.hex()}
         if args.command == "workflow-receive":
             return _receive(store, args)
