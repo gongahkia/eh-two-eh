@@ -64,9 +64,10 @@ Name a milestone with `label before-review 1` and look it up later with
 Starting `service-run` in a second
 terminal enables automatic private Saves for registered Spaces in this
 repository. It uses `XDG_RUNTIME_DIR` unless you specify `--runtime-dir`.
-Check that it reports Ready before relying on automatic Saves. Press Ctrl-C
-to stop a foreground run. It waits for an in-progress check to finish. Restart
-it to check for work changed while it was stopped.
+It prints one JSON event per line. Wait for `Ready` and look for `last_save`
+in subsequent `Checked` events. Run `status` or `history` in your project for
+a readable summary. Press Ctrl-C to stop the watcher after its current
+check. Restart it to check for work changed while it was stopped.
 
 `status` shows when the last automatic check ran and which private Save
 it matched. It also shows the login service state when systemd can verify

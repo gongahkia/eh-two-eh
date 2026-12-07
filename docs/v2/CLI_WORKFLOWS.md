@@ -527,7 +527,10 @@ yeokcham-v2 catch-up
 Progress goes to stderr and counts downloads and locally reused objects.
 If transfer stops, repeat the same receive or clone command. Yeokcham reuses
 verified objects retained by an earlier attempt. After receipt, `catch-up`
-shows the verified record available for review.
+shows the verified record available for review. To open that received
+version in a new directory from the same Store, run
+`yeokcham-v2 checkout RECORD NEW_DIRECTORY` with the full offered record ID.
+The original working files stay in place.
 
 ### Bring a checkout forward
 
