@@ -849,3 +849,49 @@ Use the operation and retained State returned by that command to recover a
 displaced working State as an ordinary Save. Pass `--operation OPERATION` and
 `--state STATE` to `backup recover`, then use the returned exact reference
 with `attach`.
+
+### Check capacity and rotate a backup
+
+Run `backup storage` from an attached checkout for available bytes, retained
+Saves, pending Saves, unfinished restore stages and current backup receipts.
+Pass `--destination DIRECTORY` to check the backup filesystem separately.
+The report lists recorded base dependencies and marks older unknown ones.
+
+```sh
+yeokcham-v2 backup storage --destination BACKUP_DIRECTORY
+yeokcham-v2 backup storage --scan
+```
+
+`--scan` verifies the complete retained closure before listing unreachable
+objects. A large history can take time. A missing rooted object blocks the
+scan and cleanup. Reported object sizes are logical sizes on disk before
+compression and filesystem accounting. Copy exact object IDs from the report.
+
+```sh
+yeokcham-v2 backup storage --quarantine OBJECT
+yeokcham-v2 backup storage --scan
+yeokcham-v2 backup storage --purge-quarantined OBJECT
+```
+
+Cleanup rechecks the current roots at each step. Quarantine moves the
+selected objects inside the Store and can be undone by publishing a Save
+that needs them. Purge removes the selected quarantined objects. Repeating
+the same command makes no additional changes. These operations preserve
+private Saves and objects still required by pending work or restore stages.
+
+To rotate a backup, create a newer full archive first. Use
+`backup track ARCHIVE --manifest MANIFEST --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY`
+to learn the base of older verified backups whose dependencies are unknown.
+The original Store receipt authenticates the recorded manifest.
+
+```sh
+yeokcham-v2 backup retire NEW_FULL_ARCHIVE --manifest NEW_MANIFEST \
+  --receipt-key RECEIPT_KEY --recovery-key OFFLINE_KEY --retire-manifest OLD_MANIFEST
+```
+
+Retirement verifies the replacement and checks that it covers every Save
+from the old archive. It refuses when an active request may still need the
+old archive. Resolve unknown dependencies first and retire dependent
+incrementals before their base. Retired manifests stop counting toward
+local coverage and can still be used for exact recovery. Archive directories
+stay in place. Dependencies held in other Stores remain with those operators.

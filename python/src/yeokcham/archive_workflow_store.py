@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
-from . import archive_limits, content
+from . import archive_lifecycle, archive_limits, content
 from . import archive_workflow_schema as schema
 from .archive_coverage import (
     ArchiveBase,
@@ -22,7 +22,7 @@ from .archive_coverage import (
 )
 from .archive_crypto import AccountId, ArchiveBlobKind, ArchiveEpochId, ArchiveScope
 from .archive_receipt import ArchiveCompletion, verify_completed_history_coverage
-from .errors import Code, require
+from .errors import Code, ContentError, require
 from .identities import (
     CaptureId,
     ContentId,
@@ -181,10 +181,33 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             Code.INVALID_CONTENT,
             "exact local archive scope and receipt key required",
         )
+        base_id = None if base_manifest is None else base_manifest.raw
 
-        def replay(prior: PreparedArchive) -> PreparedArchive:
+        def live_base(db: sqlite3.Connection) -> int | None:
+            if base_id is None:
+                return None
+            found = db.execute(
+                f"""SELECT r.generation FROM archive_request r
+                    JOIN archive_upload u USING(generation)
+                    JOIN {archive_lifecycle.active_receipts(db)} c USING(generation)
+                    WHERE u.manifest=? AND r.receipt_key=? AND r.account=?""",
+                (base_id, receipt_key, scope.account.raw),
+            ).fetchone()
+            if found is None:
+                raise ContentError(
+                    Code.UNAVAILABLE,
+                    "Backup base needs an active verified receipt in this Store. "
+                    "Use a full archive verified here with the same receipt key.",
+                )
+            generation = int(found[0])
+            archive_lifecycle.check_dependency(db, generation, None)
+            return generation
+
+        def replay(db: sqlite3.Connection, prior: PreparedArchive) -> PreparedArchive:
             if (prior.scope, prior.receipt_key) != (scope, receipt_key):
                 raise StoreError("RequestMismatch", "original archive key differs")
+            archive_lifecycle.require_active(db, prior.generation)
+            archive_lifecycle.check_dependency(db, prior.generation, base_id)
             store._seal()
             return prior
 
@@ -192,31 +215,18 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             with closing(sqlite3.connect(":memory:", autocommit=True)) as destination:
                 with store._connection(read_only=False) as source:
                     covered: set[SnapshotId] = set()
-                    if base_manifest is not None:
-                        base = source.execute(
-                            """SELECT r.generation FROM archive_request r
-                                JOIN archive_upload u USING(generation)
-                                JOIN archive_receipt c USING(generation)
-                                WHERE u.manifest=? AND r.receipt_key=? AND r.account=?""",
-                            (base_manifest.raw, receipt_key, scope.account.raw),
-                        ).fetchone()
-                        require(
-                            base is not None,
-                            Code.UNAVAILABLE,
-                            "Backup base has no completed verification in this Store. "
-                            "Use a full archive verified here with the same receipt key.",
-                        )
-                        assert base is not None
+                    base = live_base(source)
+                    if base is not None:
                         covered = {
                             SnapshotId(raw)
                             for (raw,) in source.execute(
                                 "SELECT snapshot FROM archive_save_pin WHERE generation=?",
-                                base,
+                                (base,),
                             )
                         }
                     prior = _load(source, store.repository, key)
                     if prior is not None:
-                        return replay(prior)
+                        return replay(source, prior)
                     # Bound the destination allocation before SQLite copies any pages.
                     page_count = source.execute("PRAGMA page_count").fetchone()[0]
                     page_size = source.execute("PRAGMA page_size").fetchone()[0]
@@ -244,9 +254,10 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             body = content.write_content((image,), put, expected_size=len(image))
             digest = MetadataDigest(hashlib.sha256(image).digest())
             with store._transaction("archive-prepare") as db:
+                live_base(db)
                 prior = _load(db, store.repository, key)
                 if prior is not None:
-                    return replay(prior)
+                    return replay(db, prior)
                 if len(saves) > archive_limits.LEGACY_SAVES:
                     _extend_archive_tables(db)
                 generation = db.execute(
@@ -277,6 +288,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                         for entry in saves
                     ],
                 )
+                archive_lifecycle.remember_dependency(db, generation, base_id)
             return PreparedArchive(
                 generation, scope, body, ArchiveHistory(digest, saves), receipt_key
             )
@@ -329,6 +341,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
             prior = _load(db, store.repository, key)
             require(prior is not None, Code.UNAVAILABLE, "archive request is missing")
             assert prior is not None
+            archive_lifecycle.require_active(db, prior.generation)
             row = db.execute(
                 "SELECT manifest FROM archive_upload WHERE generation=?",
                 (prior.generation,),
@@ -355,6 +368,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
     ) -> VerifiedHistoryCoverage:
         _key(key)
         store = self._metadata
+        base_id = None if base is None else base.manifest.raw
         with store._reader():
             with store._connection(read_only=False) as db:
                 prior = _load(db, store.repository, key)
@@ -362,6 +376,8 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                     prior is not None, Code.UNAVAILABLE, "archive request is missing"
                 )
                 assert prior is not None
+                archive_lifecycle.require_active(db, prior.generation)
+                archive_lifecycle.check_dependency(db, prior.generation, base_id)
                 row = db.execute(
                     """
                     SELECT u.manifest,r.signature,r.objects FROM archive_upload u
@@ -397,6 +413,7 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                 base=base,
             )
             with store._transaction("archive-complete") as db:
+                archive_lifecycle.require_active(db, prior.generation)
                 existing = db.execute(
                     "SELECT signature,objects FROM archive_receipt WHERE generation=?",
                     (prior.generation,),
@@ -412,4 +429,5 @@ class ArchiveWorkflowStore(ReferenceWorkflowStore):
                     raise StoreError(
                         "RequestMismatch", "archive receipt changed during readback"
                     )
+                archive_lifecycle.remember_dependency(db, prior.generation, base_id)
             return verified

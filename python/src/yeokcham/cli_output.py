@@ -66,6 +66,72 @@ def _rows(value: object) -> list[Fields]:
     return cast(list[Fields], value)
 
 
+def _storage_report(result: Fields, terminal: Terminal) -> Iterator[str]:
+    free = cast(int, result["available_bytes"])
+    yield f"Available on the private Store filesystem: {free:,} bytes."
+    if free == 0:
+        yield "Free space on the Store filesystem before making another Save or backup."
+    if "destination" in result:
+        yield from _identity("Backup destination", result["destination"], terminal)
+        destination_free = cast(int | None, result["destination_available_bytes"])
+        if destination_free is None:
+            yield "Backup destination is unavailable."
+        else:
+            yield f"Available on the backup destination: {destination_free:,} bytes."
+            if destination_free == 0:
+                yield "Free space on the backup destination or choose another destination."
+    yield f"Retained private Saves: {result['retained_saves']} across {result['spaces']} Spaces."
+    yield f"Saves without an active verified backup receipt: {result['saves_without_active_receipt']}."
+    yield f"Pending Saves: {result['pending_saves']}."
+    yield f"Active restores: {result['active_restores']}."
+    yield f"Unfinished staged restores: {result['unfinished_staged_restores']}."
+    yield f"Unfinished backups: {result['unfinished_backups']}."
+    if result["unfinished_staged_restores"]:
+        yield "Run status in the affected checkout for its recovery instructions."
+    for row in _rows(result["backup_requests"]):
+        yield f"Backup request #{row['generation']} · {row['state']} · {row['saves']} Saves"
+        if row["manifest"] is not None:
+            yield from _identity("Manifest", row["manifest"], terminal)
+        else:
+            yield from _identity("Request key (--key-hex)", row["key_hex"], terminal)
+        if row["base_manifest"] is not None:
+            yield from _identity("Required full base", row["base_manifest"], terminal)
+        elif not row["dependency_known"]:
+            yield "Dependency unknown. Resume this request or use backup track."
+        if row["depending_requests"]:
+            yield f"  Active backup requests depending on this archive: {row['depending_requests']}."
+        if row["replacement_generation"] is not None:
+            yield f"  Replaced by backup request #{row['replacement_generation']}."
+    if result["next_before"] is not None:
+        yield f"Use --before {result['next_before']} to see earlier requests."
+    if result["backup_requests"]:
+        yield "Coverage and dependencies shown here come from this Store's records."
+    scan = cast(dict[str, Fields] | None, result["object_scan"])
+    if scan is None:
+        if "scan_blocked" in result:
+            yield from terminal.wrap(
+                "Object scan blocked. " + _safe(result["scan_blocked"])
+            )
+        else:
+            yield "Use backup storage --scan to check the retained object closure."
+        return
+    for key, label, action in (
+        ("unreachable", "Unrooted objects", "--quarantine"),
+        ("quarantined", "Quarantined objects", "--purge-quarantined"),
+    ):
+        entry = scan[key]
+        size = cast(int, entry["logical_bytes"])
+        yield f"{label}: {entry['count']} ({size:,} logical bytes)."
+        for identity in cast(list[str], entry["ids"]):
+            yield from _identity("Object", identity, terminal)
+        if entry["ids"]:
+            yield f"Use backup storage {action} OBJECT with exact IDs."
+        if entry["next_after"]:
+            yield from _identity(
+                "Continue scan (--after-object)", entry["next_after"], terminal
+            )
+
+
 def _archive_inventory(result: Fields, terminal: Terminal) -> Iterator[str]:
     yield "Archive receipt, manifest and metadata verified."
     yield "Recovery reads and verifies the archived file contents."
@@ -978,6 +1044,42 @@ def human(
             yield from _identity("User service", result["service"], terminal)
         case "backup" if result["status"] == "ArchiveInventory":
             yield from _archive_inventory(result, terminal)
+        case "backup" if result["status"] == "StorageReport":
+            yield from _storage_report(result, terminal)
+        case "backup" if result["status"] == "StorageCleanup":
+            changed = cast(list[str], result["objects"])
+            action = "Purged" if result["action"] == "purge" else "Quarantined"
+            yield f"{action} {len(changed)} of {result['selected']} selected objects."
+            free = cast(int, result["available_bytes"])
+            yield f"Available on the private Store filesystem: {free:,} bytes."
+            for identity in changed:
+                yield from _identity("Object", identity, terminal)
+            if changed and result["action"] == "quarantine":
+                yield "Use backup storage --purge-quarantined OBJECT to free space."
+        case "backup" if result["status"] == "ArchiveTracked":
+            yield (
+                "Recorded archive dependency."
+                if result["recorded"]
+                else "Archive dependency already recorded."
+            )
+            yield from _identity("Manifest", result["manifest"], terminal)
+            if result["base_manifest"] is not None:
+                yield from _identity(
+                    "Required full base", result["base_manifest"], terminal
+                )
+            else:
+                yield "This archive has no base dependency."
+        case "backup" if result["status"] == "ArchiveRetired":
+            yield (
+                "Retired backup locally."
+                if result["recorded"]
+                else "Backup already retired locally."
+            )
+            yield from _identity("Retired manifest", result["manifest"], terminal)
+            yield from _identity(
+                "Replacement manifest", result["replacement_manifest"], terminal
+            )
+            yield "Archive files stay in place."
         case "backup" if result["status"] == "BackupPlan":
             yield f"Planned archive includes {result['save_count']} retained private Saves."
             yield f"Saves without a recorded verified backup: {result['unprotected']}."
@@ -1032,7 +1134,7 @@ def human(
                     yield from _identity(
                         "Request manifest", request["manifest"], terminal
                     )
-                if request["state"] != "Verified":
+                if request["state"] not in ("Verified", "Retired"):
                     yield from terminal.wrap(
                         "Retry backup create with the original archive and recovery key paths and this request key."
                     )
@@ -1051,7 +1153,7 @@ def human(
                             previous["manifest"],
                             terminal,
                         )
-                    if request is None or request["state"] == "Verified":
+                    if request is None or request["state"] in ("Verified", "Retired"):
                         yield "Use backup create with a fresh request key to cover this Save."
             if previous is not None:
                 yield "Archive availability was last checked when its receipt was recorded."

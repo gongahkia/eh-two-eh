@@ -26,6 +26,8 @@ _PREFIX = ".quarantine-"
 class ReclamationPlan:
     unreachable: tuple[StoredObjectId, ...]
     quarantined: tuple[StoredObjectId, ...]
+    unreachable_bytes: int
+    quarantined_bytes: int
 
 
 @contextmanager
@@ -79,6 +81,7 @@ def plan_reclamation(store: DetachedStore) -> ReclamationPlan:
     ):
         orphaned: list[StoredObjectId] = []
         quarantined: list[StoredObjectId] = []
+        unreachable_bytes = quarantined_bytes = 0
         for count, entry in enumerate(entries, 1):
             require(count <= _LIMIT, Code.RESOURCE_LIMIT, "reclamation directory limit")
             name = entry.name.removeprefix(_PREFIX)
@@ -89,11 +92,18 @@ def plan_reclamation(store: DetachedStore) -> ReclamationPlan:
             except ValueError:
                 continue
             if identity not in marked and identity.hex() == name:
-                target = orphaned if entry.name == name else quarantined
-                target.append(identity)
+                size = entry.stat(follow_symlinks=False).st_size
+                if entry.name == name:
+                    orphaned.append(identity)
+                    unreachable_bytes += size
+                else:
+                    quarantined.append(identity)
+                    quarantined_bytes += size
         return ReclamationPlan(
             tuple(sorted(orphaned, key=lambda item: item.raw)),
             tuple(sorted(quarantined, key=lambda item: item.raw)),
+            unreachable_bytes,
+            quarantined_bytes,
         )
 
 

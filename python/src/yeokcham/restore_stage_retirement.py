@@ -8,7 +8,7 @@ from typing import Literal
 
 from . import _attachment_linux as native
 from . import _observation_linux as linux
-from . import codec
+from . import archive_lifecycle, codec
 from . import observation as obs
 from .archive_coverage import ArchiveBase, CiphertextId, _verified_objects
 from .archive_image import archive_image
@@ -55,6 +55,7 @@ def _read_backup(
         prior = _load(db, metadata.repository, key)
         require(prior is not None, Code.UNAVAILABLE, "archive request is missing")
         assert prior is not None
+        archive_lifecycle.require_active(db, prior.generation)
         receipt = db.execute(
             """SELECT u.manifest,r.signature,r.objects FROM archive_upload u
                JOIN archive_receipt r USING(generation) WHERE u.generation=?""",
@@ -200,6 +201,10 @@ def retire_restore_stage(
     metadata = store._metadata
     with metadata._writer(space):
         with metadata._connection(read_only=False) as db:
+            (archive_generation,) = db.execute(
+                "SELECT generation FROM archive_request WHERE key=?", (archive_key,)
+            ).fetchone()
+            archive_lifecycle.require_active(db, archive_generation)
             metadata._require_unowned(db, space)
             context = _required(metadata, db, space, key)
             if context.operation.progress.action is not OperationAction.COMPLETE:

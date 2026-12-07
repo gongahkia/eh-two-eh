@@ -4,7 +4,12 @@ import sqlite3
 from contextlib import closing
 from functools import cache
 
-from . import archive_limits, detached_schema, reference_workflow_schema
+from . import (
+    archive_lifecycle,
+    archive_limits,
+    detached_schema,
+    reference_workflow_schema,
+)
 from .private_schema import schema_rows
 
 PROFILE = "attached-archive-workflow-v1"
@@ -89,6 +94,7 @@ def segmented_row(name: str, sql: str) -> str:
 def base_schema(
     rows: tuple[tuple[str, str, str, str], ...],
 ) -> tuple[tuple[str, str, str, str], ...]:
+    rows = archive_lifecycle.base_schema(rows)
     result = []
     expanded = 0
     for kind, name, table, sql in rows:

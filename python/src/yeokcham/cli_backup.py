@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
 
-from . import archive_limits, cli_context, codec
+from . import archive_lifecycle, archive_limits, cli_context, codec
 from .archive_artifact import ArchiveArtifact, open_archive, write_archive
 from .archive_coverage import (
     ArchiveBase,
@@ -112,6 +112,27 @@ def configure(parser: argparse.ArgumentParser) -> None:
     plan = operations.add_parser(
         "plan", help="preview current backup coverage, work and archive limits"
     )
+    from . import cli_storage
+
+    cli_storage.configure(
+        operations.add_parser(
+            "storage", help="inspect capacity, backup dependencies and unrooted objects"
+        )
+    )
+    track = operations.add_parser(
+        "track", help="record the exact dependency of a verified older archive"
+    )
+    retire = operations.add_parser(
+        "retire",
+        help="replace a local archive receipt with a newer verified full backup",
+    )
+    retire.add_argument(
+        "--retire-manifest",
+        type=CiphertextId.from_hex,
+        required=True,
+        metavar="OLD",
+        help="exact manifest to retire from this Store's active backup coverage",
+    )
     plan.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     status.add_argument(
         "--space",
@@ -135,14 +156,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     status_keys.add_argument("--key-hex", dest="backup_request", type=bytes.fromhex)
     status.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    for operation in (create, recover, inventory, purge):
+    for operation in (create, recover, inventory, purge, track, retire):
         operation.add_argument("archive", type=Path)
-        operation.add_argument(
-            "--base",
-            type=Path,
-            metavar="FULL_ARCHIVE",
-            help="full archive required by an incremental backup",
-        )
+        if operation not in (track, retire):
+            operation.add_argument(
+                "--base",
+                type=Path,
+                metavar="FULL_ARCHIVE",
+                help="full archive required by an incremental backup",
+            )
         operation.add_argument("--recovery-key", type=Path, required=True)
         operation.add_argument(
             "--receipt-key",
@@ -184,7 +206,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         metavar="MANIFEST",
         help="independently recorded manifest of the verified full --base archive",
     )
-    for operation in (recover, inventory, purge):
+    for operation in (recover, inventory, purge, track, retire):
         operation.add_argument(
             "--manifest",
             type=CiphertextId.from_hex,
@@ -382,10 +404,16 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
                 """,
                 (args.space.raw, args.backup_request, args.backup_request),
             ).fetchone()
+            retired = (
+                None
+                if request is None
+                else archive_lifecycle.replacement_for(db, request[1])
+            )
+            active = archive_lifecycle.active_receipts(db)
             previous = db.execute(
-                """
+                f"""
                 SELECT p.seq,p.snapshot,u.manifest FROM archive_save_pin p
-                  JOIN archive_receipt c USING(generation) JOIN archive_upload u USING(generation)
+                  JOIN {active} c USING(generation) JOIN archive_upload u USING(generation)
                  WHERE p.space=? ORDER BY p.generation DESC,p.seq DESC LIMIT 1
                 """,
                 (args.space.raw,),
@@ -394,8 +422,8 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
                 None
                 if current is None
                 else db.execute(
-                    """
-                SELECT u.manifest FROM archive_save_pin p JOIN archive_receipt c USING(generation)
+                    f"""
+                SELECT u.manifest FROM archive_save_pin p JOIN {active} c USING(generation)
                   JOIN archive_upload u USING(generation)
                  WHERE p.space=? AND p.seq=? AND p.snapshot=? ORDER BY p.generation DESC LIMIT 1
                 """,
@@ -419,7 +447,9 @@ def _status(args: argparse.Namespace) -> dict[str, object]:
     if request is not None:
         key, generation, manifest, completed, saved = request
         result["request"] = {
-            "state": "Verified"
+            "state": "Retired"
+            if retired is not None
+            else "Verified"
             if completed
             else "UploadRecorded"
             if manifest is not None
@@ -587,8 +617,9 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
         metadata = reader._metadata
         with metadata._reader(), metadata._connection() as db:
             counts = db.execute(
-                """SELECT count(*),coalesce(sum(NOT EXISTS (
-                       SELECT 1 FROM archive_save_pin p JOIN archive_receipt r USING(generation)
+                f"""SELECT count(*),coalesce(sum(NOT EXISTS (
+                       SELECT 1 FROM archive_save_pin p
+                         JOIN {archive_lifecycle.active_receipts(db)} r USING(generation)
                        WHERE (p.space,p.seq,p.snapshot)=(s.space,s.seq,s.snapshot)
                    )),0) FROM save s"""
             ).fetchone()
@@ -974,6 +1005,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         return _status(args)
     if args.backup_mode == "plan":
         return _plan(args)
+    if args.backup_mode == "storage":
+        from . import cli_storage
+
+        return cli_storage.inspect(args)
     archive, key = _paths(args)
     if args.backup_mode == "create":
         with _open_base(
@@ -991,6 +1026,12 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         readback = _readback(
             artifact, manifest=args.manifest, receipt_key=args.receipt_key, key_path=key
         )
+        if args.backup_mode in ("track", "retire"):
+            from . import cli_storage
+
+            return cli_storage.maintain_archive(
+                args, artifact, readback.catalog, readback.epoch_key
+            )
         manifest = readback.catalog.base_manifest
         if args.base is not None and manifest is None:
             raise ValueError("this archive has no backup base")

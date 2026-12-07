@@ -1652,7 +1652,8 @@ def _bind_context(args: argparse.Namespace) -> None:
     else:
         context = cli_context.discover(
             Path.cwd(),
-            allow_recovery=args.command.startswith(
+            allow_recovery=(args.command == "backup" and args.backup_mode == "storage")
+            or args.command.startswith(
                 (
                     "rebind-",
                     "restore-recovery-",
