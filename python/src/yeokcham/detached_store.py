@@ -865,6 +865,13 @@ class DetachedStore:
         self, space: WorkspaceId, *, after: int = -1, limit: int = 1000
     ) -> tuple[Capture, ...]:
         _workspace_id(space)
+        self._history_bounds(after, limit)
+        with self._reader(), self._connection() as connection:
+            self._state(connection, space)
+            return self._history(connection, space, after, limit)
+
+    @staticmethod
+    def _history_bounds(after: int, limit: int) -> None:
         if (
             type(after) is not int
             or not -1 <= after < MAX_SEQUENCE
@@ -872,19 +879,22 @@ class DetachedStore:
             or not 1 <= limit <= 10000
         ):
             raise ValueError("history pagination bounds")
-        with self._reader(), self._connection() as connection:
-            self._state(connection, space)
-            return tuple(
-                Capture(
-                    CaptureId(space, seq),
-                    None if parent is None else CaptureId(space, parent),
-                    SnapshotId(raw),
-                )
-                for seq, parent, raw in connection.execute(
-                    "SELECT seq,parent,snapshot FROM save WHERE space=? AND seq>? ORDER BY seq LIMIT ?",
-                    (space.raw, after, limit),
-                )
+
+    @staticmethod
+    def _history(
+        connection: sqlite3.Connection, space: WorkspaceId, after: int, limit: int
+    ) -> tuple[Capture, ...]:
+        return tuple(
+            Capture(
+                CaptureId(space, seq),
+                None if parent is None else CaptureId(space, parent),
+                SnapshotId(raw),
             )
+            for seq, parent, raw in connection.execute(
+                "SELECT seq,parent,snapshot FROM save WHERE space=? AND seq>? ORDER BY seq LIMIT ?",
+                (space.raw, after, limit),
+            )
+        )
 
     def read_snapshot(
         self, capture: CaptureId, *, max_file_bytes: int = 0

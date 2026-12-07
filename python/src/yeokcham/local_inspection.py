@@ -15,9 +15,10 @@ from .managed_capture import ManagedCaptureReader, _managed, status_fields
 from .managed_rebind import ManagedRebindReader, _capture_binding
 from .object_files import StoreError
 from .observation import ObservationRefused, Resolver
-from .private_store import MAX_SEQUENCE
+from .private_store import MAX_SEQUENCE, Capture
 from .reference_workflow_store import ReferenceWorkflowReader
 from .restore_operation_store import _lookup_operation
+from .save_reference import _references
 
 Fields = dict[str, object]
 
@@ -68,39 +69,60 @@ def space_status(
     live: bool = False,
 ) -> Fields:
     metadata = reader._metadata
-    with metadata._reader(), metadata._connection() as db:
-        state = metadata._state(db, space)
-        cursor = None if state.cursor is None else metadata._capture(db, state.cursor)
-        attachment = metadata._claim_evidence(db, space)
-        owner = db.execute(
-            """SELECT a.operation,p.key FROM restore_active_owner a
-               JOIN restore_operation o ON o.id=a.operation
-               JOIN restore_plan_intent p ON p.id=o.intent WHERE a.space=?""",
-            (space.raw,),
-        ).fetchone()
-        active = (
-            None if owner is None else _lookup_operation(metadata, db, space, owner[1])
-        )
-        if owner is not None and (active is None or active.identity.raw != owner[0]):
-            raise StoreError(
-                "InvalidStore", "active restore identity differs from its intent"
+    with metadata._reader():
+        with metadata._connection() as db:
+            result, state, cursor, attachment = _recorded_status(
+                reader, db, space, detailed=detailed, live=live
             )
-        managed = (
-            _managed(metadata, db, space)
-            if isinstance(reader, ManagedCaptureReader)
-            else None
+        if live and cursor is not None and result["restore"] is None:
+            try:
+                observed = _working_comparison(reader, state, cursor, attachment)
+            except StoreError as error:
+                if error.code not in ("RecoveryRequired", "Stale"):
+                    raise
+                result["working_reason"] = str(error)
+            else:
+                result["working_state"] = (
+                    "clean" if observed["matches_save"] else "modified"
+                )
+    return result
+
+
+def _recorded_status(
+    reader: CopyOutRecoveryReader,
+    db: sqlite3.Connection,
+    space: WorkspaceId,
+    *,
+    detailed: bool,
+    live: bool,
+) -> tuple[Fields, SpaceState, Capture | None, AttachmentEvidence | None]:
+    metadata = reader._metadata
+    db.execute("BEGIN")
+    state = metadata._state(db, space)
+    cursor = None if state.cursor is None else metadata._capture(db, state.cursor)
+    attachment = metadata._claim_evidence(db, space)
+    rebound = (
+        _capture_binding(db, attachment)
+        if isinstance(reader, ManagedRebindReader) and (detailed or live)
+        else attachment
+    )
+    owner = db.execute(
+        """SELECT a.operation,p.key FROM restore_active_owner a
+           JOIN restore_operation o ON o.id=a.operation
+           JOIN restore_plan_intent p ON p.id=o.intent WHERE a.space=?""",
+        (space.raw,),
+    ).fetchone()
+    active = None if owner is None else _lookup_operation(metadata, db, space, owner[1])
+    if owner is not None and (active is None or active.identity.raw != owner[0]):
+        raise StoreError(
+            "InvalidStore", "active restore identity differs from its intent"
         )
-        pending = (
-            db.execute(
-                """SELECT count(*) FROM save_request
-                   WHERE space=? AND state='pending' AND expected_version=?""",
-                (space.raw, state.version),
-            ).fetchone()[0]
-            if detailed
-            else 0
-        )
-    if detailed and attachment is not None and isinstance(reader, ManagedRebindReader):
-        attachment = reader.inspect_capture_attachment(space)
+    managed = (
+        _managed(metadata, db, space)
+        if isinstance(reader, ManagedCaptureReader)
+        else None
+    )
+    attachment = rebound if detailed else attachment
     placement = native.Placement.NO_CLAIM
     path = None
     if attachment is not None:
@@ -138,24 +160,17 @@ def space_status(
             "target_save": active.plan.intent.target.sequence,
         },
     }
-    if live and cursor is not None and active is None:
-        try:
-            observed = _working_comparison(reader, space, state.version)
-        except StoreError as error:
-            if error.code not in ("RecoveryRequired", "Stale"):
-                raise
-            result["working_reason"] = str(error)
-        else:
-            result["working_state"] = (
-                "clean" if observed["matches_save"] else "modified"
-            )
     if detailed:
         result["working_check"] = "live" if live else "recorded"
-        result["pending_saves"] = pending
+        result["pending_saves"] = db.execute(
+            """SELECT count(*) FROM save_request
+               WHERE space=? AND state='pending' AND expected_version=?""",
+            (space.raw, state.version),
+        ).fetchone()[0]
         result["accepted"] = None
         if isinstance(reader, ReferenceWorkflowReader):
             try:
-                accepted = reader.peer_status(space)
+                accepted = reader._peer_status(db, space)
             except ContentError as error:
                 if error.code is not Code.UNAVAILABLE:
                     raise
@@ -167,7 +182,38 @@ def space_status(
                 }
                 if accepted.checkout_basis is not None:
                     result["checkout_base"] = accepted.checkout_basis.record.hex()
-    return result
+    return result, state, cursor, rebound
+
+
+def save_history(
+    reader: CopyOutRecoveryReader,
+    space: WorkspaceId,
+    after: int,
+    limit: int,
+    *,
+    detailed: bool,
+) -> Fields:
+    metadata = reader._metadata
+    metadata._history_bounds(after, limit)
+    with metadata._reader(), metadata._connection() as db:
+        state = metadata._state(db, space)
+        history: Fields = {
+            "space": space.hex(),
+            "cursor": None if state.cursor is None else state.cursor.sequence,
+            "saves": [
+                {
+                    "save": item.identity.sequence,
+                    "parent": None if item.parent is None else item.parent.sequence,
+                    "state": item.snapshot.hex(),
+                }
+                for item in metadata._history(db, space, after, limit)
+            ],
+        }
+        if detailed and state.cursor is not None:
+            saved, base = _references(metadata, db, state.cursor)
+            history["reference"] = str(saved)
+            history["base"] = None if base is None else str(base)
+    return history
 
 
 def verify_history(
@@ -360,82 +406,85 @@ def _working_position(
 
 def _working_comparison(
     reader: CopyOutRecoveryReader,
-    space: WorkspaceId,
-    version: int,
+    state: SpaceState,
+    saved: Capture,
+    attachment: AttachmentEvidence | None,
     *,
     limit: int = 0,
     after_path: tuple[bytes, ...] = (),
 ) -> Fields:
+    """Compare files under the caller's publication lease, then read fresh metadata."""
     if not isinstance(reader, ManagedCaptureReader):
         raise StoreError("RecoveryRequired", "working comparison needs a managed Space")
     metadata = reader._metadata
-    with metadata._reader():
-        with metadata._connection() as db:
-            state = _working_position(reader, db, space)
-            if state.cursor is None:
-                raise StoreError("RecoveryRequired", "this Space has no current Save")
-            saved = metadata._capture(db, state.cursor)
-        attachment = reader.inspect_capture_attachment(space)
-        if (
-            attachment is None
-            or attachment.phase is not RecordedPhase.ACTIVATION
-            or attachment.seal is None
-        ):
-            raise StoreError(
-                "RecoveryRequired", "working comparison needs an active attachment"
+    space = state.workspace
+    if (
+        attachment is None
+        or attachment.phase is not RecordedPhase.ACTIVATION
+        or attachment.seal is None
+    ):
+        raise StoreError(
+            "RecoveryRequired", "working comparison needs an active attachment"
+        )
+    with observe_attached(
+        attachment.claim,
+        attachment.seal,
+        limits=metadata._capture_export_limits,
+        protected=metadata._protected_directories(),
+        use_ignore_rules=True,
+        _verify_detached=bool(limit),
+        _retain_frames=bool(limit),
+    ) as observed:
+        if isinstance(observed, ObservationRefused):
+            raise StoreError("RecoveryRequired", observed.describe())
+        same = saved.snapshot == observed.snapshot
+        result: Fields = {"matches_save": same}
+        if limit:
+            result.update(
+                {
+                    "from": {
+                        "space": space.hex(),
+                        "save": saved.identity.sequence,
+                        "state": saved.snapshot.hex(),
+                    },
+                    "to": {
+                        "space": space.hex(),
+                        "working": True,
+                        "state": observed.snapshot.hex(),
+                    },
+                    "changes": [],
+                    "next_after_path_hex": None,
+                }
             )
-        with observe_attached(
-            attachment.claim,
-            attachment.seal,
-            limits=metadata._capture_export_limits,
-            protected=metadata._protected_directories(),
-            use_ignore_rules=True,
-            _verify_detached=bool(limit),
-            _retain_frames=bool(limit),
-        ) as observed:
-            if isinstance(observed, ObservationRefused):
-                raise StoreError("RecoveryRequired", observed.describe())
-            same = saved.snapshot == observed.snapshot
-            result: Fields = {"matches_save": same}
-            if limit:
+            if not same:
                 result.update(
-                    {
-                        "from": {
-                            "space": space.hex(),
-                            "save": saved.identity.sequence,
-                            "state": saved.snapshot.hex(),
-                        },
-                        "to": {
-                            "space": space.hex(),
-                            "working": True,
-                            "state": observed.snapshot.hex(),
-                        },
-                        "changes": [],
-                        "next_after_path_hex": None,
-                    }
-                )
-                if not same:
-                    result.update(
-                        compare_observed_states(
-                            reader,
-                            saved.snapshot,
-                            observed.snapshot,
-                            observed.resolve,
-                            limit,
-                            after_path,
-                        )
+                    compare_observed_states(
+                        reader,
+                        saved.snapshot,
+                        observed.snapshot,
+                        observed.resolve,
+                        limit,
+                        after_path,
                     )
-        with metadata._connection() as db:
-            current = _working_position(reader, db, space)
-        if (
-            current != state
-            or state.version != version
-            or reader.inspect_capture_attachment(space) != attachment
-        ):
+                )
+    with metadata._connection() as db:
+        current = _working_position(reader, db, space)
+        if current != state or _comparison_attachment(reader, db, space) != attachment:
             raise StoreError(
                 "Stale", "the current Save or attachment changed during inspection"
             )
     return result
+
+
+def _comparison_attachment(
+    reader: ManagedCaptureReader, db: sqlite3.Connection, space: WorkspaceId
+) -> AttachmentEvidence | None:
+    evidence = reader._metadata._claim_evidence(db, space)
+    return (
+        _capture_binding(db, evidence)
+        if isinstance(reader, ManagedRebindReader)
+        else evidence
+    )
 
 
 def compare_working(
@@ -446,13 +495,19 @@ def compare_working(
 ) -> Fields:
     if not 1 <= limit <= 1000:
         raise ValueError("diff page requires a limit of 1..1000")
-    return _working_comparison(
-        reader,
-        space,
-        reader.workspace(space).version,
-        limit=limit,
-        after_path=after_path,
-    )
+    if not isinstance(reader, ManagedCaptureReader):
+        raise StoreError("RecoveryRequired", "working comparison needs a managed Space")
+    metadata = reader._metadata
+    with metadata._reader():
+        with metadata._connection() as db:
+            state = _working_position(reader, db, space)
+            if state.cursor is None:
+                raise StoreError("RecoveryRequired", "this Space has no current Save")
+            saved = metadata._capture(db, state.cursor)
+            attachment = _comparison_attachment(reader, db, space)
+        return _working_comparison(
+            reader, state, saved, attachment, limit=limit, after_path=after_path
+        )
 
 
 def diff_cursor(raw: str) -> tuple[bytes, ...]:

@@ -90,14 +90,20 @@ def references(
     reader: "CopyOutRecoveryReader", capture: CaptureId
 ) -> tuple[SaveReference, SaveReference | None]:
     metadata = reader._metadata
-    repository = metadata.repository
     with metadata._reader(), metadata._connection() as db:
         db.execute("BEGIN")
-        saved = metadata._capture(db, capture)
-        base = fork_origin(metadata, db, capture.workspace)
-        if base is None and capture.sequence > 0:
-            first = metadata._capture(db, CaptureId(capture.workspace, 0))
-            base = SaveReference(repository, first.identity, first.snapshot)
+        return _references(metadata, db, capture)
+
+
+def _references(
+    metadata: "DetachedStore", db: sqlite3.Connection, capture: CaptureId
+) -> tuple[SaveReference, SaveReference | None]:
+    repository = metadata.repository
+    saved = metadata._capture(db, capture)
+    base = fork_origin(metadata, db, capture.workspace)
+    if base is None and capture.sequence > 0:
+        first = metadata._capture(db, CaptureId(capture.workspace, 0))
+        base = SaveReference(repository, first.identity, first.snapshot)
     return SaveReference(repository, capture, saved.snapshot), base
 
 

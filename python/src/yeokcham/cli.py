@@ -43,6 +43,7 @@ from .local_inspection import (
     compare_working,
     diff_cursor,
     list_spaces,
+    save_history,
     space_status,
     verify_history,
 )
@@ -1026,22 +1027,9 @@ def _read(reader: CopyOutRecoveryReader, args: argparse.Namespace) -> JsonLine:
             return path_history(reader, space, args.path, args.before, args.limit)
         if args.before is not None:
             raise ValueError("--before requires --path")
-        state = reader.workspace(space)
-        history: JsonLine = {
-            "space": space.hex(),
-            "cursor": None if state.cursor is None else state.cursor.sequence,
-            "saves": [
-                {
-                    "save": item.identity.sequence,
-                    "parent": None if item.parent is None else item.parent.sequence,
-                    "state": item.snapshot.hex(),
-                }
-                for item in reader.history(space, after=args.after, limit=args.limit)
-            ],
-        }
-        if args.detailed and state.cursor is not None:
-            history.update(_reference_fields(reader, state.cursor))
-        return history
+        return save_history(
+            reader, space, args.after, args.limit, detailed=args.detailed
+        )
     if args.command == "label":
         if args.name is None:
             return labels(reader, args.store, after=args.after, limit=args.limit)
@@ -1617,7 +1605,7 @@ def main(argv: list[str] | None = None) -> int:
             ) as reader:
                 result.update(_reference_fields(reader, CaptureId(context.space, 0)))
         elif not explicit and (
-            args.command == "status"
+            args.command in ("status", "history", "history-verify", "space-list")
             or (args.command == "diff" and not _reference_diff(args))
         ):
             with cli_context.open_context(

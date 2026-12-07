@@ -167,12 +167,18 @@ class ReferenceWorkflowReader(ReboundRestoreReader):
         store = self._metadata
         with store._reader(), store._connection() as db:
             db.execute("BEGIN")
-            current = _accepted(db, store.repository)
-            return PeerStatus(
-                current,
-                head_set(db, current.record, peer=store._peer_history),
-                None if space is None else _checkout_basis(db, store, space),
-            )
+            return self._peer_status(db, space)
+
+    def _peer_status(
+        self, db: sqlite3.Connection, space: WorkspaceId | None
+    ) -> PeerStatus:
+        store = self._metadata
+        current = _accepted(db, store.repository)
+        return PeerStatus(
+            current,
+            head_set(db, current.record, peer=store._peer_history),
+            None if space is None else _checkout_basis(db, store, space),
+        )
 
     def preview_selection(
         self,

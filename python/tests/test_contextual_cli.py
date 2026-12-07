@@ -5,8 +5,12 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 
 import pytest
+from yeokcham import local_inspection
+from yeokcham.attachment_reader import _AttachmentMetadata
+from yeokcham.cli import main
 
 
 def invoke(path, state, *arguments, code=0):
@@ -181,6 +185,59 @@ def test_read_working_edits_without_saving(tmp_path):
         == page["to"]["state"]
         != initial["state"]
     )
+
+
+def test_contextual_reads_share_metadata_and_live_status_rechecks_after_scan(
+    tmp_path, monkeypatch, capsys
+):
+    work, nested, state = project(tmp_path)
+    initial = result(work, state, "init")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.chdir(nested)
+    inspect_image = _AttachmentMetadata._inspect_image
+    images = 0
+
+    def count_image(metadata, **kwargs):
+        nonlocal images
+        images += 1
+        return inspect_image(metadata, **kwargs)
+
+    monkeypatch.setattr(_AttachmentMetadata, "_inspect_image", count_image)
+
+    def read(*arguments, expected_images):
+        nonlocal images
+        images = 0
+        assert main([*arguments, "--json"]) == 0
+        assert images == expected_images
+        return json.loads(capsys.readouterr().out)["result"]
+
+    recorded = read("status", "--recorded", expected_images=3)
+    assert recorded["working_state"] == "unknown"
+    assert recorded["cursor"] == {"save": 0, "state": initial["state"]}
+    assert (
+        read("history", "--limit", "50", expected_images=3)["reference"]
+        == (initial["reference"])
+    )
+    (work / "story").write_bytes(b"unsaved\n")
+    live = read("status", expected_images=4)
+    assert live["working_state"] == "modified"
+    assert read("diff", expected_images=4)["changes"][0]["path"] == "story"
+
+    observe_attached = local_inspection.observe_attached
+
+    @contextmanager
+    def save_after_scan(*args, **kwargs):
+        with observe_attached(*args, **kwargs) as observed:
+            yield observed
+        result(work, state, "save", "--key", "during-scan")
+
+    with monkeypatch.context() as changed:
+        changed.setattr(local_inspection, "observe_attached", save_after_scan)
+        stale = read("status", expected_images=4)
+    assert stale["cursor"] == recorded["cursor"]
+    assert stale["working_state"] == "unknown"
+    assert "changed during inspection" in stale["working_reason"]
+    assert read("status", expected_images=4)["working_state"] == "clean"
 
 
 def test_incomplete_scan_identifies_the_limit_and_keeps_previous_save(tmp_path):
