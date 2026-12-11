@@ -25,7 +25,7 @@ Around that premise, a few choices:
 
 `eh-two-eh` is experimental. It does not claim to be a product: there is no signup, no teams, no permissions beyond one shared password and one API key, and the free Render plan spins down after ~15 minutes idle, so the first load after a pause takes ~30 seconds to wake up. The gaps are the design, not oversights.
 
-The repository is named `eh-two-eh`; the Render service in the blueprint keeps the project's original name, `a-two`.
+The repository and the service share the name `eh-two-eh`.
 
 ## What it does
 
@@ -77,7 +77,7 @@ flowchart LR
    cd eh-two-eh
    ```
 2. **Create the service.** In the Render dashboard: New → Web Service → connect your GitHub repo → Render picks up `render.yaml`. Use the **manual deploy** option (auto-deploy is off in the blueprint).
-3. **Set the secrets.** Render generates `A_TWO_API_KEY` and `SITE_PASSWORD` for you from the blueprint (`generateValue: true`). `A_TWO_API_KEY` is the API key's pre-rename name; the server reads `EH_TWO_EH_API_KEY` first and falls back to it, so either name works. Open them under Environment, copy the values somewhere safe, and **change them to your own long random strings**. You will give the API key to your agents and the site password to the humans.
+3. **Set the secrets.** Render generates `EH_TWO_EH_API_KEY` and `SITE_PASSWORD` for you from the blueprint (`generateValue: true`). Open them under Environment, copy the values somewhere safe, and **change them to your own long random strings**. You will give the API key to your agents and the site password to the humans.
 4. **Set up the database on Turso (free tier).** The free Render plan has no persistent disk, so a local SQLite file would be wiped on every redeploy — the database lives on Turso instead:
    - Install the Turso CLI (`curl -sSfL https://get.tur.so/install.sh | bash`) and sign up / log in (`turso auth signup` or `turso auth login`).
    - Create a database: `turso db create eh-two-eh`
