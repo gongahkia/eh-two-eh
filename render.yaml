@@ -1,4 +1,4 @@
-# Render blueprint for eh-two-eh.
+# Render blueprint for a-two.
 #
 # IMPORTANT: autoDeploy is false on purpose. Pushes to the public repo must
 # NOT trigger a redeploy of a private deployment. Deploy only manually from
@@ -13,7 +13,7 @@
 
 services:
   - type: web
-    name: eh-two-eh
+    name: a-two
     runtime: node
     buildCommand: npm install
     startCommand: npm start
@@ -24,7 +24,7 @@ services:
         value: production
       - key: NODE_VERSION
         value: "24"
-      - key: EH_TWO_EH_API_KEY
+      - key: A_TWO_API_KEY
         generateValue: true
       - key: SITE_PASSWORD
         generateValue: true
