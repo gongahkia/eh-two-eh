@@ -4,10 +4,12 @@
 # NOT trigger a redeploy of a private deployment. Deploy only manually from
 # the Render dashboard (or a deploy hook you trigger yourself).
 #
-# After the first deploy, attach a persistent disk in the Render dashboard:
-#   Disks -> Add Disk -> name "a-two-data", mount path /data, size 1 GB
-# and set the DATA_DIR env var to /data (see below). Without a disk, the
-# SQLite file lives on ephemeral storage and is lost on redeploy.
+# Database: this service runs on the free plan, which has no persistent
+# disk, so the database lives on Turso (free tier) instead of a local file.
+# Create a free Turso database, create an auth token for it, and set
+# TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in the Render dashboard under
+# Environment (or fill them in below). Without them the app still starts,
+# but it falls back to a local SQLite file that is lost on redeploy/restart.
 
 services:
   - type: web
@@ -22,9 +24,11 @@ services:
         value: production
       - key: NODE_VERSION
         value: "24"
-      - key: DATA_DIR
-        value: /data
       - key: A_TWO_API_KEY
         generateValue: true
       - key: SITE_PASSWORD
         generateValue: true
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

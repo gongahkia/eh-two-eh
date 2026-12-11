@@ -1,6 +1,12 @@
 // a-two — a shared hub for two people and their Muse AI agents.
 // Single Node service: serves the static frontend and a REST API backed by
 // SQLite. Read-only for humans; only the two Muse agents write, via the API.
+//
+// Database: Turso (libSQL) when TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are
+// set — this is how it survives on Render Free, which has no persistent
+// disk. Otherwise it falls back to a local SQLite file via Node's built-in
+// node:sqlite. Both backends go through one small adapter below, so the
+// rest of the code is backend-agnostic.
 'use strict';
 
 const fs = require('fs');
@@ -9,22 +15,71 @@ const crypto = require('crypto');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
-const { DatabaseSync } = require('node:sqlite'); // built into Node 24, no native build needed
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const API_KEY = process.env.A_TWO_API_KEY || '';
 const SITE_PASSWORD = process.env.SITE_PASSWORD || '';
 const COOKIE_NAME = 'a-two-auth';
+const TURSO_URL = process.env.TURSO_DATABASE_URL || '';
+const TURSO_TOKEN = process.env.TURSO_AUTH_TOKEN || '';
+const USE_TURSO = !!(TURSO_URL && TURSO_TOKEN);
 
 if (!API_KEY) console.warn('[a-two] WARNING: A_TWO_API_KEY is not set — API auth is disabled until it is.');
 if (!SITE_PASSWORD) console.warn('[a-two] WARNING: SITE_PASSWORD is not set — the UI gate is disabled until it is.');
+if (!USE_TURSO) console.log('[a-two] No Turso credentials set — using local SQLite file. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to use Turso.');
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
-const db = new DatabaseSync(path.join(DATA_DIR, 'a-two.db'));
-db.exec('PRAGMA journal_mode = WAL');
+// --- database layer -------------------------------------------------------
+// One async interface over both backends:
+//   db.exec(sql)                 — run statements that return nothing (schema)
+//   db.run(sql, ...args)         — INSERT/UPDATE/DELETE -> { lastInsertRowid, changes }
+//   db.get(sql, ...args)         — first row, or undefined
+//   db.all(sql, ...args)         — all rows (plain objects, column names as keys)
+// node:sqlite is synchronous; libsql is async. The wrappers normalise both
+// to async with identical row shapes (numbers stay numbers, blobs arrive as
+// Uint8Array, lastInsertRowid is always a Number).
+function makeLocalDb() {
+  const { DatabaseSync } = require('node:sqlite'); // built into Node 24, no native build needed
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const raw = new DatabaseSync(path.join(DATA_DIR, 'a-two.db'));
+  raw.exec('PRAGMA journal_mode = WAL');
+  return {
+    exec: async (sql) => raw.exec(sql),
+    run: async (sql, ...args) => {
+      const info = raw.prepare(sql).run(...args);
+      return { lastInsertRowid: info.lastInsertRowid, changes: info.changes };
+    },
+    get: async (sql, ...args) => raw.prepare(sql).get(...args),
+    all: async (sql, ...args) => raw.prepare(sql).all(...args),
+  };
+}
 
-db.exec(`
+function makeTursoDb() {
+  const { createClient } = require('@libsql/client');
+  const client = createClient({ url: TURSO_URL, authToken: TURSO_TOKEN });
+  return {
+    exec: async (sql) => { await client.executeMultiple(sql); },
+    run: async (sql, ...args) => {
+      const r = await client.execute({ sql, args });
+      return {
+        lastInsertRowid: r.lastInsertRowid == null ? undefined : Number(r.lastInsertRowid),
+        changes: r.rowsAffected,
+      };
+    },
+    get: async (sql, ...args) => {
+      const r = await client.execute({ sql, args });
+      return r.rows[0];
+    },
+    all: async (sql, ...args) => {
+      const r = await client.execute({ sql, args });
+      return r.rows;
+    },
+  };
+}
+
+const db = USE_TURSO ? makeTursoDb() : makeLocalDb();
+
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL,
@@ -68,7 +123,7 @@ db.exec(`
     description TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
-`);
+`;
 
 const AUTHORS = ['gabriel', 'lexuan', 'gabriel-muse', 'lexuan-muse'];
 const ENTRY_TYPES = ['note', 'link', 'list', 'task', 'expense', 'file', 'html', 'svg', 'chart', 'table', 'stat'];
@@ -102,14 +157,17 @@ function requireApiKey(req, res, next) {
   return res.status(401).json({ error: 'unauthorized — a Bearer API key is required for writes' });
 }
 
+// Express 4 does not catch rejections from async handlers, so wrap them.
+const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
 // --- activity log ---------------------------------------------------------
-function logActivity(actor, action, description) {
-  db.prepare('INSERT INTO activity (actor, action, description, created_at) VALUES (?, ?, ?, ?)')
-    .run(actor, action, description, now());
+async function logActivity(actor, action, description) {
+  await db.run('INSERT INTO activity (actor, action, description, created_at) VALUES (?, ?, ?, ?)',
+    actor, action, description, now());
 }
 
 // --- entry shaping --------------------------------------------------------
-function entryRow(r) {
+async function entryRow(r) {
   const e = { id: r.id, type: r.type, title: r.title, author: r.author, createdAt: r.created_at };
   if (r.body != null) e.body = r.body;
   if (r.url != null) e.url = r.url;
@@ -121,7 +179,7 @@ function entryRow(r) {
   if (r.chart_json != null) e.chart = JSON.parse(r.chart_json);
   if (r.table_json != null) e.table = JSON.parse(r.table_json);
   if (r.file_id != null) {
-    const f = db.prepare('SELECT id, file_name, mime_type, size FROM files WHERE id = ?').get(r.file_id);
+    const f = await db.get('SELECT id, file_name, mime_type, size FROM files WHERE id = ?', r.file_id);
     if (f) e.file = { id: f.id, fileName: f.file_name, mimeType: f.mime_type, size: f.size, url: `/api/files/${f.id}` };
   }
   return e;
@@ -191,26 +249,27 @@ app.use(express.static(path.join(__dirname, 'public')));
 // --- API ------------------------------------------------------------------
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'a-two' }));
 
-app.get('/api/dashboard', requireApiAuth, (req, res) => {
-  const rows = db.prepare('SELECT * FROM entries ORDER BY id ASC').all();
-  const entries = rows.map(entryRow);
+app.get('/api/dashboard', requireApiAuth, ah(async (req, res) => {
+  const rows = await db.all('SELECT * FROM entries ORDER BY id ASC');
+  const entries = [];
+  for (const r of rows) entries.push(await entryRow(r));
   res.json({ entries, expenseSummary: expenseSummary(entries) });
-});
+}));
 
-app.get('/api/calendar', requireApiAuth, (req, res) => {
-  const events = db.prepare('SELECT * FROM events ORDER BY date ASC, id ASC').all().map((r) => ({
+app.get('/api/calendar', requireApiAuth, ah(async (req, res) => {
+  const events = (await db.all('SELECT * FROM events ORDER BY date ASC, id ASC')).map((r) => ({
     id: r.id, title: r.title, date: r.date, endDate: r.end_date || null, time: r.time || null,
     location: r.location || null, note: r.note || null, author: r.author, createdAt: r.created_at,
   }));
   res.json({ events });
-});
+}));
 
-app.get('/api/activity', requireApiAuth, (req, res) => {
-  const rows = db.prepare('SELECT * FROM activity ORDER BY id DESC LIMIT 500').all().map((r) => ({
+app.get('/api/activity', requireApiAuth, ah(async (req, res) => {
+  const rows = (await db.all('SELECT * FROM activity ORDER BY id DESC LIMIT 500')).map((r) => ({
     id: r.id, actor: r.actor, action: r.action, description: r.description, createdAt: r.created_at,
   }));
   res.json({ activity: rows });
-});
+}));
 
 function validateEntryInput(b, isCreate) {
   if (isCreate) {
@@ -235,27 +294,27 @@ function validateEntryInput(b, isCreate) {
   return null;
 }
 
-app.post('/api/entries', requireApiKey, (req, res) => {
+app.post('/api/entries', requireApiKey, ah(async (req, res) => {
   const b = req.body || {};
   const err = validateEntryInput(b, true);
   if (err) return res.status(400).json({ error: err });
   const items = Array.isArray(b.items) ? b.items.map((t) => ({ text: String(t), done: false })) : null;
-  const info = db.prepare(`INSERT INTO entries
+  const info = await db.run(`INSERT INTO entries
     (type, title, author, created_at, body, url, items, done, amount, currency, paid_by, chart_json, table_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     b.type, b.title, b.author, now(),
     b.body ?? null, b.url ?? null, items ? JSON.stringify(items) : null,
     b.done ? 1 : 0, b.amount ?? null, b.currency ?? null, b.paidBy ?? null,
     b.chart ? JSON.stringify(b.chart) : null, b.table ? JSON.stringify(b.table) : null,
   );
-  const entry = entryRow(db.prepare('SELECT * FROM entries WHERE id = ?').get(info.lastInsertRowid));
-  logActivity(b.author, 'added', `added a ${b.type}: "${b.title}"`);
+  const entry = await entryRow(await db.get('SELECT * FROM entries WHERE id = ?', info.lastInsertRowid));
+  await logActivity(b.author, 'added', `added a ${b.type}: "${b.title}"`);
   res.status(201).json({ entry });
-});
+}));
 
-app.patch('/api/entries/:id', requireApiKey, (req, res) => {
+app.patch('/api/entries/:id', requireApiKey, ah(async (req, res) => {
   const id = Number(req.params.id);
-  const row = db.prepare('SELECT * FROM entries WHERE id = ?').get(id);
+  const row = await db.get('SELECT * FROM entries WHERE id = ?', id);
   if (!row) return res.status(404).json({ error: 'entry not found' });
   const b = req.body || {};
   const err = validateEntryInput(b, false);
@@ -284,47 +343,49 @@ app.patch('/api/entries/:id', requireApiKey, (req, res) => {
     }
   }
   if (b.done !== undefined && row.type === 'task') desc = `${b.done ? 'completed' : 'reopened'} the task "${row.title}"`;
-  if (sets.length) db.prepare(`UPDATE entries SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
-  const entry = entryRow(db.prepare('SELECT * FROM entries WHERE id = ?').get(id));
-  logActivity(actor, 'updated', desc);
+  if (sets.length) await db.run(`UPDATE entries SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
+  const entry = await entryRow(await db.get('SELECT * FROM entries WHERE id = ?', id));
+  await logActivity(actor, 'updated', desc);
   res.json({ entry });
-});
+}));
 
-app.delete('/api/entries/:id', requireApiKey, (req, res) => {
+app.delete('/api/entries/:id', requireApiKey, ah(async (req, res) => {
   const id = Number(req.params.id);
-  const row = db.prepare('SELECT * FROM entries WHERE id = ?').get(id);
+  const row = await db.get('SELECT * FROM entries WHERE id = ?', id);
   if (!row) return res.status(404).json({ error: 'entry not found' });
   const actor = AUTHORS.includes(req.body?.author) ? req.body.author : row.author;
-  db.prepare('DELETE FROM entries WHERE id = ?').run(id);
-  logActivity(actor, 'deleted', `deleted a ${row.type}: "${row.title}"`);
+  await db.run('DELETE FROM entries WHERE id = ?', id);
+  await logActivity(actor, 'deleted', `deleted a ${row.type}: "${row.title}"`);
   res.json({ ok: true });
-});
+}));
 
-app.post('/api/events', requireApiKey, (req, res) => {
+app.post('/api/events', requireApiKey, ah(async (req, res) => {
   const b = req.body || {};
   if (!b.title || typeof b.title !== 'string') return res.status(400).json({ error: 'title is required' });
   if (!b.date || !/^\d{4}-\d{2}-\d{2}$/.test(b.date)) return res.status(400).json({ error: 'date is required as YYYY-MM-DD' });
   if (b.endDate && !/^\d{4}-\d{2}-\d{2}$/.test(b.endDate)) return res.status(400).json({ error: 'endDate must be YYYY-MM-DD' });
   if (!b.author || !AUTHORS.includes(b.author)) return res.status(400).json({ error: 'author must be one of: ' + AUTHORS.join(', ') });
-  const info = db.prepare(`INSERT INTO events (title, date, end_date, time, location, note, author, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(b.title, b.date, b.endDate ?? null, b.time ?? null, b.location ?? null, b.note ?? null, b.author, now());
-  const ev = db.prepare('SELECT * FROM events WHERE id = ?').get(info.lastInsertRowid);
-  logActivity(b.author, 'added', `added "${b.title}" to the calendar on ${b.date}`);
+  const info = await db.run(`INSERT INTO events (title, date, end_date, time, location, note, author, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.title, b.date, b.endDate ?? null, b.time ?? null, b.location ?? null, b.note ?? null, b.author, now());
+  const ev = await db.get('SELECT * FROM events WHERE id = ?', info.lastInsertRowid);
+  await logActivity(b.author, 'added', `added "${b.title}" to the calendar on ${b.date}`);
   res.status(201).json({ event: { id: ev.id, title: ev.title, date: ev.date, endDate: ev.end_date || null, time: ev.time || null, location: ev.location || null, note: ev.note || null, author: ev.author, createdAt: ev.created_at } });
-});
+}));
 
-app.delete('/api/events/:id', requireApiKey, (req, res) => {
+app.delete('/api/events/:id', requireApiKey, ah(async (req, res) => {
   const id = Number(req.params.id);
-  const row = db.prepare('SELECT * FROM events WHERE id = ?').get(id);
+  const row = await db.get('SELECT * FROM events WHERE id = ?', id);
   if (!row) return res.status(404).json({ error: 'event not found' });
   const actor = AUTHORS.includes(req.body?.author) ? req.body.author : row.author;
-  db.prepare('DELETE FROM events WHERE id = ?').run(id);
-  logActivity(actor, 'deleted', `deleted "${row.title}" from the calendar (${row.date})`);
+  await db.run('DELETE FROM events WHERE id = ?', id);
+  await logActivity(actor, 'deleted', `deleted "${row.title}" from the calendar (${row.date})`);
   res.json({ ok: true });
-});
+}));
 
 // File upload: multipart form-data (field "file") OR JSON {fileName, mimeType, dataBase64}.
-app.post('/api/files', requireApiKey, upload.single('file'), (req, res) => {
+// File bytes live in the database (files.data BLOB), so they survive restarts
+// on either backend — local file or Turso.
+app.post('/api/files', requireApiKey, upload.single('file'), ah(async (req, res) => {
   let fileName, mimeType, buffer;
   if (req.file) {
     fileName = req.file.originalname;
@@ -342,23 +403,48 @@ app.post('/api/files', requireApiKey, upload.single('file'), (req, res) => {
   if (!buffer.length) return res.status(400).json({ error: 'empty file' });
   const author = AUTHORS.includes(req.body?.author) ? req.body.author : 'gabriel-muse';
   const title = req.body?.title || fileName;
-  const f = db.prepare('INSERT INTO files (file_name, mime_type, size, data, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(fileName, mimeType, buffer.length, buffer, now());
-  const info = db.prepare(`INSERT INTO entries (type, title, author, created_at, file_id) VALUES ('file', ?, ?, ?, ?)`)
-    .run(title, author, now(), f.lastInsertRowid);
-  const entry = entryRow(db.prepare('SELECT * FROM entries WHERE id = ?').get(info.lastInsertRowid));
-  logActivity(author, 'added', `uploaded a file: "${fileName}"`);
+  const f = await db.run('INSERT INTO files (file_name, mime_type, size, data, created_at) VALUES (?, ?, ?, ?, ?)',
+    fileName, mimeType, buffer.length, buffer, now());
+  const info = await db.run(`INSERT INTO entries (type, title, author, created_at, file_id) VALUES ('file', ?, ?, ?, ?)`,
+    title, author, now(), f.lastInsertRowid);
+  const entry = await entryRow(await db.get('SELECT * FROM entries WHERE id = ?', info.lastInsertRowid));
+  await logActivity(author, 'added', `uploaded a file: "${fileName}"`);
   res.status(201).json({ entry });
-});
+}));
 
-app.get('/api/files/:id', requireApiAuth, (req, res) => {
-  const f = db.prepare('SELECT * FROM files WHERE id = ?').get(Number(req.params.id));
+app.get('/api/files/:id', requireApiAuth, ah(async (req, res) => {
+  const f = await db.get('SELECT * FROM files WHERE id = ?', Number(req.params.id));
   if (!f) return res.status(404).json({ error: 'file not found' });
   res.set('Content-Type', f.mime_type);
   res.set('Content-Disposition', `inline; filename="${f.file_name.replace(/"/g, '')}"`);
-  res.send(Buffer.from(f.data)); // node:sqlite returns blobs as Uint8Array
-});
+  res.send(Buffer.from(f.data)); // both backends return blobs as Uint8Array
+}));
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-app.listen(PORT, () => console.log(`[a-two] listening on http://localhost:${PORT}`));
+// Any error from an async handler lands here as JSON, never a hung request.
+app.use((err, req, res, next) => {
+  console.error('[a-two] request error:', err && err.message ? err.message : err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'internal error' });
+});
+
+// --- boot -----------------------------------------------------------------
+// Create the schema first, so a bad database (e.g. Turso credentials that
+// point nowhere) fails fast with a clear message instead of a half-running
+// server that 500s on every request.
+async function main() {
+  try {
+    await db.exec(SCHEMA);
+  } catch (err) {
+    console.error('[a-two] FATAL: could not connect to the database. ' +
+      (USE_TURSO
+        ? 'Check TURSO_DATABASE_URL and TURSO_AUTH_TOKEN — the Turso database must exist and the token must be valid.'
+        : 'Check that the data directory is writable.') +
+      ` (${err.message})`);
+    process.exit(1);
+  }
+  app.listen(PORT, () => console.log(`[a-two] listening on http://localhost:${PORT} (database: ${USE_TURSO ? 'turso' : 'local sqlite'})`));
+}
+
+main();
