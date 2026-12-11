@@ -1,4 +1,4 @@
-// a-two frontend — read-only. All data comes from the API (session cookie auth).
+// eh-two-eh frontend — read-only. All data comes from the API (session cookie auth).
 // No forms, no edit controls: only the two Muse agents write, via the API.
 'use strict';
 

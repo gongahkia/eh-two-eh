@@ -1,4 +1,4 @@
-// a-two — a shared hub for two people and their Muse AI agents.
+// eh-two-eh — a shared hub for two people and their Muse AI agents.
 // Single Node service: serves the static frontend and a REST API backed by
 // SQLite. Read-only for humans; only the two Muse agents write, via the API.
 //
@@ -18,16 +18,16 @@ const multer = require('multer');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const API_KEY = process.env.A_TWO_API_KEY || '';
+const API_KEY = process.env.EH_TWO_EH_API_KEY || '';
 const SITE_PASSWORD = process.env.SITE_PASSWORD || '';
-const COOKIE_NAME = 'a-two-auth';
+const COOKIE_NAME = 'eh-two-eh-auth';
 const TURSO_URL = process.env.TURSO_DATABASE_URL || '';
 const TURSO_TOKEN = process.env.TURSO_AUTH_TOKEN || '';
 const USE_TURSO = !!(TURSO_URL && TURSO_TOKEN);
 
-if (!API_KEY) console.warn('[a-two] WARNING: A_TWO_API_KEY is not set — API auth is disabled until it is.');
-if (!SITE_PASSWORD) console.warn('[a-two] WARNING: SITE_PASSWORD is not set — the UI gate is disabled until it is.');
-if (!USE_TURSO) console.log('[a-two] No Turso credentials set — using local SQLite file. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to use Turso.');
+if (!API_KEY) console.warn('[eh-two-eh] WARNING: EH_TWO_EH_API_KEY is not set — API auth is disabled until it is.');
+if (!SITE_PASSWORD) console.warn('[eh-two-eh] WARNING: SITE_PASSWORD is not set — the UI gate is disabled until it is.');
+if (!USE_TURSO) console.log('[eh-two-eh] No Turso credentials set — using local SQLite file. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to use Turso.');
 
 // --- database layer -------------------------------------------------------
 // One async interface over both backends:
@@ -41,7 +41,7 @@ if (!USE_TURSO) console.log('[a-two] No Turso credentials set — using local SQ
 function makeLocalDb() {
   const { DatabaseSync } = require('node:sqlite'); // built into Node 24, no native build needed
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const raw = new DatabaseSync(path.join(DATA_DIR, 'a-two.db'));
+  const raw = new DatabaseSync(path.join(DATA_DIR, 'eh-two-eh.db'));
   raw.exec('PRAGMA journal_mode = WAL');
   return {
     exec: async (sql) => raw.exec(sql),
@@ -136,7 +136,7 @@ const displayName = (a) =>
 // The site-password session cookie is an HMAC of the password, so the server
 // never stores session state and the password itself never leaves the server.
 function sessionToken() {
-  return crypto.createHmac('sha256', SITE_PASSWORD || 'a-two-no-password').update('a-two-session').digest('hex');
+  return crypto.createHmac('sha256', SITE_PASSWORD || 'eh-two-eh-no-password').update('eh-two-eh-session').digest('hex');
 }
 function hasSession(req) {
   return SITE_PASSWORD && req.cookies[COOKIE_NAME] === sessionToken();
@@ -247,7 +247,7 @@ app.use((req, res, next) => {
 app.use(express.static(path.join(__dirname, 'public')));
 
 // --- API ------------------------------------------------------------------
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'a-two' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'eh-two-eh' }));
 
 app.get('/api/dashboard', requireApiAuth, ah(async (req, res) => {
   const rows = await db.all('SELECT * FROM entries ORDER BY id ASC');
@@ -424,7 +424,7 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 
 // Any error from an async handler lands here as JSON, never a hung request.
 app.use((err, req, res, next) => {
-  console.error('[a-two] request error:', err && err.message ? err.message : err);
+  console.error('[eh-two-eh] request error:', err && err.message ? err.message : err);
   if (res.headersSent) return next(err);
   res.status(500).json({ error: 'internal error' });
 });
@@ -437,14 +437,14 @@ async function main() {
   try {
     await db.exec(SCHEMA);
   } catch (err) {
-    console.error('[a-two] FATAL: could not connect to the database. ' +
+    console.error('[eh-two-eh] FATAL: could not connect to the database. ' +
       (USE_TURSO
         ? 'Check TURSO_DATABASE_URL and TURSO_AUTH_TOKEN — the Turso database must exist and the token must be valid.'
         : 'Check that the data directory is writable.') +
       ` (${err.message})`);
     process.exit(1);
   }
-  app.listen(PORT, () => console.log(`[a-two] listening on http://localhost:${PORT} (database: ${USE_TURSO ? 'turso' : 'local sqlite'})`));
+  app.listen(PORT, () => console.log(`[eh-two-eh] listening on http://localhost:${PORT} (database: ${USE_TURSO ? 'turso' : 'local sqlite'})`));
 }
 
 main();
