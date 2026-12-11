@@ -1,6 +1,6 @@
-// eh-two-eh — a shared hub for two people and their Muse AI agents.
-// Single Node service: serves the static frontend and a REST API backed by
-// SQLite. Read-only for humans; only the two Muse agents write, via the API.
+// eh-two-eh — a shared hub for two people and any number of AI agents.
+// Single Node service: serves the static frontend, a REST API and an MCP
+// endpoint, all backed by SQLite. Read-only for humans; only agents write.
 //
 // Database: Turso (libSQL) when TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are
 // set — this is how it survives on Render Free, which has no persistent
@@ -15,10 +15,12 @@ const crypto = require('crypto');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
+const { mountMcp } = require('./mcp');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const API_KEY = process.env.EH_TWO_EH_API_KEY || '';
+// A_TWO_API_KEY is the pre-rename name; the live deployment still sets it.
+const API_KEY = process.env.EH_TWO_EH_API_KEY || process.env.A_TWO_API_KEY || '';
 const SITE_PASSWORD = process.env.SITE_PASSWORD || '';
 const COOKIE_NAME = 'eh-two-eh-auth';
 const TURSO_URL = process.env.TURSO_DATABASE_URL || '';
@@ -32,25 +34,35 @@ if (!USE_TURSO) console.log('[eh-two-eh] No Turso credentials set — using loca
 // --- database layer -------------------------------------------------------
 // One async interface over both backends:
 //   db.exec(sql)                 — run statements that return nothing (schema)
-//   db.run(sql, ...args)         — INSERT/UPDATE/DELETE -> { lastInsertRowid, changes }
 //   db.get(sql, ...args)         — first row, or undefined
 //   db.all(sql, ...args)         — all rows (plain objects, column names as keys)
-// node:sqlite is synchronous; libsql is async. The wrappers normalise both
-// to async with identical row shapes (numbers stay numbers, blobs arrive as
-// Uint8Array, lastInsertRowid is always a Number).
+//   db.batch(stmts, mode)        — run [{sql, args}] in ONE transaction and ONE
+//                                  network round trip; returns rows per statement
+// On Turso every call is a network round trip, so each hub operation below is
+// written to need at most one read plus one batch. RETURNING gives back the
+// written row without a second SELECT.
 function makeLocalDb() {
   const { DatabaseSync } = require('node:sqlite'); // built into Node 24, no native build needed
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const raw = new DatabaseSync(path.join(DATA_DIR, 'eh-two-eh.db'));
   raw.exec('PRAGMA journal_mode = WAL');
+  const cache = new Map();
+  const stmt = (sql) => { let s = cache.get(sql); if (!s) { s = raw.prepare(sql); cache.set(sql, s); } return s; };
   return {
     exec: async (sql) => raw.exec(sql),
-    run: async (sql, ...args) => {
-      const info = raw.prepare(sql).run(...args);
-      return { lastInsertRowid: info.lastInsertRowid, changes: info.changes };
+    get: async (sql, ...args) => stmt(sql).get(...args),
+    all: async (sql, ...args) => stmt(sql).all(...args),
+    batch: async (stmts) => {
+      raw.exec('BEGIN');
+      try {
+        const out = stmts.map(({ sql, args = [] }) => stmt(sql).all(...args));
+        raw.exec('COMMIT');
+        return out;
+      } catch (err) {
+        raw.exec('ROLLBACK');
+        throw err;
+      }
     },
-    get: async (sql, ...args) => raw.prepare(sql).get(...args),
-    all: async (sql, ...args) => raw.prepare(sql).all(...args),
   };
 }
 
@@ -59,21 +71,10 @@ function makeTursoDb() {
   const client = createClient({ url: TURSO_URL, authToken: TURSO_TOKEN });
   return {
     exec: async (sql) => { await client.executeMultiple(sql); },
-    run: async (sql, ...args) => {
-      const r = await client.execute({ sql, args });
-      return {
-        lastInsertRowid: r.lastInsertRowid == null ? undefined : Number(r.lastInsertRowid),
-        changes: r.rowsAffected,
-      };
-    },
-    get: async (sql, ...args) => {
-      const r = await client.execute({ sql, args });
-      return r.rows[0];
-    },
-    all: async (sql, ...args) => {
-      const r = await client.execute({ sql, args });
-      return r.rows;
-    },
+    get: async (sql, ...args) => (await client.execute({ sql, args })).rows[0],
+    all: async (sql, ...args) => (await client.execute({ sql, args })).rows,
+    batch: async (stmts, mode = 'write') =>
+      (await client.batch(stmts.map(({ sql, args = [] }) => ({ sql, args })), mode)).map((r) => r.rows),
   };
 }
 
@@ -125,25 +126,38 @@ const SCHEMA = `
   );
 `;
 
-const AUTHORS = ['partner-a', 'partner-b', 'partner-a-muse', 'partner-b-muse'];
+// Authors are free-form agent ids, so any number of agents can write. The
+// original four ids stay valid, so existing Muse setups keep working.
+const LEGACY_AUTHORS = ['partner-a', 'partner-b', 'partner-a-muse', 'partner-b-muse'];
+const AUTHOR_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const isAuthor = (a) => typeof a === 'string' && AUTHOR_RE.test(a);
+const AUTHOR_HINT = 'author must be a short id naming who is writing, e.g. partner-a-muse, partner-b-claude, partner-a-dots '
+  + '(letters, digits, . _ : -, at most 64 characters)';
+const PAYERS = ['partner-a', 'partner-b'];
 const ENTRY_TYPES = ['note', 'link', 'list', 'task', 'expense', 'file', 'html', 'svg', 'chart', 'table', 'stat'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const now = () => new Date().toISOString();
-const displayName = (a) =>
-  ({ 'partner-a': 'Partner A', 'partner-b': 'Partner B', 'partner-a-muse': "Partner A's Muse", 'partner-b-muse': "Partner B's Muse" }[a] || a);
 
 // --- auth helpers ---------------------------------------------------------
+// Constant-time string comparison, so response timing leaks nothing.
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 // The site-password session cookie is an HMAC of the password, so the server
 // never stores session state and the password itself never leaves the server.
-function sessionToken() {
-  return crypto.createHmac('sha256', SITE_PASSWORD || 'eh-two-eh-no-password').update('eh-two-eh-session').digest('hex');
-}
+const SESSION_TOKEN = crypto.createHmac('sha256', SITE_PASSWORD || 'eh-two-eh-no-password').update('eh-two-eh-session').digest('hex');
 function hasSession(req) {
-  return SITE_PASSWORD && req.cookies[COOKIE_NAME] === sessionToken();
+  return !!SITE_PASSWORD && safeEqual(req.cookies[COOKIE_NAME] || '', SESSION_TOKEN);
+}
+function isApiKey(key) {
+  return !!API_KEY && safeEqual(key || '', API_KEY);
 }
 function hasApiKey(req) {
   const h = req.get('Authorization') || '';
-  return API_KEY && h === `Bearer ${API_KEY}`;
+  return h.startsWith('Bearer ') && isApiKey(h.slice(7));
 }
 // API calls accept the Bearer key OR a logged-in browser session, so the
 // page can read data without the API key ever being exposed to the browser.
@@ -160,14 +174,23 @@ function requireApiKey(req, res, next) {
 // Express 4 does not catch rejections from async handlers, so wrap them.
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-// --- activity log ---------------------------------------------------------
-async function logActivity(actor, action, description) {
-  await db.run('INSERT INTO activity (actor, action, description, created_at) VALUES (?, ?, ?, ?)',
-    actor, action, description, now());
+// --- hub operations -------------------------------------------------------
+// Everything the REST API and the MCP endpoint can do lives here, so both
+// surfaces behave identically. Bad input throws a HubError with a status.
+class HubError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
 }
+const bad = (msg) => new HubError(400, msg);
 
-// --- entry shaping --------------------------------------------------------
-async function entryRow(r) {
+const ACTIVITY_SQL = 'INSERT INTO activity (actor, action, description, created_at) VALUES (?, ?, ?, ?)';
+const activityStmt = (actor, action, description) => ({ sql: ACTIVITY_SQL, args: [actor, action, description, now()] });
+
+// Entries are read joined with their file's metadata (never the bytes), so
+// the whole dashboard is one query.
+const ENTRY_SELECT = `SELECT e.*, f.file_name AS f_name, f.mime_type AS f_mime, f.size AS f_size
+  FROM entries e LEFT JOIN files f ON f.id = e.file_id`;
+
+function entryRow(r) {
   const e = { id: r.id, type: r.type, title: r.title, author: r.author, createdAt: r.created_at };
   if (r.body != null) e.body = r.body;
   if (r.url != null) e.url = r.url;
@@ -178,11 +201,21 @@ async function entryRow(r) {
   if (r.paid_by != null) e.paidBy = r.paid_by;
   if (r.chart_json != null) e.chart = JSON.parse(r.chart_json);
   if (r.table_json != null) e.table = JSON.parse(r.table_json);
-  if (r.file_id != null) {
-    const f = await db.get('SELECT id, file_name, mime_type, size FROM files WHERE id = ?', r.file_id);
-    if (f) e.file = { id: f.id, fileName: f.file_name, mimeType: f.mime_type, size: f.size, url: `/api/files/${f.id}` };
+  if (r.file_id != null && r.f_name != null) {
+    e.file = { id: r.file_id, fileName: r.f_name, mimeType: r.f_mime, size: r.f_size, url: `/api/files/${r.file_id}` };
   }
   return e;
+}
+
+function eventRow(r) {
+  return {
+    id: r.id, title: r.title, date: r.date, endDate: r.end_date || null, time: r.time || null,
+    location: r.location || null, note: r.note || null, author: r.author, createdAt: r.created_at,
+  };
+}
+
+function activityRow(r) {
+  return { id: r.id, actor: r.actor, action: r.action, description: r.description, createdAt: r.created_at };
 }
 
 function expenseSummary(entries) {
@@ -205,12 +238,200 @@ function expenseSummary(entries) {
   });
 }
 
+function validateEntryInput(b, isCreate) {
+  if (isCreate) {
+    if (!b.type || !ENTRY_TYPES.includes(b.type)) return 'type must be one of: ' + ENTRY_TYPES.join(', ');
+    if (!b.title || typeof b.title !== 'string') return 'title is required';
+    if (!isAuthor(b.author)) return AUTHOR_HINT;
+  }
+  if (b.author !== undefined && !isAuthor(b.author)) return AUTHOR_HINT;
+  if (b.type === 'expense') {
+    if (typeof b.amount !== 'number' || !(b.amount > 0)) return 'expense amount must be a number > 0';
+    if (!b.currency || typeof b.currency !== 'string') return 'expense currency is required (e.g. KRW, SGD)';
+    if (!PAYERS.includes(b.paidBy)) return 'expense paidBy must be partner-a or partner-b';
+  }
+  if (b.type === 'link' && isCreate && !b.url) return 'link url is required';
+  if (b.type === 'chart' && b.chart) {
+    if (!['bar', 'line'].includes(b.chart.kind)) return 'chart.kind must be bar or line';
+    if (!Array.isArray(b.chart.series) || !b.chart.series.length) return 'chart.series must be a non-empty array of {label, value}';
+  }
+  if (b.type === 'table' && b.table) {
+    if (!Array.isArray(b.table.columns) || !Array.isArray(b.table.rows)) return 'table needs columns (string[]) and rows (string[][])';
+  }
+  return null;
+}
+
+const hub = {
+  ENTRY_TYPES,
+  AUTHOR_HINT,
+
+  async dashboard() {
+    const entries = (await db.all(`${ENTRY_SELECT} ORDER BY e.id ASC`)).map(entryRow);
+    return { entries, expenseSummary: expenseSummary(entries) };
+  },
+
+  async calendar() {
+    return { events: (await db.all('SELECT * FROM events ORDER BY date ASC, id ASC')).map(eventRow) };
+  },
+
+  async activity(limit = 500) {
+    const n = Math.max(1, Math.min(500, Number(limit) || 500));
+    return { activity: (await db.all('SELECT * FROM activity ORDER BY id DESC LIMIT ?', n)).map(activityRow) };
+  },
+
+  // Dashboard + calendar + recent activity in a single round trip: the one
+  // call an agent needs to get its bearings.
+  async overview(activityLimit = 20) {
+    const n = Math.max(1, Math.min(500, Number(activityLimit) || 20));
+    const [entryRows, eventRows, actRows] = await db.batch([
+      { sql: `${ENTRY_SELECT} ORDER BY e.id ASC` },
+      { sql: 'SELECT * FROM events ORDER BY date ASC, id ASC' },
+      { sql: 'SELECT * FROM activity ORDER BY id DESC LIMIT ?', args: [n] },
+    ], 'read');
+    const entries = entryRows.map(entryRow);
+    return { entries, expenseSummary: expenseSummary(entries), events: eventRows.map(eventRow), recentActivity: actRows.map(activityRow) };
+  },
+
+  // One round trip: insert ... RETURNING + activity log, as one transaction.
+  async createEntry(b) {
+    const err = validateEntryInput(b, true);
+    if (err) throw bad(err);
+    const items = Array.isArray(b.items) ? b.items.map((t) => ({ text: String(t), done: false })) : null;
+    const [[row]] = await db.batch([
+      {
+        sql: `INSERT INTO entries
+          (type, title, author, created_at, body, url, items, done, amount, currency, paid_by, chart_json, table_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        args: [b.type, b.title, b.author, now(),
+          b.body ?? null, b.url ?? null, items ? JSON.stringify(items) : null,
+          b.done ? 1 : 0, b.amount ?? null, b.currency ?? null, b.paidBy ?? null,
+          b.chart ? JSON.stringify(b.chart) : null, b.table ? JSON.stringify(b.table) : null],
+      },
+      activityStmt(b.author, 'added', `added a ${b.type}: "${b.title}"`),
+    ]);
+    return { entry: entryRow(row) };
+  },
+
+  // Two round trips: read the current row, then update + log together.
+  async updateEntry(id, b) {
+    const row = await db.get(`${ENTRY_SELECT} WHERE e.id = ?`, Number(id));
+    if (!row) throw new HubError(404, 'entry not found');
+    const err = validateEntryInput(b, false);
+    if (err) throw bad(err);
+    const actor = isAuthor(b.author) ? b.author : row.author;
+    const sets = [];
+    const vals = [];
+    const set = (col, v) => { sets.push(`${col} = ?`); vals.push(v); };
+    if (b.title !== undefined) set('title', b.title);
+    if (b.body !== undefined) set('body', b.body);
+    if (b.url !== undefined) set('url', b.url);
+    if (b.amount !== undefined) set('amount', b.amount);
+    if (b.currency !== undefined) set('currency', b.currency);
+    if (b.paidBy !== undefined) set('paid_by', b.paidBy);
+    if (b.chart !== undefined) set('chart_json', JSON.stringify(b.chart));
+    if (b.table !== undefined) set('table_json', JSON.stringify(b.table));
+    if (b.done !== undefined) set('done', b.done ? 1 : 0);
+    let desc = `updated "${row.title}"`;
+    if (Array.isArray(b.items)) set('items', JSON.stringify(b.items.map((it) => typeof it === 'string' ? { text: it, done: false } : { text: String(it.text), done: !!it.done })));
+    if (Number.isInteger(b.itemIndex) && typeof b.itemDone === 'boolean' && row.items) {
+      const items = JSON.parse(row.items);
+      if (items[b.itemIndex]) {
+        items[b.itemIndex].done = b.itemDone;
+        set('items', JSON.stringify(items));
+        desc = `${b.itemDone ? 'checked off' : 'unchecked'} "${items[b.itemIndex].text}" in "${row.title}"`;
+      }
+    }
+    if (b.done !== undefined && row.type === 'task') desc = `${b.done ? 'completed' : 'reopened'} the task "${row.title}"`;
+    const stmts = [];
+    if (sets.length) stmts.push({ sql: `UPDATE entries SET ${sets.join(', ')} WHERE id = ?`, args: [...vals, row.id] });
+    stmts.push(activityStmt(actor, 'updated', desc));
+    stmts.push({ sql: `${ENTRY_SELECT} WHERE e.id = ?`, args: [row.id] });
+    const out = await db.batch(stmts);
+    return { entry: entryRow(out[out.length - 1][0]) };
+  },
+
+  // One round trip: log (built from the row itself) then delete, in one
+  // transaction. If the row is missing, both statements touch nothing.
+  async deleteEntry(id, author) {
+    const actor = isAuthor(author) ? author : null;
+    const [, gone] = await db.batch([
+      {
+        sql: `INSERT INTO activity (actor, action, description, created_at)
+          SELECT COALESCE(?, author), 'deleted', 'deleted a ' || type || ': "' || title || '"', ? FROM entries WHERE id = ?`,
+        args: [actor, now(), Number(id)],
+      },
+      { sql: 'DELETE FROM entries WHERE id = ? RETURNING id', args: [Number(id)] },
+    ]);
+    if (!gone.length) throw new HubError(404, 'entry not found');
+    return { ok: true };
+  },
+
+  async createEvent(b) {
+    if (!b.title || typeof b.title !== 'string') throw bad('title is required');
+    if (!b.date || !DATE_RE.test(b.date)) throw bad('date is required as YYYY-MM-DD');
+    if (b.endDate && !DATE_RE.test(b.endDate)) throw bad('endDate must be YYYY-MM-DD');
+    if (!isAuthor(b.author)) throw bad(AUTHOR_HINT);
+    const [[ev]] = await db.batch([
+      {
+        sql: `INSERT INTO events (title, date, end_date, time, location, note, author, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        args: [b.title, b.date, b.endDate ?? null, b.time ?? null, b.location ?? null, b.note ?? null, b.author, now()],
+      },
+      activityStmt(b.author, 'added', `added "${b.title}" to the calendar on ${b.date}`),
+    ]);
+    return { event: eventRow(ev) };
+  },
+
+  async deleteEvent(id, author) {
+    const actor = isAuthor(author) ? author : null;
+    const [, gone] = await db.batch([
+      {
+        sql: `INSERT INTO activity (actor, action, description, created_at)
+          SELECT COALESCE(?, author), 'deleted', 'deleted "' || title || '" from the calendar (' || date || ')', ? FROM events WHERE id = ?`,
+        args: [actor, now(), Number(id)],
+      },
+      { sql: 'DELETE FROM events WHERE id = ? RETURNING id', args: [Number(id)] },
+    ]);
+    if (!gone.length) throw new HubError(404, 'event not found');
+    return { ok: true };
+  },
+
+  // File bytes live in the database (files.data BLOB), so they survive
+  // restarts on either backend. One round trip for file + entry + log.
+  async storeFile({ fileName, mimeType, buffer, author, title }) {
+    if (!fileName || !mimeType) throw bad('fileName and mimeType are required');
+    if (!buffer || !buffer.length) throw bad('empty file');
+    const who = isAuthor(author) ? author : 'partner-a-muse';
+    const ts = now();
+    const [[f], [row]] = await db.batch([
+      { sql: 'INSERT INTO files (file_name, mime_type, size, data, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id', args: [fileName, mimeType, buffer.length, buffer, ts] },
+      { sql: `INSERT INTO entries (type, title, author, created_at, file_id) VALUES ('file', ?, ?, ?, last_insert_rowid()) RETURNING *`, args: [title || fileName, who, ts] },
+      activityStmt(who, 'added', `uploaded a file: "${fileName}"`),
+    ]);
+    const entry = entryRow(row);
+    entry.file = { id: f.id, fileName, mimeType, size: buffer.length, url: `/api/files/${f.id}` };
+    return { entry };
+  },
+
+  async getFile(id) {
+    const f = await db.get('SELECT * FROM files WHERE id = ?', Number(id));
+    if (!f) throw new HubError(404, 'file not found');
+    return { id: f.id, fileName: f.file_name, mimeType: f.mime_type, size: f.size, data: Buffer.from(f.data) };
+  },
+};
+
 // --- app ------------------------------------------------------------------
 const app = express();
+app.disable('x-powered-by');
 app.use(cookieParser());
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false, limit: '25mb' }));
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
+
+// MCP endpoint for any agent that speaks Model Context Protocol (Claude,
+// ChatGPT connectors, Cursor, Claude Code, ...). Mounted before the UI gate
+// because it has its own key-based auth.
+mountMcp(app, { hub, isApiKey, HubError });
 
 // Password gate page (the only public HTML).
 const GATE_HTML = `<!doctype html>
@@ -222,15 +443,15 @@ button{padding:8px 16px;font-size:15px;background:#37352f;color:#fff;border:0;bo
 .err{color:#b3261e;font-size:14px;min-height:20px}
 </style></head><body><form method="post" action="/login">
 <div style="font-size:15px">Enter the shared password to continue.</div>
-<div class="err">${''}</div>
+<div class="err"></div>
 <input type="password" name="password" placeholder="Password" autofocus required>
 <button type="submit">Continue</button>
 </form></body></html>`;
 
-app.get('/login', (req, res) => res.send(GATE_HTML.replace('${\'\'}', '')));
+app.get('/login', (req, res) => res.send(GATE_HTML));
 app.post('/login', (req, res) => {
-  if (SITE_PASSWORD && req.body.password === SITE_PASSWORD) {
-    res.cookie(COOKIE_NAME, sessionToken(), { httpOnly: true, sameSite: 'lax', maxAge: 365 * 24 * 60 * 60 * 1000, path: '/' });
+  if (SITE_PASSWORD && safeEqual(req.body.password || '', SITE_PASSWORD)) {
+    res.cookie(COOKIE_NAME, SESSION_TOKEN, { httpOnly: true, sameSite: 'lax', maxAge: 365 * 24 * 60 * 60 * 1000, path: '/' });
     return res.redirect('/');
   }
   return res.status(401).send(GATE_HTML.replace('<div class="err"></div>', '<div class="err">Wrong password. Try again.</div>'));
@@ -246,186 +467,51 @@ app.use((req, res, next) => {
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
-// --- API ------------------------------------------------------------------
+// --- REST API -------------------------------------------------------------
+// Thin wrappers over the hub operations above. Shapes are unchanged from the
+// original API, so existing agents (Muse) keep working as-is.
+const send = (status, fn) => ah(async (req, res) => res.status(status).json(await fn(req)));
+
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'eh-two-eh' }));
-
-app.get('/api/dashboard', requireApiAuth, ah(async (req, res) => {
-  const rows = await db.all('SELECT * FROM entries ORDER BY id ASC');
-  const entries = [];
-  for (const r of rows) entries.push(await entryRow(r));
-  res.json({ entries, expenseSummary: expenseSummary(entries) });
-}));
-
-app.get('/api/calendar', requireApiAuth, ah(async (req, res) => {
-  const events = (await db.all('SELECT * FROM events ORDER BY date ASC, id ASC')).map((r) => ({
-    id: r.id, title: r.title, date: r.date, endDate: r.end_date || null, time: r.time || null,
-    location: r.location || null, note: r.note || null, author: r.author, createdAt: r.created_at,
-  }));
-  res.json({ events });
-}));
-
-app.get('/api/activity', requireApiAuth, ah(async (req, res) => {
-  const rows = (await db.all('SELECT * FROM activity ORDER BY id DESC LIMIT 500')).map((r) => ({
-    id: r.id, actor: r.actor, action: r.action, description: r.description, createdAt: r.created_at,
-  }));
-  res.json({ activity: rows });
-}));
-
-function validateEntryInput(b, isCreate) {
-  if (isCreate) {
-    if (!b.type || !ENTRY_TYPES.includes(b.type)) return 'type must be one of: ' + ENTRY_TYPES.join(', ');
-    if (!b.title || typeof b.title !== 'string') return 'title is required';
-    if (!b.author || !AUTHORS.includes(b.author)) return 'author must be one of: ' + AUTHORS.join(', ');
-  }
-  if (b.author !== undefined && !AUTHORS.includes(b.author)) return 'author must be one of: ' + AUTHORS.join(', ');
-  if (b.type === 'expense' || (isCreate && b.type === 'expense')) {
-    if (typeof b.amount !== 'number' || !(b.amount > 0)) return 'expense amount must be a number > 0';
-    if (!b.currency || typeof b.currency !== 'string') return 'expense currency is required (e.g. KRW, SGD)';
-    if (!['partner-a', 'partner-b'].includes(b.paidBy)) return 'expense paidBy must be partner-a or partner-b';
-  }
-  if (b.type === 'link' && isCreate && !b.url) return 'link url is required';
-  if (b.type === 'chart' && b.chart) {
-    if (!['bar', 'line'].includes(b.chart.kind)) return 'chart.kind must be bar or line';
-    if (!Array.isArray(b.chart.series) || !b.chart.series.length) return 'chart.series must be a non-empty array of {label, value}';
-  }
-  if (b.type === 'table' && b.table) {
-    if (!Array.isArray(b.table.columns) || !Array.isArray(b.table.rows)) return 'table needs columns (string[]) and rows (string[][])';
-  }
-  return null;
-}
-
-app.post('/api/entries', requireApiKey, ah(async (req, res) => {
-  const b = req.body || {};
-  const err = validateEntryInput(b, true);
-  if (err) return res.status(400).json({ error: err });
-  const items = Array.isArray(b.items) ? b.items.map((t) => ({ text: String(t), done: false })) : null;
-  const info = await db.run(`INSERT INTO entries
-    (type, title, author, created_at, body, url, items, done, amount, currency, paid_by, chart_json, table_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    b.type, b.title, b.author, now(),
-    b.body ?? null, b.url ?? null, items ? JSON.stringify(items) : null,
-    b.done ? 1 : 0, b.amount ?? null, b.currency ?? null, b.paidBy ?? null,
-    b.chart ? JSON.stringify(b.chart) : null, b.table ? JSON.stringify(b.table) : null,
-  );
-  const entry = await entryRow(await db.get('SELECT * FROM entries WHERE id = ?', info.lastInsertRowid));
-  await logActivity(b.author, 'added', `added a ${b.type}: "${b.title}"`);
-  res.status(201).json({ entry });
-}));
-
-app.patch('/api/entries/:id', requireApiKey, ah(async (req, res) => {
-  const id = Number(req.params.id);
-  const row = await db.get('SELECT * FROM entries WHERE id = ?', id);
-  if (!row) return res.status(404).json({ error: 'entry not found' });
-  const b = req.body || {};
-  const err = validateEntryInput(b, false);
-  if (err) return res.status(400).json({ error: err });
-  const actor = AUTHORS.includes(b.author) ? b.author : row.author;
-  const sets = [];
-  const vals = [];
-  const set = (col, v) => { sets.push(`${col} = ?`); vals.push(v); };
-  if (b.title !== undefined) set('title', b.title);
-  if (b.body !== undefined) set('body', b.body);
-  if (b.url !== undefined) set('url', b.url);
-  if (b.amount !== undefined) set('amount', b.amount);
-  if (b.currency !== undefined) set('currency', b.currency);
-  if (b.paidBy !== undefined) set('paid_by', b.paidBy);
-  if (b.chart !== undefined) set('chart_json', JSON.stringify(b.chart));
-  if (b.table !== undefined) set('table_json', JSON.stringify(b.table));
-  if (b.done !== undefined) set('done', b.done ? 1 : 0);
-  let desc = `updated "${row.title}"`;
-  if (Array.isArray(b.items)) set('items', JSON.stringify(b.items.map((it) => typeof it === 'string' ? { text: it, done: false } : { text: String(it.text), done: !!it.done })));
-  if (Number.isInteger(b.itemIndex) && typeof b.itemDone === 'boolean' && row.items) {
-    const items = JSON.parse(row.items);
-    if (items[b.itemIndex]) {
-      items[b.itemIndex].done = b.itemDone;
-      set('items', JSON.stringify(items));
-      desc = `${b.itemDone ? 'checked off' : 'unchecked'} "${items[b.itemIndex].text}" in "${row.title}"`;
-    }
-  }
-  if (b.done !== undefined && row.type === 'task') desc = `${b.done ? 'completed' : 'reopened'} the task "${row.title}"`;
-  if (sets.length) await db.run(`UPDATE entries SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
-  const entry = await entryRow(await db.get('SELECT * FROM entries WHERE id = ?', id));
-  await logActivity(actor, 'updated', desc);
-  res.json({ entry });
-}));
-
-app.delete('/api/entries/:id', requireApiKey, ah(async (req, res) => {
-  const id = Number(req.params.id);
-  const row = await db.get('SELECT * FROM entries WHERE id = ?', id);
-  if (!row) return res.status(404).json({ error: 'entry not found' });
-  const actor = AUTHORS.includes(req.body?.author) ? req.body.author : row.author;
-  await db.run('DELETE FROM entries WHERE id = ?', id);
-  await logActivity(actor, 'deleted', `deleted a ${row.type}: "${row.title}"`);
-  res.json({ ok: true });
-}));
-
-app.post('/api/events', requireApiKey, ah(async (req, res) => {
-  const b = req.body || {};
-  if (!b.title || typeof b.title !== 'string') return res.status(400).json({ error: 'title is required' });
-  if (!b.date || !/^\d{4}-\d{2}-\d{2}$/.test(b.date)) return res.status(400).json({ error: 'date is required as YYYY-MM-DD' });
-  if (b.endDate && !/^\d{4}-\d{2}-\d{2}$/.test(b.endDate)) return res.status(400).json({ error: 'endDate must be YYYY-MM-DD' });
-  if (!b.author || !AUTHORS.includes(b.author)) return res.status(400).json({ error: 'author must be one of: ' + AUTHORS.join(', ') });
-  const info = await db.run(`INSERT INTO events (title, date, end_date, time, location, note, author, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.title, b.date, b.endDate ?? null, b.time ?? null, b.location ?? null, b.note ?? null, b.author, now());
-  const ev = await db.get('SELECT * FROM events WHERE id = ?', info.lastInsertRowid);
-  await logActivity(b.author, 'added', `added "${b.title}" to the calendar on ${b.date}`);
-  res.status(201).json({ event: { id: ev.id, title: ev.title, date: ev.date, endDate: ev.end_date || null, time: ev.time || null, location: ev.location || null, note: ev.note || null, author: ev.author, createdAt: ev.created_at } });
-}));
-
-app.delete('/api/events/:id', requireApiKey, ah(async (req, res) => {
-  const id = Number(req.params.id);
-  const row = await db.get('SELECT * FROM events WHERE id = ?', id);
-  if (!row) return res.status(404).json({ error: 'event not found' });
-  const actor = AUTHORS.includes(req.body?.author) ? req.body.author : row.author;
-  await db.run('DELETE FROM events WHERE id = ?', id);
-  await logActivity(actor, 'deleted', `deleted "${row.title}" from the calendar (${row.date})`);
-  res.json({ ok: true });
-}));
+app.get('/api/dashboard', requireApiAuth, send(200, () => hub.dashboard()));
+app.get('/api/calendar', requireApiAuth, send(200, () => hub.calendar()));
+app.get('/api/activity', requireApiAuth, send(200, () => hub.activity()));
+app.get('/api/overview', requireApiAuth, send(200, (req) => hub.overview(req.query.activityLimit)));
+app.post('/api/entries', requireApiKey, send(201, (req) => hub.createEntry(req.body || {})));
+app.patch('/api/entries/:id', requireApiKey, send(200, (req) => hub.updateEntry(req.params.id, req.body || {})));
+app.delete('/api/entries/:id', requireApiKey, send(200, (req) => hub.deleteEntry(req.params.id, req.body?.author)));
+app.post('/api/events', requireApiKey, send(201, (req) => hub.createEvent(req.body || {})));
+app.delete('/api/events/:id', requireApiKey, send(200, (req) => hub.deleteEvent(req.params.id, req.body?.author)));
 
 // File upload: multipart form-data (field "file") OR JSON {fileName, mimeType, dataBase64}.
-// File bytes live in the database (files.data BLOB), so they survive restarts
-// on either backend — local file or Turso.
-app.post('/api/files', requireApiKey, upload.single('file'), ah(async (req, res) => {
-  let fileName, mimeType, buffer;
+app.post('/api/files', requireApiKey, upload.single('file'), send(201, (req) => {
+  const b = req.body || {};
   if (req.file) {
-    fileName = req.file.originalname;
-    mimeType = req.file.mimetype;
-    buffer = req.file.buffer;
-  } else {
-    const b = req.body || {};
-    if (!b.fileName || !b.mimeType || !b.dataBase64) {
-      return res.status(400).json({ error: 'send multipart file, or JSON {fileName, mimeType, dataBase64}' });
-    }
-    fileName = b.fileName;
-    mimeType = b.mimeType;
-    buffer = Buffer.from(b.dataBase64, 'base64');
+    return hub.storeFile({ fileName: req.file.originalname, mimeType: req.file.mimetype, buffer: req.file.buffer, author: b.author, title: b.title });
   }
-  if (!buffer.length) return res.status(400).json({ error: 'empty file' });
-  const author = AUTHORS.includes(req.body?.author) ? req.body.author : 'partner-a-muse';
-  const title = req.body?.title || fileName;
-  const f = await db.run('INSERT INTO files (file_name, mime_type, size, data, created_at) VALUES (?, ?, ?, ?, ?)',
-    fileName, mimeType, buffer.length, buffer, now());
-  const info = await db.run(`INSERT INTO entries (type, title, author, created_at, file_id) VALUES ('file', ?, ?, ?, ?)`,
-    title, author, now(), f.lastInsertRowid);
-  const entry = await entryRow(await db.get('SELECT * FROM entries WHERE id = ?', info.lastInsertRowid));
-  await logActivity(author, 'added', `uploaded a file: "${fileName}"`);
-  res.status(201).json({ entry });
+  if (!b.fileName || !b.mimeType || !b.dataBase64) throw bad('send multipart file, or JSON {fileName, mimeType, dataBase64}');
+  return hub.storeFile({ fileName: b.fileName, mimeType: b.mimeType, buffer: Buffer.from(b.dataBase64, 'base64'), author: b.author, title: b.title });
 }));
 
 app.get('/api/files/:id', requireApiAuth, ah(async (req, res) => {
-  const f = await db.get('SELECT * FROM files WHERE id = ?', Number(req.params.id));
-  if (!f) return res.status(404).json({ error: 'file not found' });
-  res.set('Content-Type', f.mime_type);
-  res.set('Content-Disposition', `inline; filename="${f.file_name.replace(/"/g, '')}"`);
-  res.send(Buffer.from(f.data)); // both backends return blobs as Uint8Array
+  const f = await hub.getFile(req.params.id);
+  res.set('Content-Type', f.mimeType);
+  res.set('Content-Disposition', `inline; filename="${f.fileName.replace(/"/g, '')}"`);
+  res.send(f.data);
 }));
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
 // Any error from an async handler lands here as JSON, never a hung request.
 app.use((err, req, res, next) => {
-  console.error('[eh-two-eh] request error:', err && err.message ? err.message : err);
   if (res.headersSent) return next(err);
+  if (err instanceof HubError) return res.status(err.status).json({ error: err.message });
+  if (err && err.type === 'entity.parse.failed') {
+    if (req.path.startsWith('/mcp')) return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: body is not valid JSON' } });
+    return res.status(400).json({ error: 'invalid JSON body' });
+  }
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'request body too large (25 MB max)' });
+  console.error('[eh-two-eh] request error:', err && err.message ? err.message : err);
   res.status(500).json({ error: 'internal error' });
 });
 

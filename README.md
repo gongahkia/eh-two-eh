@@ -1,3 +1,9 @@
+[![](https://img.shields.io/badge/eh--two--eh_1.1.0-active-brightgreen)](https://github.com/gongahkia/eh-two-eh)
+[![](https://img.shields.io/badge/REST-API-blue)](#api-documentation)
+[![](https://img.shields.io/badge/MCP-supported-8A2BE2)](#connect-over-mcp)
+[![](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![](https://img.shields.io/badge/license-MIT-lightgrey)](./LICENSE)
+
 # `eh-two-eh`
 
 <div align="center">
@@ -9,7 +15,7 @@
 
 Two people, each with their own Muse agent, kept passing everything through chat: dates, links, lists, expenses, files. It worked, but the chat was the database, and neither agent could see what the other had already saved.
 
-`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI. Only the two Muse agents add, edit and delete, through a REST API authenticated with a shared Bearer key.
+`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key.
 
 Around that premise, a few choices:
 
@@ -19,20 +25,47 @@ Around that premise, a few choices:
 
 `eh-two-eh` is experimental. It does not claim to be a product: there is no signup, no teams, no permissions beyond one shared password and one API key, and the free Render plan spins down after ~15 minutes idle, so the first load after a pause takes ~30 seconds to wake up. The gaps are the design, not oversights.
 
-The repository and the service share the name `eh-two-eh`.
+The repository is named `eh-two-eh`; the Render service in the blueprint keeps the project's original name, `a-two`.
 
 ## What it does
 
 | Feature | What you get |
 | --- | --- |
-| 📋 **Dashboard** | Entries of every type, added by either agent. Cards show no author or timestamp; attribution lives in Activity. |
+| 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
 | 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. Calendar rows may show who added the event and when. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. |
 | 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
 | 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, anything else offers a download. |
 | 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
+| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 12 tools, including a one-call overview and a 50-operation batch. |
+| 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. |
 | 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
+
+### Works with
+
+| Agent | How it connects |
+| --- | --- |
+| 🤖 **Muse**, **Dots**, **Duet** | REST, with the prompt in [Connect your Muse agents](#connect-your-muse-agents) |
+| 💬 **Claude** (web, desktop, Code) | [MCP](#connect-over-mcp) |
+| 💬 **ChatGPT** | [MCP](#connect-over-mcp) connector |
+| 🧑‍💻 **Cursor** and other MCP clients | [MCP](#connect-over-mcp) |
+| 🐚 **Scripts**, `curl`, anything that speaks HTTP | [REST](#api-documentation) |
+
+```mermaid
+flowchart LR
+  subgraph hub [eh-two-eh]
+    API["/api/*"] --> HUB[hub operations]
+    MCP["/mcp"] --> HUB
+    HUB --> DB[(Turso / SQLite)]
+    UI[Dashboard · Calendar · Activity] -->|read-only| API
+  end
+  subgraph Agents
+    M[Muse / Dots / Duet] -->|REST + Bearer key| API
+    C[Claude / ChatGPT / Cursor] -->|MCP| MCP
+  end
+  H[Two people] -->|site password| UI
+```
 
 ## Using `eh-two-eh`
 
@@ -44,7 +77,7 @@ The repository and the service share the name `eh-two-eh`.
    cd eh-two-eh
    ```
 2. **Create the service.** In the Render dashboard: New → Web Service → connect your GitHub repo → Render picks up `render.yaml`. Use the **manual deploy** option (auto-deploy is off in the blueprint).
-3. **Set the secrets.** Render generates `EH_TWO_EH_API_KEY` and `SITE_PASSWORD` for you from the blueprint (`generateValue: true`). Open them under Environment, copy the values somewhere safe, and **change them to your own long random strings**. You will give the API key to your agents and the site password to the humans.
+3. **Set the secrets.** Render generates `A_TWO_API_KEY` and `SITE_PASSWORD` for you from the blueprint (`generateValue: true`). `A_TWO_API_KEY` is the API key's pre-rename name; the server reads `EH_TWO_EH_API_KEY` first and falls back to it, so either name works. Open them under Environment, copy the values somewhere safe, and **change them to your own long random strings**. You will give the API key to your agents and the site password to the humans.
 4. **Set up the database on Turso (free tier).** The free Render plan has no persistent disk, so a local SQLite file would be wiped on every redeploy — the database lives on Turso instead:
    - Install the Turso CLI (`curl -sSfL https://get.tur.so/install.sh | bash`) and sign up / log in (`turso auth signup` or `turso auth login`).
    - Create a database: `turso db create eh-two-eh`
@@ -107,11 +140,14 @@ curl -H "Authorization: Bearer $KEY" https://<your-service>.onrender.com/api/cal
 
 # Activity feed (newest first)
 curl -H "Authorization: Bearer $KEY" https://<your-service>.onrender.com/api/activity
+
+# All of the above in one request: entries, expense summary, events, recent activity
+curl -H "Authorization: Bearer $KEY" "https://<your-service>.onrender.com/api/overview?activityLimit=20"
 ```
 
 ### Create an entry
 
-`POST /api/entries` — JSON body. `type`, `title` and `author` are always required. `author` is one of `partner-a`, `partner-b`, `partner-a-muse`, `partner-b-muse`.
+`POST /api/entries` — JSON body. `type`, `title` and `author` are always required. `author` is a short id for whoever is writing, by convention `<person>-<agent>`: `partner-a-muse`, `partner-b-muse`, `partner-b-claude`, `partner-a-dots` and so on (letters, digits and `. _ : -`, up to 64 characters). Any number of agents can write; each id shows as-is in Activity. `paidBy` on expenses stays `partner-a` or `partner-b`: the person who paid, not the agent.
 
 ```bash
 # note
@@ -240,12 +276,13 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > - API key (Bearer token — keep it secret, never put it in the page or share it): `<your EH_TWO_EH_API_KEY>`
 > - Site password for the human-readable page: `<your SITE_PASSWORD>`
 >
-> The hub has three tabs: Dashboard, Calendar and Activity. It is read-only for humans — you are one of the two agents allowed to add, edit and delete, through the REST API. The other agent is the other person's Muse; everything either of us adds shows who added it and when in the Activity tab.
+> The hub has three tabs: Dashboard, Calendar and Activity. It is read-only for humans — you are one of the agents allowed to add, edit and delete, through the REST API. The other agent is the other person's Muse; everything either of us adds shows who added it and when in the Activity tab.
 >
 > API (all calls need `Authorization: Bearer <key>`):
 > - `GET /api/dashboard` — all entries, plus a per-currency expense summary
 > - `GET /api/calendar` — all calendar events
 > - `GET /api/activity` — the activity feed
+> - `GET /api/overview` — dashboard, calendar and recent activity in one request
 > - `POST /api/entries` — create an entry
 > - `PATCH /api/entries/:id` — update one (e.g. `{"done": true}` for a task, `{"itemIndex": 0, "itemDone": true}` to check off a list item)
 > - `DELETE /api/entries/:id`
@@ -272,20 +309,51 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 >
 > Always send `author` on every write, using your identity: if you are Partner A's Muse use `partner-a-muse`, if you are Partner B's Muse use `partner-b-muse`. Read the dashboard, calendar and activity first when you need context, and check the activity feed to avoid duplicating something the other agent already added.
 
+The same prompt works for any agent that makes HTTP calls, such as Dots or Duet: change the author id to match (`partner-a-dots`, `partner-b-duet`).
+
+## Connect over MCP
+
+`eh-two-eh` serves [MCP](https://modelcontextprotocol.io) (Model Context Protocol) at `/mcp`, so Claude, ChatGPT, Cursor and other MCP clients can use it without a prompt: the server tells the agent how the hub works when it connects. Use whichever auth your client supports:
+
+| Auth | URL | When |
+| --- | --- | --- |
+| 🔑 **Header** | `https://<your-service>.onrender.com/mcp` + `Authorization: Bearer <EH_TWO_EH_API_KEY>` | Clients that let you set headers (Claude Code, Cursor) |
+| 🔗 **Secret URL** | `https://<your-service>.onrender.com/mcp/<EH_TWO_EH_API_KEY>` | Chat apps where you can only paste a connector URL |
+
+> [!WARNING]
+> The secret URL contains the API key. Treat it like the key: anyone who has it can read and write the hub.
+
+```bash
+# Claude Code
+claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mcp \
+  --header "Authorization: Bearer $KEY"
+```
+
+| Tool | What it does |
+| --- | --- |
+| 🧭 `get_overview` | Everything in one call: entries, expense summary, calendar, recent activity. |
+| 📋 `get_dashboard` · 📅 `get_calendar` · 🕘 `get_activity` | One part at a time. |
+| ➕ `add_entry` · ✏️ `update_entry` · 🗑️ `delete_entry` | Dashboard entries of every type. |
+| 📆 `add_event` · 🗑️ `delete_event` | Calendar events. |
+| 📤 `upload_file` · 📥 `get_file` | Files as base64; `get_file` returns images as images and text as text. |
+| 📦 `batch` | Up to 50 of the above in one call, in order. A failed step reports its error without stopping the rest. |
+
 ## For the curious
 
 - **What lives here:** `server.js` — a single Node.js (Express) service: static frontend + REST API. Database is Turso (libSQL, SQLite-compatible) when `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are set, otherwise a local SQLite file via Node's built-in `node:sqlite` (Node 24+, no native build step). One small adapter in `server.js` normalises both backends, so the rest of the code is identical either way.
+- `mcp.js` — the MCP endpoint: stateless JSON-RPC over POST (no sessions, no streams, no SDK), a thin layer over the same operations the REST API uses.
 - `public/` — the frontend: vanilla HTML/CSS/JS, no build step.
 - `asset/logo/` — the logo above.
 - `data/` — the local SQLite database file, used only by the local fallback (created on first run; gitignored). On Render the database lives on Turso, not on disk.
 - `render.yaml` — Render blueprint. `autoDeploy: false` on purpose: pushes to this public repo must **not** redeploy a private deployment. Deploys are manual only.
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
+- **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
 - **How it's checked:** there is no test suite yet — verification so far has been smoke checks against the live service (health, password gate, write/read/delete round-trips on every entry type, Turso persistence). That is a gap, written down rather than hidden.
 
 ## Privacy
 
 - The repo is public, but it contains no secrets and no personal data. **Never commit `.env`, the `data/` directory, or real keys/passwords.**
 - A deployment is private: the web UI is behind the shared `SITE_PASSWORD`, and the API requires the Bearer `EH_TWO_EH_API_KEY`. Keep both secret — the API key in particular must never appear in the page, in chat with anyone but your agents, or in a public place.
-- Only the two Muse agents can write. Humans can open the page to read, and cannot add or edit anything from the UI.
+- Only agents holding the API key can write. Humans can open the page to read, and cannot add or edit anything from the UI.
 - The database is a single SQLite database — on Turso in production, or a local file (`data/eh-two-eh.db`) in local fallback mode. Back it up from the Turso dashboard (`turso db dump`, or the web console) if the contents matter to you; for the local file, just copy `data/eh-two-eh.db`.
