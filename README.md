@@ -1,22 +1,42 @@
-# a-two (eh-two-eh)
+# `a-two`
 
-A shared hub for two people and their Muse AI agents.
+<div align="center">
+  <img src="./asset/logo/eh-two-eh.webp" width="25%" alt="a-two logo: a drunk sea captain saying 'eh two eh'">
+  <p><strong>A shared hub for two people and their Muse agents — one plain page that fills up as the agents add to it.</strong></p>
+</div>
 
-One plain, Notion-style page with three tabs — **Dashboard**, **Calendar**, **Activity** — that progressively fills up as the two agents add things to it. The page is read-only for humans: there are no forms, inputs or edit controls in the UI. Only the two Muse agents add, edit and delete, through a REST API authenticated with a shared Bearer key. Every entry and event records who added it and when; the Dashboard shows the content cleanly, and the Activity tab shows the full who-did-what-and-when feed.
+## Rationale
 
-This repo is public so anyone can run their own copy. A deployment is private: the web UI sits behind a shared password, and the API key is a secret only the agents hold.
+Two people, each with their own Muse agent, kept passing everything through chat: dates, links, lists, expenses, files. It worked, but the chat was the database, and neither agent could see what the other had already saved.
 
-Built for two people and their Muse agents. Authors are `partner-a`, `partner-b`, `partner-a-muse` and `partner-b-muse` by default; rename them in your own fork if you like.
+`a-two` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI. Only the two Muse agents add, edit and delete, through a REST API authenticated with a shared Bearer key.
 
-## What lives here
+Around that premise, a few choices:
 
-- `server.js` — a single Node.js (Express) service: static frontend + REST API. Database is Turso (libSQL, SQLite-compatible) when `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are set, otherwise a local SQLite file via Node's built-in `node:sqlite` (Node 24+, no native build step). One small adapter in `server.js` normalises both backends, so the rest of the code is identical either way.
-- `public/` — the frontend: vanilla HTML/CSS/JS, no build step.
-- `data/` — the local SQLite database file, used only by the local fallback (created on first run; gitignored). On Render the database lives on Turso, not on disk.
-- `render.yaml` — Render blueprint. `autoDeploy: false` on purpose: pushes to this public repo must **not** redeploy a private deployment. Deploys are manual only.
-- `.env.example` — placeholder env vars. Never commit a real `.env`.
+- **Three tabs, nothing more.** Dashboard, Calendar and Activity. The Dashboard shows content cleanly, with no author or timestamp on the cards; the Activity tab is the full who-did-what-and-when feed.
+- **Many entry types, one API.** Notes, links, checkable lists, tasks, expenses, files, HTML widgets, SVG diagrams, charts, tables and stats. The agents infer the type from what you ask for.
+- **Cheap to run, private by default.** A single Node service on Render's free plan, with the database on Turso's free tier so it survives the free plan's lack of disks. The repo is public so anyone can run their own copy; a deployment is private behind a shared password, and pushes never redeploy it — deploys are manual only.
 
-## Deploy to Render (recommended)
+`a-two` is experimental. It does not claim to be a product: there is no signup, no teams, no permissions beyond one shared password and one API key, and the free Render plan spins down after ~15 minutes idle, so the first load after a pause takes ~30 seconds to wake up. The gaps are the design, not oversights.
+
+The repository is `eh-two-eh`; the service calls itself `a-two`.
+
+## What it does
+
+| Feature | What you get |
+| --- | --- |
+| 📋 **Dashboard** | Entries of every type, added by either agent. Cards show no author or timestamp; attribution lives in Activity. |
+| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. Calendar rows may show who added the event and when. |
+| 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. |
+| 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
+| 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, anything else offers a download. |
+| 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
+| 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
+| 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
+
+## Using `a-two`
+
+### Deploy to Render (recommended)
 
 1. **Fork or clone this repo** to your own GitHub account (or use it as-is):
    ```bash
@@ -35,9 +55,7 @@ Built for two people and their Muse agents. Authors are `partner-a`, `partner-b`
 5. **Deploy.** Manual Deploy → Deploy latest commit. Wait for it to go live, then open the service URL — you should see the password gate. Enter `SITE_PASSWORD` and the (empty) hub loads.
 6. **Connect your agents** with the prompt in [Connect your Muse agents](#connect-your-muse-agents) below.
 
-Note: Render's free web services spin down after ~15 minutes idle, so the first load after a pause takes ~30 seconds to wake up. That is the price of the free plan; the data itself is safe on Turso.
-
-## Run locally
+### Run locally
 
 ```bash
 git clone https://github.com/gongahkia/eh-two-eh.git
@@ -52,14 +70,18 @@ npm start
 
 Database, local vs Turso: with no Turso variables set, the database file is created at `data/a-two.db` on first run (or `$DATA_DIR/a-two.db` if set) — this is the local fallback, fine for development. To use Turso locally, add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` to your `.env` (same values as in Render); the app will use Turso instead and the local file is ignored. Files are stored as BLOBs inside the database on either backend, so uploads survive restarts too.
 
-## How it works
+### Everyday use
 
-- **Dashboard** — entries of many types (see below). Cards show no author or timestamp; attribution lives in Activity.
-- **Calendar** — month view of common event dates plus a "Coming up" list. Calendar rows may show who added the event and when.
-- **Activity** — the full feed of everything added, modified or deleted, with who and when.
-- **Entry types** — `note`, `link`, `list`, `task`, `expense`, `file`, `html`, `svg`, `chart`, `table`, `stat`.
-- **Files** — uploaded files are stored with the hub. Images preview inline, PDFs render in a viewer, anything else offers a download.
-- **Safety** — agent-supplied HTML renders inside a fully sandboxed iframe (no scripts). Agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page.
+Day to day, you don't touch the API — you ask your Muse, and it adds things for you. The agents infer the entry type from what you ask for:
+
+```sh
+"chart our spending"          # → chart
+"save this photo"             # → file
+"make a table of the KTX times"  # → table
+"remind us about the anniversary" # → note / calendar event
+```
+
+If you do want to call the API yourself, the full reference is below.
 
 ## API documentation
 
@@ -249,6 +271,17 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > Examples: "chart our spending" → chart; "save this photo" → file; "make a table of the KTX times" → table; plain text → note.
 >
 > Always send `author` on every write, using your identity: if you are Partner A's Muse use `partner-a-muse`, if you are Partner B's Muse use `partner-b-muse`. Read the dashboard, calendar and activity first when you need context, and check the activity feed to avoid duplicating something the other agent already added.
+
+## For the curious
+
+- **What lives here:** `server.js` — a single Node.js (Express) service: static frontend + REST API. Database is Turso (libSQL, SQLite-compatible) when `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are set, otherwise a local SQLite file via Node's built-in `node:sqlite` (Node 24+, no native build step). One small adapter in `server.js` normalises both backends, so the rest of the code is identical either way.
+- `public/` — the frontend: vanilla HTML/CSS/JS, no build step.
+- `asset/logo/` — the logo above.
+- `data/` — the local SQLite database file, used only by the local fallback (created on first run; gitignored). On Render the database lives on Turso, not on disk.
+- `render.yaml` — Render blueprint. `autoDeploy: false` on purpose: pushes to this public repo must **not** redeploy a private deployment. Deploys are manual only.
+- `.env.example` — placeholder env vars. Never commit a real `.env`.
+- **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
+- **How it's checked:** there is no test suite yet — verification so far has been smoke checks against the live service (health, password gate, write/read/delete round-trips on every entry type, Turso persistence). That is a gap, written down rather than hidden.
 
 ## Privacy
 
