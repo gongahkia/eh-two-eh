@@ -1,0 +1,30 @@
+# Render blueprint for a-two.
+#
+# IMPORTANT: autoDeploy is false on purpose. Pushes to the public repo must
+# NOT trigger a redeploy of a private deployment. Deploy only manually from
+# the Render dashboard (or a deploy hook you trigger yourself).
+#
+# After the first deploy, attach a persistent disk in the Render dashboard:
+#   Disks -> Add Disk -> name "a-two-data", mount path /data, size 1 GB
+# and set the DATA_DIR env var to /data (see below). Without a disk, the
+# SQLite file lives on ephemeral storage and is lost on redeploy.
+
+services:
+  - type: web
+    name: a-two
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    autoDeploy: false
+    plan: free
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: DATA_DIR
+        value: /data
+      - key: A_TWO_API_KEY
+        generateValue: true
+      - key: SITE_PASSWORD
+        generateValue: true

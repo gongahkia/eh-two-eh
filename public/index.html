@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared Hub</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main>
+  <nav class="tabs">
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="calendar">Calendar</button>
+    <button data-tab="activity">Activity</button>
+  </nav>
+
+  <section id="tab-dashboard" class="tab active">
+    <div id="expense-summary"></div>
+    <div id="entries"></div>
+  </section>
+
+  <section id="tab-calendar" class="tab">
+    <div class="cal-head">
+      <button id="cal-prev" aria-label="Previous month">&larr;</button>
+      <span id="cal-title"></span>
+      <button id="cal-next" aria-label="Next month">&rarr;</button>
+    </div>
+    <div id="calendar-grid"></div>
+    <h2>Coming up</h2>
+    <div id="coming-up"></div>
+  </section>
+
+  <section id="tab-activity" class="tab">
+    <div id="activity-feed"></div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
