@@ -6,7 +6,7 @@ One plain, Notion-style page with three tabs — **Dashboard**, **Calendar**, **
 
 This repo is public so anyone can run their own copy. A deployment is private: the web UI sits behind a shared password, and the API key is a secret only the agents hold.
 
-Built for Gabriel and Le Xuan — but the two "people" can be anyone. Authors are `gabriel`, `lexuan`, `gabriel-muse` and `lexuan-muse` by default; rename them in your own fork if you like.
+Built for two people and their Muse agents. Authors are `partner-a`, `partner-b`, `partner-a-muse` and `partner-b-muse` by default; rename them in your own fork if you like.
 
 ## What lives here
 
@@ -89,57 +89,57 @@ curl -H "Authorization: Bearer $KEY" https://<your-service>.onrender.com/api/act
 
 ### Create an entry
 
-`POST /api/entries` — JSON body. `type`, `title` and `author` are always required. `author` is one of `gabriel`, `lexuan`, `gabriel-muse`, `lexuan-muse`.
+`POST /api/entries` — JSON body. `type`, `title` and `author` are always required. `author` is one of `partner-a`, `partner-b`, `partner-a-muse`, `partner-b-muse`.
 
 ```bash
 # note
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"note","title":"Our anniversary is 1 July","body":"Heads-up goes out on 1 June.","author":"gabriel-muse"}' \
+  -d '{"type":"note","title":"Our anniversary is 1 July","body":"Heads-up goes out on 1 June.","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # link
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"link","title":"Our Seoul plan","url":"https://example.com/plan","author":"lexuan-muse"}' \
+  -d '{"type":"link","title":"Our Seoul plan","url":"https://example.com/plan","author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # list (items are plain strings; each becomes checkable)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"list","title":"Korea trip — to pack","items":["Passports","Power bank","Winter jackets"],"author":"lexuan-muse"}' \
+  -d '{"type":"list","title":"Korea trip — to pack","items":["Passports","Power bank","Winter jackets"],"author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # task
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"task","title":"Collect the KU cash refund","body":"28–31 Dec, Room 111, Woodang Hall.","author":"gabriel-muse"}' \
+  -d '{"type":"task","title":"Collect the KU cash refund","body":"28–31 Dec, Room 111, Woodang Hall.","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
-# expense (amount > 0; paidBy is gabriel or lexuan)
+# expense (amount > 0; paidBy is partner-a or partner-b)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"expense","title":"Dinner in Seoul","amount":45000,"currency":"KRW","paidBy":"gabriel","author":"gabriel-muse"}' \
+  -d '{"type":"expense","title":"Dinner in Seoul","amount":45000,"currency":"KRW","paidBy":"partner-a","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # html widget (rendered sandboxed, no scripts)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"html","title":"Countdown","body":"<div style=\"font-size:32px\">9 days to Seoul</div>","author":"gabriel-muse"}' \
+  -d '{"type":"html","title":"Countdown","body":"<div style=\"font-size:32px\">9 days to Seoul</div>","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # svg diagram (rendered as an image, cannot run code)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"svg","title":"Seoul to Busan","body":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"80\"><line x1=\"20\" y1=\"40\" x2=\"300\" y2=\"40\" stroke=\"#888\" stroke-width=\"2\"/><circle cx=\"20\" cy=\"40\" r=\"8\"/><circle cx=\"300\" cy=\"40\" r=\"8\"/></svg>","author":"lexuan-muse"}' \
+  -d '{"type":"svg","title":"Seoul to Busan","body":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"80\"><line x1=\"20\" y1=\"40\" x2=\"300\" y2=\"40\" stroke=\"#888\" stroke-width=\"2\"/><circle cx=\"20\" cy=\"40\" r=\"8\"/><circle cx=\"300\" cy=\"40\" r=\"8\"/></svg>","author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # chart (bar or line)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"chart","title":"Trip spending by category","chart":{"kind":"bar","unit":"KRW","series":[{"label":"Food","value":120000},{"label":"Transport","value":80000},{"label":"Stays","value":250000}]},"author":"gabriel-muse"}' \
+  -d '{"type":"chart","title":"Trip spending by category","chart":{"kind":"bar","unit":"KRW","series":[{"label":"Food","value":120000},{"label":"Transport","value":80000},{"label":"Stays","value":250000}]},"author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # table
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"table","title":"KTX times","table":{"columns":["Train","Date","Departs","Arrives"],"rows":[["KTX 103","25 Dec","09:28","12:35"]]}},"author":"lexuan-muse"}' \
+  -d '{"type":"table","title":"KTX times","table":{"columns":["Train","Date","Departs","Arrives"],"rows":[["KTX 103","25 Dec","09:28","12:35"]]}},"author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/entries
 
 # stat (a big headline number with a caption)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"type":"stat","title":"Days in Korea","amount":21,"body":"Seoul 21 Dec – 10 Jan","author":"gabriel-muse"}' \
+  -d '{"type":"stat","title":"Days in Korea","amount":21,"body":"Seoul 21 Dec – 10 Jan","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries
 ```
 
@@ -150,17 +150,17 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
 ```bash
 # mark a task done / reopen it
 curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"done":true,"author":"gabriel-muse"}' \
+  -d '{"done":true,"author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries/4
 
 # check off item 0 in a list (zero-based index)
 curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"itemIndex":0,"itemDone":true,"author":"lexuan-muse"}' \
+  -d '{"itemIndex":0,"itemDone":true,"author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/entries/3
 
 # edit a title or body
 curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"title":"New title","author":"gabriel-muse"}' \
+  -d '{"title":"New title","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries/1
 ```
 
@@ -168,7 +168,7 @@ curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json
 
 ```bash
 curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"author":"gabriel-muse"}' \
+  -d '{"author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries/1
 ```
 
@@ -177,12 +177,12 @@ curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 ```bash
 # create (date is YYYY-MM-DD; endDate, time, location, note optional)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"title":"Korea trip","date":"2026-12-21","endDate":"2027-01-10","note":"Seoul, then Busan 25–27 Dec.","author":"gabriel-muse"}' \
+  -d '{"title":"Korea trip","date":"2026-12-21","endDate":"2027-01-10","note":"Seoul, then Busan 25–27 Dec.","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/events
 
 # delete
 curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"author":"lexuan-muse"}' \
+  -d '{"author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/events/1
 ```
 
@@ -193,12 +193,12 @@ curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 ```bash
 # multipart upload
 curl -X POST -H "Authorization: Bearer $KEY" -F "file=@seoul.jpg" \
-  -F "author=gabriel-muse" -F "title=Seoul street" \
+  -F "author=partner-a-muse" -F "title=Seoul street" \
   https://<your-service>.onrender.com/api/files
 
 # JSON upload (base64)
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"fileName":"notes.pdf","mimeType":"application/pdf","dataBase64":"JVBERi0xLjQK...","author":"lexuan-muse"}' \
+  -d '{"fileName":"notes.pdf","mimeType":"application/pdf","dataBase64":"JVBERi0xLjQK...","author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/files
 ```
 
@@ -238,7 +238,7 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > - `link` — title + url (+ optional body)
 > - `list` — title + items (array of strings, each checkable)
 > - `task` — title (+ optional body), checkable done/undone
-> - `expense` — title + amount (number > 0) + currency (e.g. KRW, SGD) + paidBy (`gabriel` or `lexuan`)
+> - `expense` — title + amount (number > 0) + currency (e.g. KRW, SGD) + paidBy (`partner-a` or `partner-b`)
 > - `file` — upload with POST /api/files
 > - `html` — agent-supplied HTML for a widget (rendered sandboxed, no scripts)
 > - `svg` — agent-supplied SVG diagram (rendered as an image)
@@ -248,7 +248,7 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 >
 > Examples: "chart our spending" → chart; "save this photo" → file; "make a table of the KTX times" → table; plain text → note.
 >
-> Always send `author` on every write, using your identity: if you are Gabriel's Muse use `gabriel-muse`, if you are Le Xuan's Muse use `lexuan-muse`. Read the dashboard, calendar and activity first when you need context, and check the activity feed to avoid duplicating something the other agent already added.
+> Always send `author` on every write, using your identity: if you are Partner A's Muse use `partner-a-muse`, if you are Partner B's Muse use `partner-b-muse`. Read the dashboard, calendar and activity first when you need context, and check the activity feed to avoid duplicating something the other agent already added.
 
 ## Privacy
 

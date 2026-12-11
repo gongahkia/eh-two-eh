@@ -32,7 +32,7 @@ function renderEntry(e) {
       inner += '<ul>' + (e.items || []).map((it) => `<li class="${it.done ? 'done' : ''}">${esc(it.text)}</li>`).join('') + '</ul>';
       break;
     case 'expense': {
-      const who = e.paidBy === 'gabriel' ? 'Gabriel' : 'Le Xuan';
+      const who = e.paidBy === 'partner-a' ? 'Partner A' : 'Partner B';
       inner += `<p>${fmtMoney(e.amount, e.currency)} · paid by ${who}</p>`;
       break;
     }
@@ -115,9 +115,9 @@ async function loadDashboard() {
   if (expenseSummary && expenseSummary.length) {
     sumEl.innerHTML = '<div class="expense-summary">' + expenseSummary.map((s) => {
       const owes = s.owes
-        ? `${s.owes.from === 'gabriel' ? 'Gabriel' : 'Le Xuan'} owes ${s.owes.to === 'gabriel' ? 'Gabriel' : 'Le Xuan'} ${fmtMoney(s.owes.amount, s.currency)}`
+        ? `${s.owes.from === 'partner-a' ? 'Partner A' : 'Partner B'} owes ${s.owes.to === 'partner-a' ? 'Partner A' : 'Partner B'} ${fmtMoney(s.owes.amount, s.currency)}`
         : 'Settled';
-      return `<div>${esc(s.currency)} — Gabriel paid ${fmtMoney(s.gabrielPaid, s.currency)} · Le Xuan paid ${fmtMoney(s.lexuanPaid, s.currency)} · ${esc(owes)}</div>`;
+      return `<div>${esc(s.currency)} — Partner A paid ${fmtMoney(s.partnerAPaid, s.currency)} · Partner B paid ${fmtMoney(s.partnerBPaid, s.currency)} · ${esc(owes)}</div>`;
     }).join('') + '</div>';
   } else sumEl.innerHTML = '';
   const el = $('#entries');

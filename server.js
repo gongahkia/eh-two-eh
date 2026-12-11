@@ -125,12 +125,12 @@ const SCHEMA = `
   );
 `;
 
-const AUTHORS = ['gabriel', 'lexuan', 'gabriel-muse', 'lexuan-muse'];
+const AUTHORS = ['partner-a', 'partner-b', 'partner-a-muse', 'partner-b-muse'];
 const ENTRY_TYPES = ['note', 'link', 'list', 'task', 'expense', 'file', 'html', 'svg', 'chart', 'table', 'stat'];
 
 const now = () => new Date().toISOString();
 const displayName = (a) =>
-  ({ gabriel: 'Gabriel', lexuan: 'Le Xuan', 'gabriel-muse': "Gabriel's Muse", 'lexuan-muse': "Le Xuan's Muse" }[a] || a);
+  ({ 'partner-a': 'Partner A', 'partner-b': 'Partner B', 'partner-a-muse': "Partner A's Muse", 'partner-b-muse': "Partner B's Muse" }[a] || a);
 
 // --- auth helpers ---------------------------------------------------------
 // The site-password session cookie is an HMAC of the password, so the server
@@ -190,18 +190,18 @@ function expenseSummary(entries) {
   for (const e of entries) {
     if (e.type !== 'expense') continue;
     const c = e.currency || 'SGD';
-    byCurrency[c] = byCurrency[c] || { currency: c, gabrielPaid: 0, lexuanPaid: 0 };
-    if (e.paidBy === 'gabriel') byCurrency[c].gabrielPaid += e.amount;
-    else if (e.paidBy === 'lexuan') byCurrency[c].lexuanPaid += e.amount;
+    byCurrency[c] = byCurrency[c] || { currency: c, partnerAPaid: 0, partnerBPaid: 0 };
+    if (e.paidBy === 'partner-a') byCurrency[c].partnerAPaid += e.amount;
+    else if (e.paidBy === 'partner-b') byCurrency[c].partnerBPaid += e.amount;
   }
   return Object.values(byCurrency).map((s) => {
-    const diff = s.gabrielPaid - s.lexuanPaid;
+    const diff = s.partnerAPaid - s.partnerBPaid;
     const owes = diff > 0.005
-      ? { from: 'lexuan', to: 'gabriel', amount: Math.round((diff / 2) * 100) / 100 }
+      ? { from: 'partner-b', to: 'partner-a', amount: Math.round((diff / 2) * 100) / 100 }
       : diff < -0.005
-        ? { from: 'gabriel', to: 'lexuan', amount: Math.round((-diff / 2) * 100) / 100 }
+        ? { from: 'partner-a', to: 'partner-b', amount: Math.round((-diff / 2) * 100) / 100 }
         : null;
-    return { ...s, gabrielPaid: Math.round(s.gabrielPaid * 100) / 100, lexuanPaid: Math.round(s.lexuanPaid * 100) / 100, owes };
+    return { ...s, partnerAPaid: Math.round(s.partnerAPaid * 100) / 100, partnerBPaid: Math.round(s.partnerBPaid * 100) / 100, owes };
   });
 }
 
@@ -281,7 +281,7 @@ function validateEntryInput(b, isCreate) {
   if (b.type === 'expense' || (isCreate && b.type === 'expense')) {
     if (typeof b.amount !== 'number' || !(b.amount > 0)) return 'expense amount must be a number > 0';
     if (!b.currency || typeof b.currency !== 'string') return 'expense currency is required (e.g. KRW, SGD)';
-    if (!['gabriel', 'lexuan'].includes(b.paidBy)) return 'expense paidBy must be gabriel or lexuan';
+    if (!['partner-a', 'partner-b'].includes(b.paidBy)) return 'expense paidBy must be partner-a or partner-b';
   }
   if (b.type === 'link' && isCreate && !b.url) return 'link url is required';
   if (b.type === 'chart' && b.chart) {
@@ -401,7 +401,7 @@ app.post('/api/files', requireApiKey, upload.single('file'), ah(async (req, res)
     buffer = Buffer.from(b.dataBase64, 'base64');
   }
   if (!buffer.length) return res.status(400).json({ error: 'empty file' });
-  const author = AUTHORS.includes(req.body?.author) ? req.body.author : 'gabriel-muse';
+  const author = AUTHORS.includes(req.body?.author) ? req.body.author : 'partner-a-muse';
   const title = req.body?.title || fileName;
   const f = await db.run('INSERT INTO files (file_name, mime_type, size, data, created_at) VALUES (?, ?, ?, ?, ?)',
     fileName, mimeType, buffer.length, buffer, now());
