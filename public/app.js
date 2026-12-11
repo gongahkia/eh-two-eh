@@ -49,8 +49,14 @@ function renderEntry(e) {
     case 'html': {
       const frame = document.createElement('iframe');
       frame.className = 'html-frame';
-      frame.setAttribute('sandbox', ''); // fully sandboxed: no scripts
+      frame.setAttribute('sandbox', 'allow-same-origin'); // no scripts; same-origin so the parent can size it to its content
       frame.srcdoc = e.body || '';
+      frame.addEventListener('load', () => {
+        try {
+          const h = frame.contentDocument.documentElement.scrollHeight;
+          if (h) frame.style.height = Math.min(h, 1200) + 'px';
+        } catch (_) { /* leave the default height */ }
+      });
       d.innerHTML = inner;
       d.appendChild(frame);
       return d;
