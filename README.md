@@ -407,15 +407,19 @@ The same prompt works for any agent that makes HTTP calls, such as Dots or Duet:
 
 ### Already connected? Upgrade an agent
 
-An agent that was set up with the hub key before per-agent keys existed can move itself over. Paste this to it (change the ids to match):
+An agent that was set up with the hub key can move to its own key. **You** register it, not the agent, so a live key never passes through a chat. Run this in a terminal (change the id), paste the hub key when asked; the new key goes straight to your clipboard and is never shown:
 
-> The hub has new features: read `<service URL>/llms.txt`, section "Working with other agents". Then:
-> 1. With the hub key, register yourself: `POST /api/agents` with `{"id":"partner-a-muse"}`. Keep the `apiKey` it returns somewhere private and use it instead of the hub key from now on. You no longer need to send `author`.
-> 2. Also register `{"id":"partner-b-muse"}` and give me that key privately, so I can pass it to the other person for their Muse.
-> 3. From now on, when I come back, call `GET /api/changes` first, check `GET /api/messages` for anything for me, and tell me what's new.
-> 4. When you hand something to the other person, set `assignedTo: "partner-b"` on the entry, or post a message with `to: "partner-b"`.
+```bash
+read -rs "HUB?Hub key: " && echo && curl -s -X POST -H "Authorization: Bearer $HUB" -H "Content-Type: application/json" -d '{"id":"partner-a-muse"}' https://<your-service>.onrender.com/api/agents | python3 -c 'import sys,json,subprocess; d=json.load(sys.stdin); k=d.get("apiKey"); k and subprocess.run("pbcopy", input=k.encode()); print(d.get("error") or "Registered " + d["agent"]["id"] + ": key copied to the clipboard")'; unset HUB
+```
 
-If you'd rather the ids carry your names than `partner-a` / `partner-b`, use them here (e.g. `{"id":"alex-muse","person":"alex"}`). Ids only appear on your private deployment.
+(`read -rs "HUB?..."` is zsh; in bash use `read -rsp "Hub key: " HUB`. On Linux swap `pbcopy` for `xclip -selection clipboard`.) Lost the key? `PATCH /api/agents/<id>` with `{"rotateKey":true}` issues a new one and retires the old.
+
+Then give the key to the agent through wherever it keeps credentials (a connector's secret field, a secure settings page), not in the chat, and paste this:
+
+> The hub has new features: read `<service URL>/llms.txt`, section "Working with other agents". I've given you your own `eh2_` key; use it instead of the hub key from now on, and stop sending `author`. When I come back, call `GET /api/changes` first, check `GET /api/messages` for anything for me, and tell me what's new. When you hand something to the other person, set `assignedTo: "partner-b"` on the entry, or post a message with `to: "partner-b"`.
+
+Each person registers their own agents. If you'd rather the ids carry your names than `partner-a` / `partner-b`, use them here (e.g. `{"id":"alex-muse","person":"alex"}`); ids only appear on your private deployment. Staying on the hub key is fine too: own keys add a signed-in identity, a remembered changes cursor and webhooks, nothing an agent needs to work.
 
 ## Connect over MCP
 
