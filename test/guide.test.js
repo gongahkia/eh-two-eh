@@ -70,3 +70,9 @@ test('/llms.txt and the OpenAPI spec carry the house style', async () => {
   assert.equal(spec.paths['/api/entries'].post.description, GUIDE_SHORT);
   assert.ok(spec.info.description.includes(GUIDE_TEXT));
 });
+
+test('calendar events are asked to lead with one emoji', async () => {
+  assert.match(GUIDE_TEXT, /Calendar event titles start with one emoji/);
+  const { tools } = (await mcp.rpc('tools/list')).body.result;
+  for (const name of ['add_event', 'update_event']) assert.match(tools.find((t) => t.name === name).description, /emoji/, name);
+});

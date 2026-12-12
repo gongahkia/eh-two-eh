@@ -29,6 +29,7 @@ const HTML_STYLE = [
 
 const ALSO = [
   'Anything with a date also goes on the calendar (add_event; multi-day trips get one event with endDate, not one per day).',
+  'Calendar event titles start with one emoji that fits, then the title: "✈️ Fly to Seoul — KE644", "🚄 KTX 103 — Seoul to Busan", "🎄 Christmas dinner", "🧗 Climbing + dinner". One emoji, not several.',
   'Changing something already on the hub? Update that entry instead of adding a second one.',
   'When in doubt between note and html, choose html.',
 ];
@@ -49,7 +50,7 @@ const GUIDE_TEXT = [
 // One line for tool and API descriptions.
 const GUIDE_SHORT = 'Pick the richest type that fits: details, options, plans or comparisons -> html (mobile-first, inline CSS, no scripts); '
   + 'numbers -> chart; same-shaped rows -> table; one number -> stat; checklist -> list; '
-  + 'note only for 1-3 plain sentences. Dated things also go on the calendar.';
+  + 'note only for 1-3 plain sentences. Dated things go on the calendar too, title led by one emoji.';
 
 // Is this note or task body really structured content that should be html?
 // Returns a hint for the agent, or null.

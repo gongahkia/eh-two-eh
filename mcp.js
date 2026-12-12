@@ -132,7 +132,7 @@ function buildTools(hub) {
       run: (a) => hub.deleteEntry(a.id, a.author),
     },
     add_event: {
-      description: 'Add a calendar event.',
+      description: 'Add a calendar event. Start the title with one emoji that fits, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -148,6 +148,25 @@ function buildTools(hub) {
       },
       annotations: WRITE,
       run: (a) => hub.createEvent(a),
+    },
+    update_event: {
+      description: 'Change a calendar event. Send only what changes; send endDate null to make it a one-day event. Titles start with one fitting emoji.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id,
+          title: { type: 'string' },
+          date: { type: 'string', description: 'YYYY-MM-DD' },
+          endDate: { type: ['string', 'null'], description: 'YYYY-MM-DD, or null to clear.' },
+          time: { type: 'string' },
+          location: { type: 'string' },
+          note: { type: 'string' },
+          author,
+        },
+        required: ['id', 'author'],
+      },
+      annotations: WRITE,
+      run: (a) => hub.updateEvent(a.id, a),
     },
     delete_event: {
       description: 'Delete a calendar event.',

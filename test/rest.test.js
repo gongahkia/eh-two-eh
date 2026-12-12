@@ -316,3 +316,15 @@ test('files: CSV, Markdown and JSON open as plain text and are always revalidate
     assert.ok(res.headers.get('etag'));
   }
 });
+
+test('PATCH /api/events/:id edits an event; empty strings clear optional fields', async () => {
+  const { id } = (await api('POST', '/api/events', { title: 'KTX 103', date: '2026-12-25', time: '09:28', location: 'Seoul Station', author: 'gabriel-muse' })).body.event;
+  let r = await api('PATCH', `/api/events/${id}`, { title: '🚄 KTX 103 — Seoul to Busan', location: '', author: 'gabriel-muse' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.event.title, '🚄 KTX 103 — Seoul to Busan');
+  assert.equal(r.body.event.time, '09:28');
+  assert.equal(r.body.event.location ?? null, null);
+  assert.equal((await api('PATCH', '/api/events/99999', { title: 'x', author: 'gabriel-muse' })).status, 404);
+  assert.equal((await api('PATCH', `/api/events/${id}`, { title: '', author: 'gabriel-muse' })).status, 400);
+  assert.equal((await api('PATCH', `/api/events/${id}`, {}, { key: null })).status, 401);
+});

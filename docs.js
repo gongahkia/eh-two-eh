@@ -109,7 +109,7 @@ function openapi(server) {
       '/api/events': {
         post: {
           operationId: 'addEvent',
-          summary: 'Add a calendar event',
+          summary: 'Add a calendar event. Start the title with one fitting emoji, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate.',
           requestBody: {
             required: true,
             content: json({
@@ -130,6 +130,28 @@ function openapi(server) {
         },
       },
       '/api/events/{id}': {
+        patch: {
+          operationId: 'updateEvent',
+          summary: 'Change a calendar event; send only what changes. endDate null makes it one day.',
+          parameters: [idParam('Event')],
+          requestBody: {
+            required: true,
+            content: json({
+              type: 'object',
+              required: ['author'],
+              properties: {
+                title: { type: 'string' },
+                date: { type: 'string', format: 'date', description: 'YYYY-MM-DD' },
+                endDate: { type: ['string', 'null'], format: 'date', description: 'YYYY-MM-DD, or null to clear' },
+                time: { type: 'string' },
+                location: { type: 'string' },
+                note: { type: 'string' },
+                author: ref('Author'),
+              },
+            }),
+          },
+          responses: { 200: ok('Updated', { type: 'object', properties: { event: ref('Event') } }), ...errors },
+        },
         delete: {
           operationId: 'deleteEvent',
           summary: 'Delete a calendar event',
@@ -260,6 +282,7 @@ ${GUIDE_TEXT}
 - PATCH /api/entries/{id} — change an entry; send only what changes
 - DELETE /api/entries/{id}?author=<id> — delete an entry
 - POST /api/events — create a calendar event (title, date YYYY-MM-DD, author; optional endDate, time, location, note)
+- PATCH /api/events/{id} — change an event; send only what changes (endDate null makes it one day)
 - DELETE /api/events/{id}?author=<id> — delete an event
 - POST /api/files — upload: JSON {fileName, mimeType, dataBase64, author, title?} or multipart field "file"; up to 15 MB
 - GET /api/files/{id} — download a file by its file id (entry.file.id)

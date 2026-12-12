@@ -392,6 +392,33 @@ const hub = {
     return { event: eventRow(ev) };
   },
 
+  // One round trip: update, then log from the updated row (no row, no log).
+  async updateEvent(id, b) {
+    const fields = { title: 'title', date: 'date', endDate: 'end_date', time: 'time', location: 'location', note: 'note' };
+    if (b.title !== undefined && (!b.title || typeof b.title !== 'string')) throw bad('title must be a non-empty string');
+    if (b.date !== undefined && !DATE_RE.test(String(b.date))) throw bad('date must be YYYY-MM-DD');
+    if (b.endDate !== undefined && b.endDate !== null && b.endDate !== '' && !DATE_RE.test(String(b.endDate))) throw bad('endDate must be YYYY-MM-DD, or null to clear it');
+    const sets = [];
+    const vals = [];
+    for (const [k, col] of Object.entries(fields)) {
+      if (b[k] === undefined) continue;
+      sets.push(`${col} = ?`);
+      vals.push(b[k] === '' && k !== 'title' ? null : b[k]);
+    }
+    if (!sets.length) throw bad('nothing to change: send any of title, date, endDate, time, location, note');
+    const actor = isAuthor(b.author) ? b.author : null;
+    const [[ev]] = await db.batch([
+      { sql: `UPDATE events SET ${sets.join(', ')} WHERE id = ? RETURNING *`, args: [...vals, Number(id)] },
+      {
+        sql: `INSERT INTO activity (actor, action, description, created_at)
+          SELECT COALESCE(?, author), 'updated', 'updated "' || title || '" on the calendar (' || date || ')', ? FROM events WHERE id = ?`,
+        args: [actor, now(), Number(id)],
+      },
+    ]);
+    if (!ev) throw new HubError(404, 'event not found');
+    return { event: eventRow(ev) };
+  },
+
   async deleteEvent(id, author) {
     const actor = isAuthor(author) ? author : null;
     const [, gone] = await db.batch([
@@ -516,6 +543,7 @@ app.post('/api/entries', requireApiKey, send(201, (req) => hub.createEntry(req.b
 app.patch('/api/entries/:id', requireApiKey, send(200, (req) => hub.updateEntry(req.params.id, req.body || {})));
 app.delete('/api/entries/:id', requireApiKey, send(200, (req) => hub.deleteEntry(req.params.id, req.body?.author ?? req.query.author)));
 app.post('/api/events', requireApiKey, send(201, (req) => hub.createEvent(req.body || {})));
+app.patch('/api/events/:id', requireApiKey, send(200, (req) => hub.updateEvent(req.params.id, req.body || {})));
 app.delete('/api/events/:id', requireApiKey, send(200, (req) => hub.deleteEvent(req.params.id, req.body?.author ?? req.query.author)));
 
 // File upload: multipart form-data (field "file") OR JSON {fileName, mimeType, dataBase64}.

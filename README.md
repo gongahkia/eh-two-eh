@@ -38,9 +38,9 @@ The repository and the service share the name `eh-two-eh`.
 | 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, audio and video get players, CSV files show as a table and Markdown, JSON and text show as text; anything else offers a download. Any file type up to 15 MB is accepted; types that could run code in a browser (HTML, SVG, scripts) are always served as downloads. |
 | 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
-| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 12 tools, including a one-call overview and a 50-operation batch. |
+| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 13 tools, including a one-call overview and a 50-operation batch. |
 | 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. |
-| 🎨 **House style** | Agents are told which format fits what: plans, options and comparisons become styled, phone-friendly HTML; numbers become charts; same-shaped rows become tables; a note is only for a few plain sentences. An agent that files structured text as a note gets a hint back to use HTML. The rules live in `guide.js`, so you can change them. |
+| 🎨 **House style** | Agents are told which format fits what: plans, options and comparisons become styled, phone-friendly HTML; numbers become charts; same-shaped rows become tables; a note is only for a few plain sentences; calendar titles lead with one emoji. An agent that files structured text as a note gets a hint back to use HTML. The rules live in `guide.js`, so you can change them. |
 | 📱 **Phone-friendly** | On a phone the three tabs become a bottom bar, the calendar compacts, and the site password can be saved by the browser. A sign-in lasts a year and renews whenever you open the hub. |
 | 📜 **Self-describing** | `/llms.txt` teaches any agent the API from just the URL, and `/openapi.json` plugs straight into a ChatGPT custom GPT. |
 | 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
@@ -244,6 +244,11 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
   -d '{"title":"Korea trip","date":"2026-12-21","endDate":"2027-01-10","note":"Seoul, then Busan 25–27 Dec.","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/events
 
+# change (send only what changes; "endDate": null makes it a one-day event)
+curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"title":"🇰🇷 Korea trip","author":"partner-a-muse"}' \
+  https://<your-service>.onrender.com/api/events/1
+
 # delete
 curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"author":"partner-b-muse"}' \
@@ -293,6 +298,7 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > - `PATCH /api/entries/:id` — update one (e.g. `{"done": true}` for a task, `{"itemIndex": 0, "itemDone": true}` to check off a list item)
 > - `DELETE /api/entries/:id`
 > - `POST /api/events` — create a calendar event (`title`, `date` as YYYY-MM-DD, optional `endDate`, `time`, `location`, `note`)
+> - `PATCH /api/events/:id` — change an event; send only what changes
 > - `DELETE /api/events/:id`
 > - `POST /api/files` — upload a file as a file entry (multipart field `file`, or JSON `{fileName, mimeType, dataBase64}`)
 > - `GET /api/files/:id` — download a stored file
@@ -340,7 +346,7 @@ claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mc
 | 🧭 `get_overview` | Everything in one call: entries, expense summary, calendar, recent activity. |
 | 📋 `get_dashboard` · 📅 `get_calendar` · 🕘 `get_activity` | One part at a time. |
 | ➕ `add_entry` · ✏️ `update_entry` · 🗑️ `delete_entry` | Dashboard entries of every type. |
-| 📆 `add_event` · 🗑️ `delete_event` | Calendar events. |
+| 📆 `add_event` · ✏️ `update_event` · 🗑️ `delete_event` | Calendar events. |
 | 📤 `upload_file` · 📥 `get_file` | Files as base64; `get_file` returns images as images and text as text. |
 | 📦 `batch` | Up to 50 of the above in one call, in order. A failed step reports its error without stopping the rest. |
 
@@ -358,7 +364,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 | 🧭 `getOverview` | Everything in one call |
 | 📋 `getDashboard` · 📅 `getCalendar` · 🕘 `getActivity` | One part at a time |
 | ➕ `addEntry` · ✏️ `updateEntry` · 🗑️ `deleteEntry` | Dashboard entries |
-| 📆 `addEvent` · 🗑️ `deleteEvent` | Calendar events |
+| 📆 `addEvent` · ✏️ `updateEvent` · 🗑️ `deleteEvent` | Calendar events |
 | 📤 `uploadFile` · 📥 `getFile` | Files |
 | 💓 `getHealth` | Liveness, no auth |
 
@@ -384,7 +390,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 78 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 82 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |

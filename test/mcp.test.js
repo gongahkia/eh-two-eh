@@ -13,7 +13,7 @@ after(async () => { await server.stop(); });
 
 const EXPECTED_TOOLS = [
   'get_overview', 'get_dashboard', 'get_calendar', 'get_activity',
-  'add_entry', 'update_entry', 'delete_entry', 'add_event', 'delete_event',
+  'add_entry', 'update_entry', 'delete_entry', 'add_event', 'update_event', 'delete_event',
   'upload_file', 'get_file', 'batch',
 ];
 
@@ -207,4 +207,34 @@ test('works with the official MCP SDK client, if installed', async (t) => {
   const r = await client.callTool({ name: 'add_entry', arguments: { type: 'note', title: 'via SDK', author: 'partner-a-claude' } });
   assert.equal(JSON.parse(r.content[0].text).entry.title, 'via SDK');
   await client.close();
+});
+
+test('update_event changes only what is sent and logs who did it', async () => {
+  let r = await mcp.tool('add_event', { title: 'Busan trip', date: '2026-12-25', endDate: '2026-12-27', note: 'KTX both ways', author: 'gabriel-muse' });
+  const { id } = r.data.event;
+  r = await mcp.tool('update_event', { id, title: '🌊 Busan trip', author: 'gabriel-muse' });
+  assert.equal(r.isError, false);
+  assert.equal(r.data.event.title, '🌊 Busan trip');
+  assert.equal(r.data.event.endDate, '2026-12-27');
+  assert.equal(r.data.event.note, 'KTX both ways');
+  r = await mcp.tool('update_event', { id, endDate: null, author: 'gabriel-muse' });
+  assert.equal(r.data.event.endDate ?? null, null);
+  const { activity } = (await api('GET', '/api/activity')).body;
+  assert.ok(activity.some((a) => a.actor === 'gabriel-muse' && a.description === 'updated "🌊 Busan trip" on the calendar (2026-12-25)'));
+  r = await mcp.tool('update_event', { id: 99999, title: 'x', author: 'gabriel-muse' });
+  assert.equal(r.isError, true);
+  assert.equal(r.data, 'event not found');
+  r = await mcp.tool('update_event', { id, author: 'gabriel-muse' });
+  assert.equal(r.isError, true);
+  r = await mcp.tool('update_event', { id, date: '25 Dec', author: 'gabriel-muse' });
+  assert.equal(r.isError, true);
+});
+
+test('batch can add an emoji to every event in one call', async () => {
+  const ids = [];
+  for (const title of ['Fly to Seoul', 'Christmas dinner']) ids.push((await mcp.tool('add_event', { title, date: '2026-12-20', author: 'gabriel-muse' })).data.event.id);
+  const r = await mcp.tool('batch', { operations: ids.map((id, i) => ({ tool: 'update_event', args: { id, title: ['✈️ Fly to Seoul', '🎄 Christmas dinner'][i], author: 'gabriel-muse' } })) });
+  assert.equal(r.isError, false);
+  const titles = (await api('GET', '/api/calendar')).body.events.filter((e) => ids.includes(e.id)).map((e) => e.title).sort();
+  assert.deepEqual(titles, ['✈️ Fly to Seoul', '🎄 Christmas dinner']);
 });
