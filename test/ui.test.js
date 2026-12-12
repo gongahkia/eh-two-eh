@@ -55,3 +55,33 @@ test('audio, video and PDFs get players in the dashboard', () => {
   assert.match(app, /<video class="file-media" controls playsinline/);
   assert.match(app, /<iframe class="file-pdf"/);
 });
+
+const html = read('index.html');
+
+test('phones get a bottom tab bar with icons; desktop keeps the top tabs', () => {
+  assert.match(css, /\.tabs svg \{ display: none; \}/);
+  const phone = css.slice(css.lastIndexOf('@media (max-width: 560px)'));
+  assert.match(phone, /\.tabs \{[^}]*position: fixed;[^}]*bottom: 0/);
+  assert.match(phone, /env\(safe-area-inset-bottom\)/);
+  assert.match(phone, /\.tabs svg \{ display: block;/);
+  assert.match(html, /viewport-fit=cover/);
+  assert.equal((html.match(/<button data-tab="\w+"[^>]*><svg/g) || []).length, 3);
+});
+
+test('the open tab survives a reload', () => {
+  assert.match(app, /showTab\(location\.hash\.slice\(1\) \|\| 'dashboard'\)/);
+});
+
+test('tapping an event opens its details', () => {
+  assert.match(html, /<dialog id="event-sheet"/);
+  assert.match(app, /function openEvent\(id\)/);
+  assert.match(app, /\['#calendar-grid', '#coming-up'\]/);
+  assert.match(app, /class="cal-event" role="button" tabindex="0" data-event-id=/);
+  assert.match(app, /role="button" tabindex="0" title=/);
+});
+
+test('CSV files preview as a table, other text formats as text', () => {
+  assert.match(app, /const TEXT_PREVIEW = \/\^\(text\\\/plain\|text\\\/csv\|text\\\/markdown\|application\\\/json\)\$\/i;/);
+  assert.match(app, /function parseCsv/);
+  assert.match(app, /<pre>\$\{esc\(text/);
+});

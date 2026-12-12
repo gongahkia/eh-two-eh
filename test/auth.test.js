@@ -58,7 +58,7 @@ test('the right password gives a session that can read but not write', async () 
 
   const page = await fetch(`${server.base}/`, { headers: { Cookie: cookie } });
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /<nav class="tabs">/);
+  assert.match(await page.text(), /<nav class="tabs"/);
 
   const read = await api('GET', '/api/dashboard', undefined, { key: null, headers: { Cookie: cookie } });
   assert.equal(read.status, 200);
@@ -113,4 +113,17 @@ test('the sign-in page is set up for password managers to save and fill', async 
   // The extra username field is ignored: only the password counts.
   const r = await fetch(`${server.base}/login`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: 'eh-two-eh', password: PASSWORD }), redirect: 'manual' });
   assert.equal(r.status, 302);
+});
+
+test('sign-ins last a year and renew on every visit', async () => {
+  const { cookie } = await login(PASSWORD);
+  const page = await fetch(`${server.base}/`, { headers: { Cookie: cookie } });
+  const set = page.headers.get('set-cookie') || '';
+  assert.ok(set.startsWith('eh-two-eh-auth='), 'visiting the hub renews the sign-in');
+  assert.match(set, /Max-Age=31536000/);
+  assert.match(set, /HttpOnly/);
+  // Already signed in: the sign-in page goes straight to the hub.
+  const again = await fetch(`${server.base}/login`, { headers: { Cookie: cookie }, redirect: 'manual' });
+  assert.equal(again.status, 302);
+  assert.equal(again.headers.get('location'), '/');
 });

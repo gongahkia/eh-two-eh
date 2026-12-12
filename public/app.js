@@ -1,5 +1,5 @@
 // eh-two-eh frontend — read-only. All data comes from the API (session cookie auth).
-// No forms, no edit controls: only the two Muse agents write, via the API.
+// No forms, no edit controls: only agents write, via the API.
 'use strict';
 
 const $ = (s) => document.querySelector(s);
@@ -44,6 +44,9 @@ function renderEntry(e) {
         else if (f.mimeType === 'application/pdf') inner += `<iframe class="file-pdf" src="${esc(f.url)}"></iframe><p><a href="${esc(f.url)}" target="_blank" rel="noopener">Open PDF</a></p>`;
         else if (f.mimeType.startsWith('audio/')) inner += `<audio class="file-media" controls preload="metadata" src="${esc(f.url)}"></audio>`;
         else if (f.mimeType.startsWith('video/')) inner += `<video class="file-media" controls playsinline preload="metadata" src="${esc(f.url)}"></video>`;
+        else if (TEXT_PREVIEW.test(f.mimeType)) {
+          inner += `<div class="file-text" data-url="${esc(f.url)}" data-type="${esc(f.mimeType)}"></div><p><a href="${esc(f.url)}" download="${esc(f.fileName)}">Download</a></p>`;
+        }
         else inner += `<p><a href="${esc(f.url)}" download>Download</a></p>`;
       }
       break;
@@ -108,7 +111,50 @@ function renderEntry(e) {
       if (e.body) inner += `<p>${esc(e.body)}</p>`;
   }
   d.innerHTML = inner;
+  const preview = d.querySelector('.file-text');
+  if (preview) loadTextPreview(preview, e.file.size);
   return d;
+}
+
+// CSV shows as a table; Markdown, JSON and plain text as text. Always as text,
+// never as markup, and only the start of big files.
+const TEXT_PREVIEW = /^(text\/plain|text\/csv|text\/markdown|application\/json)$/i;
+const PREVIEW_BYTES = 200 * 1024;
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+async function loadTextPreview(el, size) {
+  if (size > PREVIEW_BYTES) { el.innerHTML = '<p class="muted">Too big to preview here.</p>'; return; }
+  try {
+    const r = await fetch(el.dataset.url);
+    if (!r.ok) throw new Error(String(r.status));
+    let text = await r.text();
+    if (/csv/i.test(el.dataset.type)) {
+      const rows = parseCsv(text).slice(0, 51);
+      const [head = [], ...body] = rows;
+      el.innerHTML = '<div class="table-scroll"><table><thead><tr>' + head.map((c) => `<th>${esc(c)}</th>`).join('') + '</tr></thead><tbody>'
+        + body.map((row) => '<tr>' + row.map((c) => `<td>${esc(c)}</td>`).join('') + '</tr>').join('') + '</tbody></table></div>';
+      return;
+    }
+    if (/json/i.test(el.dataset.type)) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch (_) { /* show as is */ } }
+    el.innerHTML = `<pre>${esc(text.slice(0, 20000))}</pre>`;
+  } catch (_) {
+    el.innerHTML = '<p class="muted">Could not load the preview.</p>';
+  }
 }
 
 async function loadDashboard() {
@@ -152,14 +198,14 @@ function renderCalendar() {
       const when = event.endDate && event.endDate !== event.date ? `${event.date} – ${event.endDate}` : event.date;
       html += `<div class="cal-ev${span > 1 || fromBefore || toAfter ? ' multi' : ''}${fromBefore ? ' from-before' : ''}${toAfter ? ' to-after' : ''}"`
         + ` style="grid-column: ${start + 1} / span ${span}; grid-row: ${lane + 2}"`
-        + ` title="${esc(event.title)} · ${esc(when)}" data-event-id="${esc(String(event.id))}">${esc(event.title)}</div>`;
+        + ` role="button" tabindex="0" title="${esc(event.title)} · ${esc(when)}" data-event-id="${esc(String(event.id))}">${esc(event.title)}</div>`;
     }
     html += '</div>';
   }
   grid.innerHTML = html;
   const upcoming = upcomingFrom(allEvents, todayKey);
   $('#coming-up').innerHTML = upcoming.length ? upcoming.map((ev) => `
-    <div class="cal-event"><div>${esc(ev.title)}</div>
+    <div class="cal-event" role="button" tabindex="0" data-event-id="${esc(String(ev.id))}"><div>${esc(ev.title)}</div>
     <div class="date">${esc(ev.date)}${ev.endDate && ev.endDate !== ev.date ? ' – ' + esc(ev.endDate) : ''}${ev.time ? ' · ' + esc(ev.time) : ''}${ev.location ? ' · ' + esc(ev.location) : ''}</div>
     ${ev.note ? `<div>${esc(ev.note)}</div>` : ''}
     <div class="who">Added by ${esc(ev.author)} · ${fmtDate(ev.createdAt)}</div></div>`).join('')
@@ -182,12 +228,55 @@ async function loadActivity() {
 }
 
 // --- tabs -----------------------------------------------------------------
+// The open tab is kept in the URL hash, so a reload stays on it.
+function showTab(name) {
+  if (!document.getElementById('tab-' + name)) name = 'dashboard';
+  document.querySelectorAll('.tabs button').forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
+}
 document.querySelectorAll('.tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + btn.dataset.tab));
+    if (location.hash !== '#' + btn.dataset.tab) history.replaceState(null, '', '#' + btn.dataset.tab);
+    showTab(btn.dataset.tab);
+    window.scrollTo(0, 0);
   });
 });
+showTab(location.hash.slice(1) || 'dashboard');
+
+// --- event details --------------------------------------------------------
+const fmtDay = (key) => new Date(key + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+function openEvent(id) {
+  const ev = allEvents.find((x) => String(x.id) === String(id));
+  if (!ev) return;
+  const multi = ev.endDate && ev.endDate !== ev.date;
+  const days = multi ? Math.round((new Date(ev.endDate + 'T00:00:00') - new Date(ev.date + 'T00:00:00')) / 864e5) + 1 : 1;
+  const rows = [
+    ['When', multi ? `${fmtDay(ev.date)} – ${fmtDay(ev.endDate)} · ${days} days` : fmtDay(ev.date)],
+    ['Time', ev.time], ['Where', ev.location], ['Note', ev.note],
+    ['Added by', `${ev.author} · ${fmtDate(ev.createdAt)}`],
+  ].filter(([, v]) => v);
+  $('#ev-title').textContent = ev.title;
+  $('#ev-details').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+  const sheet = $('#event-sheet');
+  if (!sheet.open) sheet.showModal();
+}
+function onEventActivate(e) {
+  if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+  const el = e.target.closest('[data-event-id]');
+  if (!el) return;
+  e.preventDefault();
+  openEvent(el.dataset.eventId);
+}
+for (const id of ['#calendar-grid', '#coming-up']) {
+  $(id).addEventListener('click', onEventActivate);
+  $(id).addEventListener('keydown', onEventActivate);
+}
+// Tap outside the sheet to close it.
+$('#event-sheet').addEventListener('click', (e) => { if (e.target.id === 'event-sheet') e.target.close(); });
 $('#cal-prev').addEventListener('click', () => { calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() - 1, 1); renderCalendar(); });
 $('#cal-next').addEventListener('click', () => { calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() + 1, 1); renderCalendar(); });
 

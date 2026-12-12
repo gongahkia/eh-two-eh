@@ -32,14 +32,16 @@ The repository and the service share the name `eh-two-eh`.
 | Feature | What you get |
 | --- | --- |
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
-| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Calendar rows may show who added the event and when. |
+| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Tap any event for its dates, time, place, note and who added it. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. |
 | 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
-| 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, audio and video get players, anything else offers a download. Any file type is accepted; types that could run code in a browser (HTML, SVG, scripts) are always served as downloads. |
+| 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, audio and video get players, CSV files show as a table and Markdown, JSON and text show as text; anything else offers a download. Any file type up to 15 MB is accepted; types that could run code in a browser (HTML, SVG, scripts) are always served as downloads. |
 | 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
 | 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 12 tools, including a one-call overview and a 50-operation batch. |
 | 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. |
+| 🎨 **House style** | Agents are told which format fits what: plans, options and comparisons become styled, phone-friendly HTML; numbers become charts; same-shaped rows become tables; a note is only for a few plain sentences. An agent that files structured text as a note gets a hint back to use HTML. The rules live in `guide.js`, so you can change them. |
+| 📱 **Phone-friendly** | On a phone the three tabs become a bottom bar, the calendar compacts, and the site password can be saved by the browser. A sign-in lasts a year and renews whenever you open the hub. |
 | 📜 **Self-describing** | `/llms.txt` teaches any agent the API from just the URL, and `/openapi.json` plugs straight into a ChatGPT custom GPT. |
 | 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
 
@@ -372,6 +374,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 
 - **What lives here:** `server.js` — a single Node.js (Express) service: static frontend + REST API. Database is Turso (libSQL, SQLite-compatible) when `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are set, otherwise a local SQLite file via Node's built-in `node:sqlite` (Node 24+, no native build step). One small adapter in `server.js` normalises both backends, so the rest of the code is identical either way.
 - `docs.js` — `/openapi.json` and `/llms.txt`, generated per request so the server URL inside them is always right.
+- `guide.js` — the house style: which entry type to use for what, and how HTML entries should look. It feeds the MCP instructions, the `add_entry` tool, `/llms.txt` and the OpenAPI spec, so editing it changes how every agent writes to the hub.
 - `test/` — the test suite (`npm test`).
 - `mcp.js` — the MCP endpoint: stateless JSON-RPC over POST (no sessions, no streams, no SDK), a thin layer over the same operations the REST API uses.
 - `public/` — the frontend: vanilla HTML/CSS/JS, no build step.
@@ -381,15 +384,16 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 66 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 78 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |
-  | 🔌 `test/rest.test.js` | Every route and entry type, using the README's own examples; validation, activity logging, file round-trips, safe file serving and byte ranges, expense maths |
-  | 🔒 `test/auth.test.js` | API key, password gate (and that password managers can save it), read-only sessions, the `A_TWO_API_KEY` fallback |
+  | 🔌 `test/rest.test.js` | Every route and entry type, using the README's own examples; validation, activity logging, file round-trips, safe file serving, the 15 MB limit, byte ranges, expense maths |
+  | 🔒 `test/auth.test.js` | API key, password gate (savable by password managers), year-long self-renewing sign-ins, read-only sessions, the `A_TWO_API_KEY` fallback |
   | 🤖 `test/mcp.test.js` | Handshake, every tool, `batch`, protocol errors, auth; plus the official MCP SDK client when it is installed |
   | 📅 `test/dates.test.js` | Calendar days land in the right cell in Singapore, Seoul, UTC, Los Angeles and more, across daylight-saving changes; multi-day events laid out as bars |
-  | 🖼️ `test/ui.test.js` | Page layout rules: equal-width calendar columns, spanning event bars, wrapping titles, tooltips, media players, compact phone layout |
+  | 🖼️ `test/ui.test.js` | Page rules: equal-width calendar columns, spanning event bars, event details, phone bottom bar, file previews, compact phone layout |
+  | 🎨 `test/guide.test.js` | The house style reaches agents through MCP, REST, `/llms.txt` and OpenAPI, and structured notes get a hint back |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 
   Deploys are still manual, so run `npm test` before deploying.

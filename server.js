@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
+const { suggestType } = require('./guide');
 const { mountMcp } = require('./mcp');
 const { mountDocs } = require('./docs');
 
@@ -139,6 +140,12 @@ const ENTRY_TYPES = ['note', 'link', 'list', 'task', 'expense', 'file', 'html', 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const now = () => new Date().toISOString();
+
+// Largest file the hub stores. Files live in the database (Turso's free tier
+// has limited space), so one long phone video shouldn't fill it.
+const MAX_FILE_MB = 15;
+const MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024;
+const tooBig = (bytes) => new HubError(413, `file too large: ${(bytes / 1024 / 1024).toFixed(1)} MB; the hub stores files up to ${MAX_FILE_MB} MB. Compress it, or save a link to it instead.`);
 
 // --- auth helpers ---------------------------------------------------------
 // Constant-time string comparison, so response timing leaks nothing.
@@ -310,7 +317,9 @@ const hub = {
       },
       activityStmt(b.author, 'added', `added a ${b.type}: "${b.title}"`),
     ]);
-    return { entry: entryRow(row) };
+    // House style nudge: a long, structured note should have been html.
+    const hint = suggestType(b.type, b.body);
+    return hint ? { entry: entryRow(row), hint } : { entry: entryRow(row) };
   },
 
   // Two round trips: read the current row, then update + log together.
@@ -404,6 +413,7 @@ const hub = {
     if (typeof fileName !== 'string' || fileName.length > 255 || /[\x00-\x1f]/.test(fileName)) throw bad('fileName must be a plain name of at most 255 characters');
     if (typeof mimeType !== 'string' || !/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw bad('mimeType must look like type/subtype, e.g. image/jpeg');
     if (!buffer || !buffer.length) throw bad('empty file');
+    if (buffer.length > MAX_FILE_BYTES) throw tooBig(buffer.length);
     const who = isAuthor(author) ? author : 'partner-a-muse';
     const ts = now();
     const [[f], [row]] = await db.batch([
@@ -430,7 +440,7 @@ app.set('trust proxy', 1); // Render terminates TLS; lets req.protocol report ht
 app.use(cookieParser());
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false, limit: '25mb' }));
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES } });
 
 // MCP endpoint for any agent that speaks Model Context Protocol (Claude,
 // ChatGPT connectors, Cursor, Claude Code, ...). Mounted before the UI gate
@@ -462,10 +472,18 @@ button{width:100%;padding:10px 16px;font-size:16px;background:#37352f;color:#fff
 <button type="submit">Continue</button>
 </form></body></html>`;
 
-app.get('/login', (req, res) => res.send(GATE_HTML));
+// A sign-in lasts a year and is renewed every time the page is opened, so
+// anyone who uses the hub at least once a year never signs in again. It ends
+// only if they clear cookies or SITE_PASSWORD changes.
+const SESSION_MS = 365 * 24 * 60 * 60 * 1000;
+function setSession(req, res) {
+  res.cookie(COOKIE_NAME, SESSION_TOKEN, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: SESSION_MS, path: '/' });
+}
+
+app.get('/login', (req, res) => (hasSession(req) ? res.redirect('/') : res.send(GATE_HTML)));
 app.post('/login', (req, res) => {
   if (SITE_PASSWORD && safeEqual(req.body.password || '', SITE_PASSWORD)) {
-    res.cookie(COOKIE_NAME, SESSION_TOKEN, { httpOnly: true, sameSite: 'lax', maxAge: 365 * 24 * 60 * 60 * 1000, path: '/' });
+    setSession(req, res);
     return res.redirect('/');
   }
   return res.status(401).send(GATE_HTML.replace('<div class="err"></div>', '<div class="err">Wrong password. Try again.</div>'));
@@ -475,7 +493,10 @@ app.post('/login', (req, res) => {
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) return next();
   if (req.path === '/login') return next();
-  if (hasSession(req)) return next();
+  if (hasSession(req)) {
+    if (req.path === '/') setSession(req, res);
+    return next();
+  }
   if (req.path === '/' || !req.path.includes('.')) return res.redirect('/login');
   return res.status(401).send('unauthorized');
 });
@@ -512,17 +533,21 @@ app.post('/api/files', requireApiKey, upload.single('file'), send(201, (req) => 
 // could act with the viewer's session. Only types a browser shows without
 // running code open inline; everything else downloads. Nothing served here
 // may run script or be content-sniffed into something that does.
-const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp|avif|bmp|heic|heif)|application\/pdf|text\/plain|audio\/[\w.+-]+|video\/[\w.+-]+)$/i;
+const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp|avif|bmp|heic|heif)|application\/pdf|text\/plain|text\/csv|text\/markdown|application\/json|audio\/[\w.+-]+|video\/[\w.+-]+)$/i;
+// Text formats are shown as plain text, never interpreted.
+const TEXT_TYPES = /^(text\/plain|text\/csv|text\/markdown|application\/json)$/i;
 function fileHeaders(res, f) {
   const inline = INLINE_TYPES.test(f.mimeType);
   const ascii = f.fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
-  res.set('Content-Type', inline ? f.mimeType : 'application/octet-stream');
+  res.set('Content-Type', TEXT_TYPES.test(f.mimeType) ? 'text/plain; charset=utf-8' : inline ? f.mimeType : 'application/octet-stream');
   res.set('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.fileName)}`);
   res.set('X-Content-Type-Options', 'nosniff');
   // Chrome's PDF viewer refuses to run inside a sandbox; PDFs can't script the page anyway.
   if (f.mimeType.toLowerCase() !== 'application/pdf') res.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
   res.set('Accept-Ranges', 'bytes');
-  res.set('Cache-Control', 'private, max-age=3600');
+  // Revalidate each time (cheap: Express sends an ETag, so unchanged files get a 304).
+  // A restored or reset database can reuse file ids, so a long cache could show the wrong file.
+  res.set('Cache-Control', 'private, no-cache');
 }
 
 app.get('/api/files/:id', requireApiAuth, ah(async (req, res) => {
@@ -556,7 +581,8 @@ app.use((err, req, res, next) => {
     if (req.path.startsWith('/mcp')) return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: body is not valid JSON' } });
     return res.status(400).json({ error: 'invalid JSON body' });
   }
-  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'request body too large (25 MB max)' });
+  if (err && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: tooBig(MAX_FILE_BYTES + 1).message.replace(/^file too large: [\d.]+ MB; /, 'file too large; ') });
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: `request body too large; files can be up to ${MAX_FILE_MB} MB` });
   console.error('[eh-two-eh] request error:', err && err.message ? err.message : err);
   res.status(500).json({ error: 'internal error' });
 });

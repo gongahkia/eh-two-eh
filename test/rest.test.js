@@ -289,3 +289,30 @@ test('files: odd names and types are refused', async () => {
   assert.equal((await send('a.txt', 'text/plain; charset=utf-8\r\nX-Evil: 1')).status, 400);
   assert.equal((await send('a.txt', 'nonsense')).status, 400);
 });
+
+test('files: the hub stores up to 15 MB and says so clearly', async () => {
+  const big = Buffer.alloc(15 * 1024 * 1024 + 1);
+  let r = await api('POST', '/api/files', { fileName: 'big.mp4', mimeType: 'video/mp4', dataBase64: big.toString('base64'), author: 'partner-a-muse' });
+  assert.equal(r.status, 413);
+  assert.match(r.body.error, /15 MB/);
+  const form = new FormData();
+  form.append('file', new Blob([big], { type: 'video/mp4' }), 'big.mp4');
+  form.append('author', 'partner-a-muse');
+  r = await api('POST', '/api/files', form);
+  assert.equal(r.status, 413);
+  assert.match(r.body.error, /15 MB/);
+  const ok = Buffer.alloc(15 * 1024 * 1024);
+  r = await api('POST', '/api/files', { fileName: 'ok.mp4', mimeType: 'video/mp4', dataBase64: ok.toString('base64'), author: 'partner-a-muse' });
+  assert.equal(r.status, 201);
+});
+
+test('files: CSV, Markdown and JSON open as plain text and are always revalidated', async () => {
+  for (const [name, type] of [['t.csv', 'text/csv'], ['t.md', 'text/markdown'], ['t.json', 'application/json']]) {
+    const f = (await api('POST', '/api/files', { fileName: name, mimeType: type, dataBase64: Buffer.from('<b>x</b>').toString('base64'), author: 'partner-a-muse' })).body.entry.file;
+    const res = await fetch(`${server.base}${f.url}`, { headers: { Authorization: 'Bearer test-api-key' } });
+    assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8', name);
+    assert.ok(res.headers.get('content-disposition').startsWith('inline;'), name);
+    assert.equal(res.headers.get('cache-control'), 'private, no-cache');
+    assert.ok(res.headers.get('etag'));
+  }
+});

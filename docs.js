@@ -12,6 +12,8 @@
 // correct on any deployment.
 'use strict';
 
+const { GUIDE_TEXT, GUIDE_SHORT } = require('./guide');
+
 const VERSION = '1.1.0';
 
 const baseUrl = (req) => `${req.protocol}://${req.get('host')}`;
@@ -48,7 +50,7 @@ function openapi(server) {
       title: 'eh-two-eh',
       version: VERSION,
       description: 'A shared hub for two people (partner-a, partner-b) and their AI agents. Humans read the page; agents add, edit and delete through this API. '
-        + 'Call getOverview first for context. Always send author on writes, as "<person>-<agent>", e.g. partner-a-chatgpt.',
+        + 'Call getOverview first for context. Always send author on writes, as "<person>-<agent>", e.g. partner-a-chatgpt.\n\n' + GUIDE_TEXT,
     },
     servers: [{ url: server }],
     security: [{ bearerAuth: [] }],
@@ -76,7 +78,8 @@ function openapi(server) {
       '/api/entries': {
         post: {
           operationId: 'addEntry',
-          summary: 'Add a dashboard entry. Pick type from the request; fill only the fields that type uses.',
+          summary: 'Add a dashboard entry. Choose the type by the house style in the description.',
+          description: GUIDE_SHORT,
           requestBody: { required: true, content: json({ type: 'object', required: ['type', 'title', 'author'], properties: { type: { type: 'string', enum: ['note', 'link', 'list', 'task', 'expense', 'html', 'svg', 'chart', 'table', 'stat'] }, ...entryFields } }) },
           responses: { 201: ok('Created', { type: 'object', properties: { entry: ref('Entry') } }), ...errors },
         },
@@ -137,7 +140,7 @@ function openapi(server) {
       '/api/files': {
         post: {
           operationId: 'uploadFile',
-          summary: 'Save a file as a file entry: JSON with base64 bytes, or multipart field "file". 25 MB max.',
+          summary: 'Save a file as a file entry: JSON with base64 bytes, or multipart field "file". 15 MB max.',
           requestBody: {
             required: true,
             content: {
@@ -240,8 +243,12 @@ function llmsTxt(server) {
 
 - Start with \`GET /api/overview\`: one call returns every entry, the expense summary, the calendar and recent activity. Check it before adding, so you don't duplicate what another agent already saved.
 - Always send \`author\` on writes: a short id for who you are, "<person>-<agent>", e.g. partner-a-claude, partner-b-chatgpt, partner-a-muse. Use the same id every time.
-- Infer the entry type from the request; your user does not need to name it.
+- Infer the entry type from the request; your user does not need to name it. Follow the house style below.
 - Expenses: \`paidBy\` is the person who paid (partner-a or partner-b), not the agent. The dashboard splits shared spending evenly and reports who owes whom.
+
+## House style
+
+${GUIDE_TEXT}
 
 ## Endpoints
 
@@ -254,7 +261,7 @@ function llmsTxt(server) {
 - DELETE /api/entries/{id}?author=<id> — delete an entry
 - POST /api/events — create a calendar event (title, date YYYY-MM-DD, author; optional endDate, time, location, note)
 - DELETE /api/events/{id}?author=<id> — delete an event
-- POST /api/files — upload: JSON {fileName, mimeType, dataBase64, author, title?} or multipart field "file"
+- POST /api/files — upload: JSON {fileName, mimeType, dataBase64, author, title?} or multipart field "file"; up to 15 MB
 - GET /api/files/{id} — download a file by its file id (entry.file.id)
 - GET /api/health — liveness, no auth
 

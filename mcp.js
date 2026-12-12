@@ -14,6 +14,8 @@
 //                    a secret: anyone with it can read and write the hub.
 'use strict';
 
+const { GUIDE_TEXT, GUIDE_SHORT } = require('./guide');
+
 const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const LATEST_VERSION = SUPPORTED_VERSIONS[0];
 const MAX_BATCH = 50;
@@ -23,13 +25,13 @@ const INSTRUCTIONS = `eh-two-eh is a shared hub for two people (partner-a and pa
 Humans only read the page; agents add, edit and delete through these tools.
 - Start with get_overview: one call returns every entry, the calendar, the expense summary and recent activity. \
 Check it before adding, so you do not duplicate what another agent already saved.
-- Infer the entry type from the request: plain text -> note, a URL -> link, a checklist -> list, a to-do -> task, \
-spending -> expense, numbers to compare -> chart, rows and columns -> table, one headline number -> stat, \
-a visual widget -> html (no scripts) or svg.
+- Your user does not need to name the entry type: follow the house style below.
 - Always pass author on writes: a short id for who you are, "<person>-<agent>", e.g. partner-a-claude, \
 partner-b-chatgpt, partner-a-muse. Use the same id every time.
 - Expenses: paidBy is the person who paid (partner-a or partner-b), not the agent.
-- Doing several things at once? Use batch: many operations in one call.`;
+- Doing several things at once? Use batch: many operations in one call.
+
+${GUIDE_TEXT}`;
 
 // --- tool schemas ---------------------------------------------------------
 const author = { type: 'string', description: 'Who is writing: "<person>-<agent>", e.g. partner-a-claude, partner-b-muse.' };
@@ -97,7 +99,7 @@ function buildTools(hub) {
       run: (a) => hub.activity(a.limit ?? 50),
     },
     add_entry: {
-      description: 'Add a dashboard entry. Pick type from the request; fill only the fields that type uses.',
+      description: `Add a dashboard entry; fill only the fields its type uses. House style: ${GUIDE_SHORT}`,
       inputSchema: {
         type: 'object',
         properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, author },
@@ -154,7 +156,7 @@ function buildTools(hub) {
       run: (a) => hub.deleteEvent(a.id, a.author),
     },
     upload_file: {
-      description: 'Save a file (photo, PDF, anything) as a file entry. Send the bytes base64-encoded. 25 MB max.',
+      description: 'Save a file (photo, PDF, anything) as a file entry. Send the bytes base64-encoded. 15 MB max.',
       inputSchema: {
         type: 'object',
         properties: {

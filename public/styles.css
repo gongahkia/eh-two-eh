@@ -13,6 +13,7 @@ a { color: #37352f; }
 
 /* tabs */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid #e9e9e8; margin-bottom: 24px; }
+.tabs svg { display: none; }
 .tabs button {
   background: none; border: 0; padding: 8px 12px; font-size: 15px;
   color: #787774; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
@@ -87,3 +88,44 @@ h2 { font-size: 15px; font-weight: 600; margin: 28px 0 8px; }
 .act-row .when { color: #9b9a97; font-size: 13px; white-space: nowrap; }
 
 .empty { color: #9b9a97; padding: 32px 0; }
+
+/* event details sheet: a centred card on desktop, slides up from the bottom on phones */
+.cal-ev, .cal-event { cursor: pointer; }
+.cal-ev:hover { background: #dcdbd8; }
+.cal-event:hover { background: #fbfbfa; }
+.cal-ev:focus-visible, .cal-event:focus-visible { outline: 2px solid #37352f; outline-offset: 1px; }
+#event-sheet { border: 0; padding: 0; border-radius: 10px; width: min(420px, calc(100vw - 32px)); color: #37352f; box-shadow: 0 12px 40px rgba(15, 15, 15, .18); }
+#event-sheet::backdrop { background: rgba(15, 15, 15, .35); }
+.sheet { padding: 20px 20px 16px; }
+.sheet-grip { display: none; }
+.sheet h3 { margin: 0 0 12px; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.sheet dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; font-size: 14px; }
+.sheet dt { color: #9b9a97; }
+.sheet dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sheet-close { margin-top: 18px; width: 100%; padding: 10px; font-size: 15px; border: 1px solid #e9e9e8; background: #f7f7f5; border-radius: 6px; color: #37352f; cursor: pointer; }
+
+/* text file previews */
+.entry .file-text pre { margin: 6px 0 0; padding: 10px; background: #f7f7f5; border-radius: 4px; font-size: 12px; max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry .table-scroll { overflow-x: auto; max-height: 360px; margin-top: 6px; }
+
+/* phones: the tabs become a bottom bar, like most phone apps */
+@media (max-width: 560px) {
+  main { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  .tabs {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; margin: 0; gap: 0;
+    background: rgba(255, 255, 255, .96); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    border-top: 1px solid #e9e9e8; border-bottom: 0;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  }
+  .tabs button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    margin: 0; padding: 4px 0; min-height: 48px; border: 0; font-size: 11px; color: #9b9a97;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tabs button.active { color: #37352f; border: 0; font-weight: 600; }
+  .tabs svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tabs button.active svg { stroke-width: 2.2; }
+  #event-sheet { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 14px 14px 0 0; }
+  .sheet { padding: 8px 20px calc(16px + env(safe-area-inset-bottom)); }
+  .sheet-grip { display: block; width: 36px; height: 4px; border-radius: 2px; background: #e3e2e0; margin: 0 auto 14px; }
+}
