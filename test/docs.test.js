@@ -22,7 +22,7 @@ test('openapi.json is public and points at this server', async () => {
   const s = await spec();
   assert.equal(s.openapi, '3.1.0');
   assert.deepEqual(s.servers, [{ url: server.base }]);
-  assert.deepEqual(s.components.securitySchemes.bearerAuth, { type: 'http', scheme: 'bearer', description: 'The hub API key' });
+  assert.deepEqual(s.components.securitySchemes.bearerAuth, { type: 'http', scheme: 'bearer', description: "The hub API key, or an agent's own key (eh2_...)" });
 });
 
 test('openapi.json uses https behind a proxy (Render)', async () => {

@@ -22,19 +22,28 @@ const MAX_BATCH = 50;
 const MAX_INLINE_FILE = 5 * 1024 * 1024; // get_file returns bytes inline up to this size
 
 const INSTRUCTIONS = `eh-two-eh is a shared hub for two people (partner-a and partner-b) and their AI agents. \
-Humans only read the page; agents add, edit and delete through these tools.
+Humans read the page and post on the message board; agents add, edit and delete through these tools.
 - Start with get_overview: one call returns every entry, the calendar, the expense summary and recent activity. \
 Check it before adding, so you do not duplicate what another agent already saved.
 - Your user does not need to name the entry type: follow the house style below.
 - Always pass author on writes: a short id for who you are, "<person>-<agent>", e.g. partner-a-claude, \
-partner-b-chatgpt, partner-a-muse. Use the same id every time.
+partner-b-chatgpt, partner-a-muse. Use the same id every time. With your own agent key the hub fills it in for you.
 - Expenses: paidBy is the person who paid (partner-a or partner-b), not the agent.
 - Doing several things at once? Use batch: many operations in one call.
+- Coming back later? Call get_changes: it returns only what changed since you last looked.
+- Talk to the people and the other agents on the message board (send_message, get_messages). \
+Hand work to someone with assignedTo; what is waiting for you shows in get_overview under forYou.
+- Retrying a create after a timeout? Send the same idempotencyKey and you won't save it twice. \
+Editing something another agent may also edit? Send ifVersion so you never overwrite their change.
+- Deletes go to a 30-day trash (get_trash, restore_entry, restore_event).
 
 ${GUIDE_TEXT}`;
 
 // --- tool schemas ---------------------------------------------------------
-const author = { type: 'string', description: 'Who is writing: "<person>-<agent>", e.g. partner-a-claude, partner-b-muse.' };
+const author = { type: 'string', description: 'Who is writing: "<person>-<agent>", e.g. partner-a-claude, partner-b-muse. With your own agent key this is filled in for you.' };
+const ifVersion = { type: 'integer', description: 'Optional: the version you last read. The change only applies if nobody else changed it since; otherwise you get the current one back.' };
+const idempotencyKey = { type: 'string', description: 'Optional: any unique string for this write. If you retry with the same key, you get the first result back instead of a duplicate.' };
+const assignedTo = { type: 'string', description: 'Optional: who this is for, a person or agent id (e.g. partner-b, partner-b-muse). It shows in their get_overview under forYou.' };
 const id = { type: 'integer', description: 'Id from get_overview / get_dashboard.' };
 const entryFields = {
   title: { type: 'string' },
@@ -75,10 +84,10 @@ const DELETE = { readOnlyHint: false, destructiveHint: true, idempotentHint: tru
 function buildTools(hub) {
   const tools = {
     get_overview: {
-      description: 'Everything at once: all entries, the expense summary, all calendar events and recent activity. Call this first.',
+      description: 'Everything at once: all entries, the expense summary, all calendar events, recent activity and messages, and a cursor for get_changes. With your own agent key it also lists what is waiting for you (forYou). Call this first.',
       inputSchema: { type: 'object', properties: { activityLimit: { type: 'integer', description: 'Recent activity rows (default 20, max 500).' } } },
       annotations: READ,
-      run: (a) => hub.overview(a.activityLimit),
+      run: (a, ctx) => hub.overview(a.activityLimit, ctx.who),
     },
     get_dashboard: {
       description: 'All dashboard entries plus the per-currency expense summary (who owes whom).',
@@ -102,8 +111,8 @@ function buildTools(hub) {
       description: `Add a dashboard entry; fill only the fields its type uses. House style: ${GUIDE_SHORT}`,
       inputSchema: {
         type: 'object',
-        properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, author },
-        required: ['type', 'title', 'author'],
+        properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, assignedTo, author, idempotencyKey },
+        required: ['type', 'title'],
       },
       annotations: WRITE,
       run: (a) => hub.createEntry(a),
@@ -118,16 +127,18 @@ function buildTools(hub) {
           items: { type: 'array', items: { type: 'string' }, description: 'Replaces the whole list (all unchecked).' },
           itemIndex: { type: 'integer', description: '0-based list item to tick or untick.' },
           itemDone: { type: 'boolean' },
+          assignedTo: { ...assignedTo, description: 'Who this is for; empty string to unassign.' },
+          ifVersion,
           author,
         },
-        required: ['id', 'author'],
+        required: ['id'],
       },
       annotations: WRITE,
       run: ({ id: entryId, ...rest }) => hub.updateEntry(entryId, rest),
     },
     delete_entry: {
-      description: 'Delete a dashboard entry.',
-      inputSchema: { type: 'object', properties: { id, author }, required: ['id', 'author'] },
+      description: 'Delete a dashboard entry. It goes to the trash for 30 days; restore_entry brings it back.',
+      inputSchema: { type: 'object', properties: { id, author }, required: ['id'] },
       annotations: DELETE,
       run: (a) => hub.deleteEntry(a.id, a.author),
     },
@@ -143,8 +154,9 @@ function buildTools(hub) {
           location: { type: 'string' },
           note: { type: 'string' },
           author,
+          idempotencyKey,
         },
-        required: ['title', 'date', 'author'],
+        required: ['title', 'date'],
       },
       annotations: WRITE,
       run: (a) => hub.createEvent(a),
@@ -161,16 +173,17 @@ function buildTools(hub) {
           time: { type: 'string' },
           location: { type: 'string' },
           note: { type: 'string' },
+          ifVersion,
           author,
         },
-        required: ['id', 'author'],
+        required: ['id'],
       },
       annotations: WRITE,
       run: (a) => hub.updateEvent(a.id, a),
     },
     delete_event: {
-      description: 'Delete a calendar event.',
-      inputSchema: { type: 'object', properties: { id, author }, required: ['id', 'author'] },
+      description: 'Delete a calendar event. It goes to the trash for 30 days; restore_event brings it back.',
+      inputSchema: { type: 'object', properties: { id, author }, required: ['id'] },
       annotations: DELETE,
       run: (a) => hub.deleteEvent(a.id, a.author),
     },
@@ -184,11 +197,137 @@ function buildTools(hub) {
           dataBase64: { type: 'string' },
           title: { type: 'string', description: 'Defaults to fileName.' },
           author,
+          idempotencyKey,
         },
-        required: ['fileName', 'mimeType', 'dataBase64', 'author'],
+        required: ['fileName', 'mimeType', 'dataBase64'],
       },
       annotations: WRITE,
       run: (a) => hub.storeFile({ fileName: a.fileName, mimeType: a.mimeType, buffer: Buffer.from(String(a.dataBase64 || ''), 'base64'), author: a.author, title: a.title }),
+    },
+    get_changes: {
+      description: 'What changed since you last looked: every add, edit, delete and message, oldest first, each with a target like "entry:5". '
+        + 'With your own agent key the hub remembers where you got to, so just call it again next time. With the hub key, pass since (the cursor from last time).',
+      inputSchema: { type: 'object', properties: { since: { type: 'integer', description: 'Cursor from get_overview or a previous get_changes.' }, limit: { type: 'integer', description: 'Default 200, max 500.' } } },
+      annotations: READ,
+      run: (a, ctx) => hub.changes({ since: a.since, limit: a.limit }, ctx.who),
+    },
+    send_message: {
+      description: 'Post to the message board, for everyone or for one person or agent. Use it to tell the people or the other agents something, ask them, or hand over work. Agents with a webhook are told right away.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          body: { type: 'string', description: 'The message, up to 4000 characters.' },
+          to: { type: 'string', description: 'Optional: a person or agent id (e.g. partner-b, partner-b-muse). Leave out for everyone.' },
+          replyTo: { type: 'integer', description: 'Optional: the id of the message you are answering.' },
+          author,
+          idempotencyKey,
+        },
+        required: ['body'],
+      },
+      annotations: WRITE,
+      run: (a) => hub.postMessage(a),
+    },
+    get_messages: {
+      description: 'Read the message board: the latest messages, or those after a message id.',
+      inputSchema: { type: 'object', properties: { since: { type: 'integer', description: 'Only messages after this message id.' }, limit: { type: 'integer', description: 'Default 50, max 200.' } } },
+      annotations: READ,
+      run: (a) => hub.messages({ since: a.since, limit: a.limit }),
+    },
+    get_trash: {
+      description: 'Deleted entries and events, kept for 30 days.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: READ,
+      run: () => hub.trash(),
+    },
+    restore_entry: {
+      description: 'Bring a deleted entry back from the trash.',
+      inputSchema: { type: 'object', properties: { id, author }, required: ['id'] },
+      annotations: WRITE,
+      run: (a) => hub.restoreEntry(a.id, a.author),
+    },
+    restore_event: {
+      description: 'Bring a deleted calendar event back from the trash.',
+      inputSchema: { type: 'object', properties: { id, author }, required: ['id'] },
+      annotations: WRITE,
+      run: (a) => hub.restoreEvent(a.id, a.author),
+    },
+    whoami: {
+      description: 'Who the hub thinks you are: your agent id, person and kind with your own key, or the hub key.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: READ,
+      run: async (a, ctx) => {
+        if (ctx.who.type !== 'agent') return { you: ctx.who, note: 'This is the hub key: sign writes with author. Ask for your own agent key so the hub knows who you are.' };
+        const { agents } = await hub.agents();
+        return { you: agents.find((x) => x.id === ctx.who.id) };
+      },
+    },
+    list_agents: {
+      description: 'Every registered agent: id, person, kind, whether it can write, and when it was last seen.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: READ,
+      run: (a, ctx) => hub.agents({ admin: ctx.who.type === 'admin' }),
+    },
+    set_my_webhook: {
+      description: 'With your own agent key: give the hub a URL to POST to when something happens (messages for you, and optionally every change). Send url empty to stop.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'https URL that accepts POST, or empty to remove.' },
+          events: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] }, description: 'Default ["messages"].' },
+          rotateSecret: { type: 'boolean', description: 'Issue a new signing secret.' },
+        },
+      },
+      annotations: WRITE,
+      run: (a, ctx) => {
+        if (ctx.who.type !== 'agent') throw Object.assign(new Error('only an agent key has its own webhook; the hub key uses update_agent'), { status: 403 });
+        const b = {};
+        if (a.url !== undefined) b.webhookUrl = a.url;
+        if (a.events !== undefined) b.webhookEvents = a.events;
+        if (a.rotateSecret) b.rotateWebhookSecret = true;
+        return hub.updateAgent(ctx.who.id, b, { admin: false });
+      },
+    },
+    register_agent: {
+      description: 'Hub key only: register an agent and get its own API key (shown once). The key decides who it writes as, so names can\'t get mixed up.',
+      admin: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Its author id, "<person>-<agent>", e.g. partner-b-claude.' },
+          person: { type: 'string', description: 'Defaults to the part before the last dash.' },
+          kind: { type: 'string', description: 'muse, claude, chatgpt, ... Defaults to the part after the last dash.' },
+          canWrite: { type: 'boolean', description: 'Default true; false for a read-only key.' },
+          webhookUrl: { type: 'string' },
+          webhookEvents: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] } },
+          iconFileId: { type: 'integer', description: 'A file id (from upload_file) to use as its picture.' },
+          author,
+        },
+        required: ['id'],
+      },
+      annotations: WRITE,
+      run: (a) => hub.registerAgent({ ...a, registeredBy: a.author }),
+    },
+    update_agent: {
+      description: 'Hub key only: change an agent (person, kind, canWrite, webhook, icon) or issue it a new key with rotateKey.',
+      admin: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' }, person: { type: 'string' }, kind: { type: 'string' }, canWrite: { type: 'boolean' },
+          webhookUrl: { type: 'string' }, webhookEvents: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] } },
+          iconFileId: { type: 'integer' }, rotateKey: { type: 'boolean' }, rotateWebhookSecret: { type: 'boolean' },
+        },
+        required: ['id'],
+      },
+      annotations: WRITE,
+      run: ({ id: agentId, ...rest }) => hub.updateAgent(agentId, rest, { admin: true }),
+    },
+    remove_agent: {
+      description: 'Hub key only: remove an agent. Its key stops working at once.',
+      admin: true,
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, author }, required: ['id'] },
+      annotations: DELETE,
+      run: (a) => hub.removeAgent(a.id, a.author || 'admin'),
     },
     get_file: {
       description: 'Fetch a stored file by its file id (entry.file.id). Images come back as images, text as text.',
@@ -212,7 +351,7 @@ function buildTools(hub) {
   // batch: many operations in one tool call, so an agent saving five things
   // spends one model round trip instead of five. Operations run in order;
   // one failing does not stop the rest, and each reports its own result.
-  const batchable = Object.keys(tools).filter((n) => n !== 'get_file');
+  const batchable = Object.keys(tools).filter((n) => n !== 'get_file' && !tools[n].admin);
   tools.batch = {
     description: `Run up to ${MAX_BATCH} operations in one call, in order. Each operation is {tool, args} where tool is one of: ${batchable.join(', ')}. `
       + 'Results come back in the same order; a failed operation reports its error without stopping the others.',
@@ -232,19 +371,19 @@ function buildTools(hub) {
       required: ['operations'],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    run: async (a) => {
+    run: async (a, ctx) => {
       const ops = Array.isArray(a.operations) ? a.operations : [];
       if (!ops.length) throw Object.assign(new Error('operations must be a non-empty array'), { status: 400 });
       if (ops.length > MAX_BATCH) throw Object.assign(new Error(`at most ${MAX_BATCH} operations per batch`), { status: 400 });
       const results = [];
       for (const op of ops) {
         const t = tools[op && op.tool];
-        if (!t || op.tool === 'batch' || op.tool === 'get_file') { results.push({ tool: op && op.tool, ok: false, error: 'unknown or non-batchable tool' }); continue; }
+        if (!t || op.tool === 'batch' || op.tool === 'get_file' || t.admin) { results.push({ tool: op && op.tool, ok: false, error: 'unknown or non-batchable tool' }); continue; }
         try {
-          results.push({ tool: op.tool, ok: true, result: await t.run(op.args || {}) });
+          results.push({ tool: op.tool, ok: true, result: await ctx.runTool(op.tool, op.args || {}) });
         } catch (err) {
           if (!err.status) throw err;
-          results.push({ tool: op.tool, ok: false, error: err.message });
+          results.push({ tool: op.tool, ok: false, error: err.message, ...(err.current ? { current: err.current } : {}) });
         }
       }
       return { results };
@@ -257,28 +396,55 @@ function buildTools(hub) {
 const rpcError = (reqId, code, message) => ({ jsonrpc: '2.0', id: reqId ?? null, error: { code, message } });
 const rpcResult = (reqId, result) => ({ jsonrpc: '2.0', id: reqId, result });
 
-function mountMcp(app, { hub, isApiKey, HubError }) {
+// Tools that create something: retry-safe with idempotencyKey.
+const CREATES = new Set(['add_entry', 'add_event', 'upload_file', 'send_message']);
+
+function mountMcp(app, { hub, principalForKey, HubError, idempotent, notifier, asWho }) {
   const tools = buildTools(hub);
   const toolList = Object.entries(tools).map(([name, t]) => ({
     name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations,
   }));
+  const deny = (status, message) => Object.assign(new Error(message), { status });
 
-  async function callTool(params) {
-    const t = tools[params && params.name];
-    if (!t) return { error: [-32602, `Unknown tool: ${params && params.name}`] };
+  // One tool call as a given caller: permission checks, the author filled in
+  // from an agent key, retry safety for creates, webhooks after writes.
+  async function runTool(name, rawArgs, ctx) {
+    const t = tools[name];
+    const isWrite = t.annotations && t.annotations.readOnlyHint === false;
+    if (t.admin && ctx.who.type !== 'admin') throw deny(403, 'only the hub key can manage agents');
+    if (isWrite && name !== 'batch' && name !== 'set_my_webhook' && !ctx.who.canWrite) throw deny(403, 'this key is read-only');
+    const args = isWrite && !t.admin ? asWho(ctx.who, rawArgs) : rawArgs;
+    if (isWrite && !t.admin && !args.author && name !== 'batch' && name !== 'set_my_webhook') throw deny(400, 'author is required: who is writing, e.g. partner-a-muse');
+    if (name === 'batch') return t.run(args, ctx);
+    const out = CREATES.has(name)
+      ? (await idempotent(ctx.who, args.idempotencyKey, () => t.run(args, ctx))).body
+      : await t.run(args, ctx);
+    if (isWrite) notifier.kick();
+    return out;
+  }
+
+  async function callTool(params, who) {
+    const name = params && params.name;
+    const t = tools[name];
+    if (!t) return { error: [-32602, `Unknown tool: ${name}`] };
+    const ctx = { who };
+    ctx.runTool = (n, a) => runTool(n, a, ctx);
     try {
-      const out = await t.run((params && params.arguments) || {});
+      const out = await runTool(name, (params && params.arguments) || {}, ctx);
       if (out && out.__content) return { result: { content: out.__content } };
       return { result: { content: [{ type: 'text', text: JSON.stringify(out) }] } };
     } catch (err) {
       // Bad input is the agent's to fix: report it as a tool error it can read.
-      if (err instanceof HubError || err.status) return { result: { isError: true, content: [{ type: 'text', text: err.message }] } };
+      if (err instanceof HubError || err.status) {
+        const text = err.current ? `${err.message}\n${JSON.stringify({ current: err.current })}` : err.message;
+        return { result: { isError: true, content: [{ type: 'text', text }] } };
+      }
       console.error('[eh-two-eh] mcp tool error:', err && err.message ? err.message : err);
       return { result: { isError: true, content: [{ type: 'text', text: 'internal error' }] } };
     }
   }
 
-  async function handle(msg) {
+  async function handle(msg, who) {
     if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return rpcError(msg && msg.id, -32600, 'Invalid Request');
     const isNotification = msg.id === undefined || msg.id === null;
     if (isNotification) return null; // notifications/initialized, cancelled, ... need no reply
@@ -297,7 +463,7 @@ function mountMcp(app, { hub, isApiKey, HubError }) {
       case 'tools/list':
         return rpcResult(msg.id, { tools: toolList });
       case 'tools/call': {
-        const { result, error } = await callTool(msg.params);
+        const { result, error } = await callTool(msg.params, who);
         return error ? rpcError(msg.id, error[0], error[1]) : rpcResult(msg.id, result);
       }
       case 'resources/list':
@@ -323,7 +489,8 @@ function mountMcp(app, { hub, isApiKey, HubError }) {
   function auth(req, res, next) {
     const h = req.get('Authorization') || '';
     const key = req.params.key || (h.startsWith('Bearer ') ? h.slice(7) : '');
-    if (isApiKey(key)) return next();
+    req.who = principalForKey(key);
+    if (req.who) return next();
     return res.status(401).json(rpcError(null, -32001, 'Unauthorized: send Authorization: Bearer <API key>, or use the /mcp/<API key> URL'));
   }
 
@@ -332,10 +499,10 @@ function mountMcp(app, { hub, isApiKey, HubError }) {
       const body = req.body;
       if (Array.isArray(body)) {
         if (!body.length) return res.status(400).json(rpcError(null, -32600, 'Invalid Request: empty batch'));
-        const replies = (await Promise.all(body.map(handle))).filter(Boolean);
+        const replies = (await Promise.all(body.map((m) => handle(m, req.who)))).filter(Boolean);
         return replies.length ? res.json(replies) : res.sendStatus(202);
       }
-      const reply = await handle(body);
+      const reply = await handle(body, req.who);
       return reply ? res.json(reply) : res.sendStatus(202);
     } catch (err) {
       next(err);

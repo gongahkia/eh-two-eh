@@ -1,5 +1,5 @@
 // eh-two-eh frontend — read-only. All data comes from the API (session cookie auth).
-// No forms, no edit controls: only agents write, via the API.
+// Humans read everything and write only on the message board; agents do the rest.
 'use strict';
 
 const $ = (s) => document.querySelector(s);
@@ -13,11 +13,51 @@ async function api(path) {
   return r.json();
 }
 
+// --- people, agents and badges ---------------------------------------------
+// Every author id is "<person>-<agent>" (or just a person). Registered agents
+// come from /api/agents with their person, kind and optional picture.
+let agentsById = new Map();
+function splitAuthor(id) {
+  const s = String(id || '');
+  const i = s.lastIndexOf('-');
+  if (i <= 0) return { person: s, kind: 'human' };
+  const kind = s.slice(i + 1).toLowerCase();
+  if (/^[a-z]$/.test(kind)) return { person: s, kind: 'human' };
+  return { person: s.slice(0, i), kind };
+}
+function whoIs(id) {
+  const a = agentsById.get(id);
+  const p = splitAuthor(id);
+  return { id, person: (a && a.person) || p.person, kind: (a && a.kind) || p.kind, iconUrl: a && a.iconUrl };
+}
+const nameOf = (person) => String(person).split(/[-_.]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+const KIND_NAMES = { muse: 'Muse', claude: 'Claude', chatgpt: 'ChatGPT', gpt: 'ChatGPT', gemini: 'Gemini', dots: 'Dots', duet: 'Duet', cursor: 'Cursor', human: 'Person' };
+const kindName = (k) => KIND_NAMES[k] || nameOf(k);
+const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const labelOf = (id) => { const w = whoIs(id); return w.kind === 'human' ? nameOf(w.person) : `${nameOf(w.person)} · ${kindName(w.kind)}`; };
+// A round badge: the person's initial on their colour, with a small corner
+// mark for the kind of agent. A registered picture replaces the initial.
+function badge(id) {
+  const w = whoIs(id);
+  const face = w.iconUrl
+    ? `<img src="${esc(w.iconUrl)}" alt="">`
+    : `<span>${esc(nameOf(w.person).charAt(0) || '?')}</span>`;
+  const corner = w.kind === 'human' ? '' : `<i style="--k:${hue(w.kind)}" title="${esc(kindName(w.kind))}">${esc(kindName(w.kind).charAt(0))}</i>`;
+  return `<span class="av" style="--p:${hue(w.person)}" title="${esc(labelOf(id))}">${face}${corner}</span>`;
+}
+async function loadAgents() {
+  try {
+    const { agents } = await api('/api/agents');
+    agentsById = new Map(agents.map((a) => [a.id, a]));
+  } catch (_) { /* badges fall back to the author id */ }
+}
+
 // --- dashboard ------------------------------------------------------------
 function renderEntry(e) {
   const d = document.createElement('div');
   d.className = 'entry';
   let inner = `<h3>${esc(e.title)}</h3>`;
+  if (e.assignedTo && !(e.type === 'task' && e.done)) inner += `<div class="for-tag">For ${esc(nameOf(whoIs(e.assignedTo).person))}</div>`;
   switch (e.type) {
     case 'note':
     case 'task':
@@ -221,11 +261,114 @@ async function loadCalendar() {
 // --- activity -------------------------------------------------------------
 async function loadActivity() {
   const { activity } = await api('/api/activity');
-  $('#activity-feed').innerHTML = activity.length ? activity.map((a) => `
-    <div class="act-row"><div>${esc(a.actor)} — ${esc(a.description)}</div>
-    <div class="when">${fmtDate(a.createdAt)}</div></div>`).join('')
+  $('#activity-feed').innerHTML = activity.length ? activity.map((x) => `
+    <div class="act-row">${badge(x.actor)}<div class="act-text"><div><b>${esc(labelOf(x.actor))}</b> ${esc(x.description)}</div>
+    <div class="when">${fmtDate(x.createdAt)}</div></div></div>`).join('')
     : '<div class="empty">No activity yet.</div>';
 }
+
+// --- messages -------------------------------------------------------------
+// The board everyone shares: people post here from the page, agents through
+// the API (agents with a webhook are told at once). New messages arrive by
+// checking every 20 seconds while the page is open.
+let messages = [];
+let replyTo = null;
+const ME_KEY = 'eh-two-eh-me';
+function people() {
+  const set = new Set(['partner-a', 'partner-b']);
+  for (const a of agentsById.values()) if (a.person) set.add(a.person);
+  for (const m of messages) { const w = whoIs(m.author); if (w.kind === 'human') set.add(w.person); }
+  // Named people replace the partner-a / partner-b placeholders once they exist.
+  const named = [...set].filter((p) => !/^partner-[ab]$/.test(p));
+  return named.length >= 2 ? named.sort() : [...set].sort();
+}
+function fillPickers() {
+  const from = $('#msg-from'), to = $('#msg-to');
+  const keepTo = to.value;
+  const ps = people();
+  const me = localStorage.getItem(ME_KEY);
+  from.innerHTML = ps.map((p) => `<option value="${esc(p)}">${esc(nameOf(p))}</option>`).join('');
+  from.value = ps.includes(me) ? me : ps[0];
+  const agents = [...agentsById.values()];
+  to.innerHTML = '<option value="">Everyone</option>'
+    + ps.map((p) => `<option value="${esc(p)}">${esc(nameOf(p))} (and their agents)</option>`).join('')
+    + agents.map((x) => `<option value="${esc(x.id)}">${esc(labelOf(x.id))} only</option>`).join('');
+  if ([...to.options].some((o) => o.value === keepTo)) to.value = keepTo;
+}
+function renderMessages() {
+  const el = $('#msg-list');
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  el.innerHTML = messages.length ? messages.map((m) => {
+    const parent = m.replyTo && byId.get(m.replyTo);
+    return `<div class="msg" data-id="${m.id}">${badge(m.author)}<div class="msg-main">
+      <div class="msg-head"><b>${esc(labelOf(m.author))}</b>${m.to ? ` <span class="msg-to">to ${esc(labelOf(m.to))}</span>` : ''} <span class="when">${fmtDate(m.createdAt)}</span></div>
+      ${parent ? `<div class="msg-quote">↪ ${esc(labelOf(parent.author))}: ${esc(parent.body.slice(0, 80))}${parent.body.length > 80 ? '…' : ''}</div>` : ''}
+      <div class="msg-body">${esc(m.body)}</div>
+      <button type="button" class="msg-reply" data-reply="${m.id}">Reply</button></div></div>`;
+  }).join('') : '<div class="empty">No messages yet. Say hi, or ask an agent for something.</div>';
+}
+async function loadMessages() {
+  const { messages: list } = await api('/api/messages?limit=100');
+  const lastSeen = Number(localStorage.getItem('eh-two-eh-msg-seen') || 0);
+  messages = list;
+  renderMessages();
+  fillPickers();
+  const unread = messages.filter((m) => m.id > lastSeen).length;
+  const onTab = $('#tab-messages').classList.contains('active');
+  if (onTab) markMessagesSeen();
+  const b = $('#msg-badge');
+  b.hidden = onTab || !unread;
+  b.textContent = unread > 9 ? '9+' : String(unread);
+}
+function markMessagesSeen() {
+  if (messages.length) localStorage.setItem('eh-two-eh-msg-seen', String(messages[messages.length - 1].id));
+  $('#msg-badge').hidden = true;
+}
+function setReply(m) {
+  replyTo = m ? m.id : null;
+  const box = $('#msg-replying');
+  box.hidden = !m;
+  if (m) {
+    box.querySelector('span').textContent = `Replying to ${labelOf(m.author)}: ${m.body.slice(0, 60)}${m.body.length > 60 ? '…' : ''}`;
+    const to = $('#msg-to');
+    if ([...to.options].some((o) => o.value === m.author)) to.value = m.author;
+    $('#msg-body').focus();
+  }
+}
+$('#msg-list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-reply]');
+  if (b) setReply(messages.find((m) => m.id === Number(b.dataset.reply)));
+});
+$('#msg-cancel-reply').addEventListener('click', () => setReply(null));
+$('#msg-from').addEventListener('change', (e) => localStorage.setItem(ME_KEY, e.target.value));
+$('#msg-body').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('#msg-form').requestSubmit(); });
+$('#msg-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = $('#msg-body').value.trim();
+  if (!body) return;
+  const send = $('#msg-send');
+  send.disabled = true;
+  $('#msg-err').textContent = '';
+  try {
+    const r = await fetch('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `page-${Date.now()}-${Math.random().toString(36).slice(2)}` },
+      body: JSON.stringify({ body, author: $('#msg-from').value, to: $('#msg-to').value || null, replyTo }),
+    });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(out.error || `could not send (${r.status})`);
+    localStorage.setItem(ME_KEY, $('#msg-from').value);
+    $('#msg-body').value = '';
+    setReply(null);
+    await loadMessages();
+    loadActivity().catch(() => {});
+    $('#msg-list').lastElementChild?.scrollIntoView({ block: 'end' });
+  } catch (err) {
+    $('#msg-err').textContent = err.message;
+  } finally {
+    send.disabled = false;
+  }
+});
 
 // --- tabs -----------------------------------------------------------------
 // The open tab is kept in the URL hash, so a reload stays on it.
@@ -237,6 +380,7 @@ function showTab(name) {
     if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
+  if (name === 'messages') { markMessagesSeen(); setTimeout(() => $('#msg-list').lastElementChild?.scrollIntoView({ block: 'end' }), 0); }
 }
 document.querySelectorAll('.tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -282,4 +426,15 @@ $('#cal-next').addEventListener('click', () => { calCursor = new Date(calCursor.
 
 loadDashboard().catch(() => { $('#entries').innerHTML = '<div class="empty">Could not load the dashboard.</div>'; });
 loadCalendar().catch(() => { $('#coming-up').innerHTML = '<div class="empty">Could not load the calendar.</div>'; });
-loadActivity().catch(() => { $('#activity-feed').innerHTML = '<div class="empty">Could not load activity.</div>'; });
+// Agents first, so badges and names are right on first paint.
+loadAgents().finally(() => {
+  loadActivity().catch(() => { $('#activity-feed').innerHTML = '<div class="empty">Could not load activity.</div>'; });
+  loadMessages().catch(() => { $('#msg-list').innerHTML = '<div class="empty">Could not load messages.</div>'; });
+});
+// Keep the board and the feed fresh while the page is open.
+setInterval(() => {
+  if (document.hidden) return;
+  loadMessages().catch(() => {});
+  loadActivity().catch(() => {});
+}, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadMessages().catch(() => {}); loadActivity().catch(() => {}); } });

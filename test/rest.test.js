@@ -69,7 +69,7 @@ test('events and file uploads are logged too', async () => {
 
 test('response shape of a created entry is exactly the documented fields', async () => {
   const r = await api('POST', '/api/entries', { type: 'note', title: 'Shape', body: 'b', author: 'partner-a-muse' });
-  assert.deepEqual(Object.keys(r.body.entry).sort(), ['author', 'body', 'createdAt', 'id', 'title', 'type']);
+  assert.deepEqual(Object.keys(r.body.entry).sort(), ['author', 'body', 'createdAt', 'id', 'title', 'type', 'version']);
 });
 
 test('accepts any agent id and rejects malformed ones', async () => {
@@ -156,7 +156,7 @@ test('calendar events: create, list in date order, validate, delete', async () =
   const later = await api('POST', '/api/events', { title: 'Fly home', date: '2027-01-10', time: '18:35', author: 'partner-a-muse' });
   const sooner = await api('POST', '/api/events', { title: 'Korea trip', date: '2026-12-21', endDate: '2027-01-10', note: 'Seoul', author: 'partner-a-muse' });
   assert.equal(later.status, 201);
-  assert.deepEqual(Object.keys(sooner.body.event).sort(), ['author', 'createdAt', 'date', 'endDate', 'id', 'location', 'note', 'time', 'title']);
+  assert.deepEqual(Object.keys(sooner.body.event).sort(), ['author', 'createdAt', 'date', 'endDate', 'id', 'location', 'note', 'time', 'title', 'version']);
   const { body } = await api('GET', '/api/calendar');
   const titles = body.events.map((e) => e.title);
   assert.ok(titles.indexOf('Korea trip') < titles.indexOf('Fly home'));
@@ -228,7 +228,7 @@ test('expense summary splits shared spending per currency', async () => {
 test('overview returns everything in one response', async () => {
   const r = await api('GET', '/api/overview?activityLimit=3');
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.body).sort(), ['entries', 'events', 'expenseSummary', 'recentActivity']);
+  assert.deepEqual(Object.keys(r.body).sort(), ['cursor', 'entries', 'events', 'expenseSummary', 'recentActivity', 'recentMessages']);
   assert.equal(r.body.recentActivity.length, 3);
   const dash = (await api('GET', '/api/dashboard')).body;
   assert.deepEqual(r.body.entries, dash.entries);

@@ -65,7 +65,7 @@ test('phones get a bottom tab bar with icons; desktop keeps the top tabs', () =>
   assert.match(phone, /env\(safe-area-inset-bottom\)/);
   assert.match(phone, /\.tabs svg \{ display: block;/);
   assert.match(html, /viewport-fit=cover/);
-  assert.equal((html.match(/<button data-tab="\w+"[^>]*><svg/g) || []).length, 3);
+  assert.equal((html.match(/<button data-tab="\w+"[^>]*><svg/g) || []).length, 4);
 });
 
 test('the open tab survives a reload', () => {
