@@ -381,13 +381,14 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 45 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 52 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |
   | 🔌 `test/rest.test.js` | Every route and entry type, using the README's own examples; validation, activity logging, file round-trips, expense maths |
   | 🔒 `test/auth.test.js` | API key, password gate, read-only sessions, the `A_TWO_API_KEY` fallback |
   | 🤖 `test/mcp.test.js` | Handshake, every tool, `batch`, protocol errors, auth; plus the official MCP SDK client when it is installed |
+  | 📅 `test/dates.test.js` | Calendar days land in the right cell in Singapore, Seoul, UTC, Los Angeles and more, across daylight-saving changes |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 
   Deploys are still manual, so run `npm test` before deploying.

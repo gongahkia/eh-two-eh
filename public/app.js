@@ -134,36 +134,18 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 function renderCalendar() {
   const y = calCursor.getFullYear(), m = calCursor.getMonth();
   $('#cal-title').textContent = `${MONTHS[m]} ${y}`;
-  const first = new Date(y, m, 1);
-  const startDay = (first.getDay() + 6) % 7; // Monday-first
-  const daysInMonth = new Date(y, m + 1, 0).getDate();
-  const today = new Date();
+  const { dayKey, monthCells, eventsOn, upcoming: upcomingFrom } = window.EhDates;
+  const todayKey = dayKey(new Date());
   const grid = $('#calendar-grid');
   grid.innerHTML = '';
-  const cells = [];
-  for (let i = 0; i < startDay; i++) {
-    const d = new Date(y, m, 1 - (startDay - i));
-    cells.push({ date: d, other: true });
-  }
-  for (let d = 1; d <= daysInMonth; d++) cells.push({ date: new Date(y, m, d), other: false });
-  while (cells.length % 7) {
-    const last = cells[cells.length - 1].date;
-    cells.push({ date: new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1), other: true });
-  }
-  for (const { date, other } of cells) {
-    const key = date.toISOString().slice(0, 10);
-    const evs = allEvents.filter((ev) => {
-      const start = ev.date, end = ev.endDate || ev.date;
-      return key >= start && key <= end;
-    });
+  for (const { key, day, other } of monthCells(y, m)) {
     const cell = document.createElement('div');
-    cell.className = 'cal-cell' + (other ? ' other' : '') + (key === today.toISOString().slice(0, 10) ? ' today' : '');
-    cell.innerHTML = `<div class="day">${date.getDate()}</div>` + evs.map((ev) => `<div class="cal-ev">${esc(ev.title)}</div>`).join('');
+    cell.className = 'cal-cell' + (other ? ' other' : '') + (key === todayKey ? ' today' : '');
+    cell.dataset.date = key;
+    cell.innerHTML = `<div class="day">${day}</div>` + eventsOn(key, allEvents).map((ev) => `<div class="cal-ev">${esc(ev.title)}</div>`).join('');
     grid.appendChild(cell);
   }
-  const upcoming = allEvents
-    .filter((ev) => (ev.endDate || ev.date) >= today.toISOString().slice(0, 10))
-    .sort((a, b) => a.date.localeCompare(b.date)).slice(0, 20);
+  const upcoming = upcomingFrom(allEvents, todayKey);
   $('#coming-up').innerHTML = upcoming.length ? upcoming.map((ev) => `
     <div class="cal-event"><div>${esc(ev.title)}</div>
     <div class="date">${esc(ev.date)}${ev.endDate && ev.endDate !== ev.date ? ' – ' + esc(ev.endDate) : ''}${ev.time ? ' · ' + esc(ev.time) : ''}${ev.location ? ' · ' + esc(ev.location) : ''}</div>
