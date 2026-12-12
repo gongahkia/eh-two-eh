@@ -228,7 +228,7 @@ test('expense summary splits shared spending per currency', async () => {
 test('overview returns everything in one response', async () => {
   const r = await api('GET', '/api/overview?activityLimit=3');
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.body).sort(), ['cursor', 'entries', 'events', 'expenseSummary', 'recentActivity', 'recentMessages']);
+  assert.deepEqual(Object.keys(r.body).sort(), ['cursor', 'entries', 'events', 'expenseSummary', 'recentActivity']);
   assert.equal(r.body.recentActivity.length, 3);
   const dash = (await api('GET', '/api/dashboard')).body;
   assert.deepEqual(r.body.entries, dash.entries);

@@ -1,7 +1,6 @@
 // eh-two-eh — a shared hub for two people and any number of AI agents.
 // Single Node service: serves the static frontend, a REST API and an MCP
-// endpoint, all backed by SQLite. Humans read the page and post to the
-// message board; agents write everything else.
+// endpoint, all backed by SQLite. Humans read the page; agents write.
 //
 // Database: Turso (libSQL) when TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are
 // set — this is how it survives on Render Free, which has no persistent
@@ -19,7 +18,6 @@ const multer = require('multer');
 const { suggestType } = require('./guide');
 const { mountMcp } = require('./mcp');
 const { mountDocs } = require('./docs');
-const { makeNotifier, checkWebhookUrl } = require('./webhooks');
 const EhDates = require('./public/dates.js');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -137,21 +135,13 @@ const SCHEMA = `
     kind TEXT,
     key_hash TEXT NOT NULL UNIQUE,
     can_write INTEGER NOT NULL DEFAULT 1,
-    webhook_url TEXT,
+    webhook_url TEXT, -- unused since webhooks were removed; kept so existing databases match
     webhook_secret TEXT,
     webhook_events TEXT,
     icon_file_id INTEGER,
     cursor INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     last_seen_at TEXT
-  );
-  CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    author TEXT NOT NULL,
-    recipient TEXT,
-    body TEXT NOT NULL,
-    reply_to INTEGER,
-    created_at TEXT NOT NULL
   );
   -- Remembered results of writes sent with an idempotency key, so a retried
   -- request returns the first result instead of saving a duplicate.
@@ -195,7 +185,6 @@ const PAYERS = ['partner-a', 'partner-b'];
 const ENTRY_TYPES = ['note', 'link', 'list', 'task', 'expense', 'file', 'html', 'svg', 'chart', 'table', 'stat'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TRASH_DAYS = 30;
-const MAX_MESSAGE = 4000;
 
 const now = () => new Date().toISOString();
 
@@ -224,8 +213,7 @@ function hasSession(req) {
 //   agent — a per-agent key from /api/agents. The hub knows its id, so the
 //           author is always that id whatever the request says. May be
 //           read-only.
-//   human — the site-password session in the browser: reads, and posts to
-//           the message board.
+//   human — the site-password session in the browser: reads only.
 // Agent keys are looked up by SHA-256 in an in-memory map, reloaded whenever
 // an agent changes, so checking a key costs no database round trip.
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -371,10 +359,6 @@ function activityRow(r) {
   return a;
 }
 
-function messageRow(r) {
-  return { id: r.id, author: r.author, to: r.recipient || null, body: r.body, replyTo: r.reply_to || null, createdAt: r.created_at };
-}
-
 // "gabriel-muse" -> person gabriel, kind muse. Ids without a dash are people.
 function splitAuthor(id) {
   const i = String(id).lastIndexOf('-');
@@ -384,14 +368,12 @@ function splitAuthor(id) {
   return { person: id.slice(0, i), kind };
 }
 
-function agentRow(r, { admin = false } = {}) {
+function agentRow(r) {
   const a = {
     id: r.id, person: r.person, kind: r.kind, canWrite: !!r.can_write,
-    webhook: r.webhook_url ? { events: (r.webhook_events || 'messages').split(',') } : null,
     iconUrl: r.icon_file_id ? `/api/files/${r.icon_file_id}` : null,
     createdAt: r.created_at, lastSeenAt: r.last_seen_at || null,
   };
-  if (admin && r.webhook_url) a.webhook.url = r.webhook_url;
   return a;
 }
 
@@ -481,52 +463,74 @@ const hub = {
     return { activity: (await db.all('SELECT * FROM activity ORDER BY id DESC LIMIT ?', n)).map(activityRow) };
   },
 
-  // Dashboard + calendar + recent activity + recent messages in a single
+  // Dashboard + calendar + recent activity in a single
   // round trip: the one call an agent needs to get its bearings. For an agent
   // key it also says who you are and what is waiting for you.
   async overview(activityLimit = 20, who = null) {
     const n = Math.max(1, Math.min(500, Number(activityLimit) || 20));
-    const [entryRows, eventRows, actRows, msgRows, [top]] = await db.batch([
+    const [entryRows, eventRows, actRows, [top]] = await db.batch([
       { sql: `${ENTRY_SELECT} ORDER BY e.id ASC` },
       { sql: `${EVENT_SELECT} ORDER BY date ASC, id ASC` },
       { sql: 'SELECT * FROM activity ORDER BY id DESC LIMIT ?', args: [n] },
-      { sql: 'SELECT * FROM messages ORDER BY id DESC LIMIT 20' },
       { sql: 'SELECT COALESCE(MAX(id), 0) AS id FROM activity' },
     ], 'read');
     const entries = entryRows.map(entryRow);
     const out = {
       entries, expenseSummary: expenseSummary(entries), events: eventRows.map(eventRow),
-      recentActivity: actRows.map(activityRow), recentMessages: msgRows.map(messageRow).reverse(), cursor: top.id,
+      recentActivity: actRows.map(activityRow), cursor: top.id,
     };
     if (who && who.type === 'agent') {
       const me = [who.id, who.person].filter(Boolean);
       out.you = { id: who.id, person: who.person, kind: who.kind, canWrite: who.canWrite };
-      out.forYou = {
-        entries: entries.filter((e) => me.includes(e.assignedTo) && isEntryOpen(e)),
-        messages: out.recentMessages.filter((m) => me.includes(m.to)),
-      };
+      out.forYou = { entries: entries.filter((e) => me.includes(e.assignedTo) && isEntryOpen(e)) };
     }
     return out;
   },
 
-  // What changed since a cursor (an activity id). An agent key that sends no
-  // cursor gets everything since its own last call, and the hub remembers
-  // where it got to, so each call returns only what is new.
-  async changes({ since, limit = 200 } = {}, who = null) {
+  // What changed since a cursor (an activity id).
+  //
+  // With an agent's own key and no since, the hub keeps the agent's place:
+  // it returns everything after the agent's bookmark, made by anyone else
+  // (includeMine adds the agent's own), and does NOT move the bookmark.
+  // The agent moves it with markChangesSeen(cursor) once it has passed the
+  // changes on, so nothing is lost if a conversation ends half-way: until
+  // then the same changes come back. With the hub key, pass since.
+  async changes({ since, limit = 200, includeMine = false } = {}, who = null) {
     const n = Math.max(1, Math.min(500, Number(limit) || 200));
     const own = who && who.type === 'agent';
     let from = Number(since);
-    if (!Number.isInteger(from) || from < 0) {
-      if (own) from = (await db.get('SELECT cursor FROM agents WHERE id = ?', who.id))?.cursor ?? 0;
-      else from = 0;
-    }
-    const rows = await db.all('SELECT * FROM activity WHERE id > ? ORDER BY id ASC LIMIT ?', from, n + 1);
+    const useBookmark = !(Number.isInteger(from) && from >= 0);
+    if (useBookmark) from = own ? ((await db.get('SELECT cursor FROM agents WHERE id = ?', who.id))?.cursor ?? 0) : 0;
+    const mine = own && !(includeMine === true || includeMine === 'true');
+    const [rows, [top]] = await db.batch([
+      { sql: `SELECT * FROM activity WHERE id > ?${mine ? ' AND actor != ?' : ''} ORDER BY id ASC LIMIT ?`, args: mine ? [from, who.id, n + 1] : [from, n + 1] },
+      { sql: 'SELECT COALESCE(MAX(id), 0) AS id FROM activity' },
+    ], 'read');
     const more = rows.length > n;
     const changes = rows.slice(0, n).map(activityRow);
-    const cursor = changes.length ? changes[changes.length - 1].id : from;
-    if (own && cursor !== from) await db.batch([{ sql: 'UPDATE agents SET cursor = MAX(cursor, ?) WHERE id = ?', args: [cursor, who.id] }]);
-    if (own) for (const c of changes) c.mine = c.actor === who.id;
-    return { changes, cursor, more };
+    if (own && !mine) for (const c of changes) c.mine = c.actor === who.id;
+    // cursor: everything up to here has been looked at (including the
+    // agent's own changes, which are left out but need no flagging).
+    const cursor = more ? changes[changes.length - 1].id : Math.max(from, Number(top.id));
+    const out = { changes, cursor, more };
+    if (own && useBookmark) out.next = changes.length || cursor > from
+      ? 'Tell your user about these, then send this cursor to POST /api/changes/seen (MCP: mark_changes_seen) so they are not shown again.'
+      : 'Nothing new.';
+    return out;
+  },
+
+  // Move an agent's bookmark forward to cursor (never back, never past the
+  // newest change).
+  async markChangesSeen(cursor, who) {
+    if (!who || who.type !== 'agent') throw new HubError(403, 'only an agent\'s own key has a bookmark; with the hub key, keep the cursor yourself and pass it as since');
+    const c = Number(cursor);
+    if (!Number.isInteger(c) || c < 0) throw bad('cursor must be the cursor from getChanges');
+    const [[row]] = await db.batch([{
+      sql: 'UPDATE agents SET cursor = MAX(cursor, MIN(?, (SELECT COALESCE(MAX(id), 0) FROM activity))) WHERE id = ? RETURNING cursor',
+      args: [c, who.id],
+    }]);
+    if (!row) throw new HubError(404, 'agent not found');
+    return { ok: true, seenUpTo: row.cursor };
   },
 
   // One round trip: insert ... RETURNING + activity log, as one transaction.
@@ -772,47 +776,9 @@ const hub = {
     return { id: f.id, fileName: f.file_name, mimeType: f.mime_type, size: f.size, data: Buffer.from(f.data) };
   },
 
-  // --- message board --------------------------------------------------------
-  // Humans post from the page, agents through the API. "to" is a person or
-  // agent id, or empty for everyone. Agents with a webhook hear about new
-  // messages right away (see webhooks.js); others see them in get_changes.
-  async postMessage(b) {
-    if (!isAuthor(b.author)) throw bad(AUTHOR_HINT);
-    const body = typeof b.body === 'string' ? b.body.trim() : '';
-    if (!body) throw bad('body is required');
-    if (body.length > MAX_MESSAGE) throw bad(`messages can be up to ${MAX_MESSAGE} characters; put longer things in an entry`);
-    const to = b.to || null;
-    if (to !== null && !isAuthor(to)) throw bad('to must be a person or agent id, or empty for everyone');
-    const replyTo = b.replyTo == null ? null : Number(b.replyTo);
-    if (replyTo !== null && !(await db.get('SELECT id FROM messages WHERE id = ?', replyTo))) throw bad('replyTo must be the id of an existing message');
-    const preview = body.length > 60 ? `${body.slice(0, 57)}...` : body;
-    const [[row]] = await db.batch([
-      { sql: 'INSERT INTO messages (author, recipient, body, reply_to, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *', args: [b.author, to, body, replyTo, now()] },
-      {
-        sql: `${ACTIVITY_SQL.replace('VALUES (?, ?, ?, ?, ?)', "SELECT ?, 'posted', ?, ?, 'message:' || last_insert_rowid()")}`,
-        args: [b.author, `${to ? `messaged ${to}` : 'posted a message'}: "${preview}"`, now()],
-      },
-    ]);
-    return { message: messageRow(row) };
-  },
-
-  async messages({ since, limit = 50 } = {}) {
-    const n = Math.max(1, Math.min(200, Number(limit) || 50));
-    const from = Number(since);
-    const rows = Number.isInteger(from) && from >= 0
-      ? await db.all('SELECT * FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?', from, n)
-      : (await db.all('SELECT * FROM messages ORDER BY id DESC LIMIT ?', n)).reverse();
-    return { messages: rows.map(messageRow) };
-  },
-
-  async message(id) {
-    const r = await db.get('SELECT * FROM messages WHERE id = ?', Number(id));
-    return r ? messageRow(r) : null;
-  },
-
   // --- agents ---------------------------------------------------------------
-  async agents({ admin = false } = {}) {
-    return { agents: (await db.all('SELECT * FROM agents ORDER BY person, id')).map((r) => agentRow(r, { admin })) };
+  async agents() {
+    return { agents: (await db.all('SELECT * FROM agents ORDER BY person, id')).map(agentRow) };
   },
 
   async registerAgent(b) {
@@ -822,52 +788,38 @@ const hub = {
     const person = b.person ? String(b.person) : parts.person;
     const kind = (b.kind ? String(b.kind) : parts.kind).toLowerCase();
     if (!isAuthor(person)) throw bad('person must be a short id, e.g. partner-b');
-    const webhookUrl = b.webhookUrl ? checkWebhookUrl(b.webhookUrl) : null;
-    const events = normaliseEvents(b.webhookEvents);
     const apiKey = `eh2_${crypto.randomBytes(24).toString('base64url')}`;
-    const secret = webhookUrl ? crypto.randomBytes(24).toString('base64url') : null;
     const [[row]] = await db.batch([
       {
-        sql: `INSERT INTO agents (id, person, kind, key_hash, can_write, webhook_url, webhook_secret, webhook_events, icon_file_id, cursor, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM activity), ?) RETURNING *`,
-        args: [b.id, person, kind, sha256(apiKey), b.canWrite === false ? 0 : 1, webhookUrl, secret, events, b.iconFileId ?? null, now()],
+        sql: `INSERT INTO agents (id, person, kind, key_hash, can_write, icon_file_id, cursor, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM activity), ?) RETURNING *`,
+        args: [b.id, person, kind, sha256(apiKey), b.canWrite === false ? 0 : 1, b.iconFileId ?? null, now()],
       },
       activityStmt(b.registeredBy || 'admin', 'added', `registered the agent ${b.id}${b.canWrite === false ? ' (read-only)' : ''}`, `agent:${b.id}`),
+      // Its bookmark starts after its own registration: that is not news to it.
+      { sql: 'UPDATE agents SET cursor = (SELECT COALESCE(MAX(id), 0) FROM activity) WHERE id = ?', args: [b.id] },
     ]);
     await loadAgents();
-    const out = { agent: agentRow(row, { admin: true }), apiKey, note: 'Give this key to the agent. It is shown once; the hub keeps only a hash.' };
-    if (secret) out.webhookSecret = secret;
-    return out;
+    return { agent: agentRow(row), apiKey, note: 'Give this key to the agent. It is shown once; the hub keeps only a hash.' };
   },
 
-  // Admin can change anything; an agent can change its own webhook.
-  async updateAgent(id, b, { admin = false } = {}) {
+  // Only the hub key changes agents.
+  async updateAgent(id, b) {
     const row = await db.get('SELECT * FROM agents WHERE id = ?', String(id));
     if (!row) throw new HubError(404, 'agent not found');
     const sets = [];
     const vals = [];
     const set = (col, v) => { sets.push(`${col} = ?`); vals.push(v); };
     const out = {};
-    if (admin) {
-      if (b.person !== undefined) { if (!isAuthor(b.person)) throw bad('person must be a short id'); set('person', b.person); }
-      if (b.kind !== undefined) set('kind', String(b.kind).toLowerCase());
-      if (b.canWrite !== undefined) set('can_write', b.canWrite ? 1 : 0);
-      if (b.iconFileId !== undefined) set('icon_file_id', b.iconFileId ?? null);
-      if (b.rotateKey) { out.apiKey = `eh2_${crypto.randomBytes(24).toString('base64url')}`; set('key_hash', sha256(out.apiKey)); }
-    }
-    if (b.webhookUrl !== undefined) {
-      const url = b.webhookUrl ? checkWebhookUrl(b.webhookUrl) : null;
-      set('webhook_url', url);
-      if (url && (!row.webhook_secret || b.rotateWebhookSecret)) { out.webhookSecret = crypto.randomBytes(24).toString('base64url'); set('webhook_secret', out.webhookSecret); }
-      if (!url) set('webhook_secret', null);
-    } else if (b.rotateWebhookSecret && row.webhook_url) {
-      out.webhookSecret = crypto.randomBytes(24).toString('base64url'); set('webhook_secret', out.webhookSecret);
-    }
-    if (b.webhookEvents !== undefined) set('webhook_events', normaliseEvents(b.webhookEvents));
-    if (!sets.length) throw bad(admin ? 'nothing to change' : 'an agent can change its own webhookUrl, webhookEvents and rotateWebhookSecret');
+    if (b.person !== undefined) { if (!isAuthor(b.person)) throw bad('person must be a short id'); set('person', b.person); }
+    if (b.kind !== undefined) set('kind', String(b.kind).toLowerCase());
+    if (b.canWrite !== undefined) set('can_write', b.canWrite ? 1 : 0);
+    if (b.iconFileId !== undefined) set('icon_file_id', b.iconFileId ?? null);
+    if (b.rotateKey) { out.apiKey = `eh2_${crypto.randomBytes(24).toString('base64url')}`; set('key_hash', sha256(out.apiKey)); }
+    if (!sets.length) throw bad('nothing to change: send person, kind, canWrite, iconFileId or rotateKey');
     const [[fresh]] = await db.batch([{ sql: `UPDATE agents SET ${sets.join(', ')} WHERE id = ? RETURNING *`, args: [...vals, row.id] }]);
     await loadAgents();
-    return { agent: agentRow(fresh, { admin: true }), ...out };
+    return { agent: agentRow(fresh), ...out };
   },
 
   async removeAgent(id, by = 'admin') {
@@ -895,12 +847,6 @@ const hub = {
   },
 };
 
-function normaliseEvents(v) {
-  if (v === undefined || v === null || v === '') return 'messages';
-  const list = (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim().toLowerCase()).filter(Boolean);
-  for (const e of list) if (!['messages', 'changes'].includes(e)) throw bad('webhookEvents can contain "messages" and "changes"');
-  return [...new Set(list)].join(',') || 'messages';
-}
 
 // Retry-safe writes. A write sent with an idempotency key (header
 // Idempotency-Key, or idempotencyKey in the body / tool args) runs once; a
@@ -918,13 +864,6 @@ async function idempotent(who, key, fn) {
   return { status: 0, body };
 }
 
-// Webhooks: after any write, the notifier reads activity it hasn't sent yet
-// and posts it to every agent that asked (see webhooks.js).
-const notifier = makeNotifier({
-  db, hub,
-  agents: () => [...agentsByHash.values()],
-  activityRow,
-});
 
 // --- app ------------------------------------------------------------------
 const app = express();
@@ -938,7 +877,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX
 // MCP endpoint for any agent that speaks Model Context Protocol (Claude,
 // ChatGPT connectors, Cursor, Claude Code, ...). Mounted before the UI gate
 // because it has its own key-based auth.
-mountMcp(app, { hub, principalForKey, HubError, idempotent, notifier, asWho });
+mountMcp(app, { hub, principalForKey, HubError, idempotent, asWho });
 
 // Public, data-free docs for agents: /openapi.json and /llms.txt.
 mountDocs(app);
@@ -1001,12 +940,10 @@ app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res) => re
 // Thin wrappers over the hub operations above. Shapes are unchanged from the
 // original API, so existing agents (Muse) keep working as-is.
 const send = (status, fn) => ah(async (req, res) => res.status(status).json(await fn(req)));
-// Writes: retry-safe when an Idempotency-Key is sent, and they wake the
-// webhook dispatcher afterwards.
+// Writes: retry-safe when an Idempotency-Key is sent.
 const write = (status, fn) => ah(async (req, res) => {
   const key = req.method === 'POST' ? (req.get('Idempotency-Key') || (req.body && req.body.idempotencyKey)) : null;
   const out = await idempotent(req.who, key, () => fn(req));
-  notifier.kick();
   if (out.replayed) res.set('Idempotent-Replayed', 'true');
   res.status(out.replayed ? 200 : status).json(out.body);
 });
@@ -1019,32 +956,13 @@ function editBody(req) {
 }
 const deleter = (req) => asWho(req.who, { author: req.body?.author ?? req.query.author }).author;
 
-// The message board is the one thing humans write. A signed-in browser may
-// post as a person (not as a registered agent); the JSON content type and
-// same-origin check stop other sites from posting with the cookie.
-function requireMessageAuth(req, res, next) {
-  const who = principalForKey(bearer(req));
-  if (who) {
-    if (!who.canWrite) return res.status(403).json({ error: 'this key is read-only' });
-    req.who = who;
-    return next();
-  }
-  if (!hasSession(req)) return res.status(401).json({ error: 'unauthorized' });
-  const origin = req.get('Origin');
-  if (!req.is('application/json') || (origin && new URL(origin).host !== req.get('host'))) return res.status(403).json({ error: 'post messages from the hub page' });
-  const author = req.body && req.body.author;
-  if (!isAuthor(author)) return res.status(400).json({ error: 'say who is posting: author, e.g. partner-a' });
-  if ([...agentsByHash.values()].some((a) => a.id === author)) return res.status(403).json({ error: 'a person cannot post as a registered agent' });
-  req.who = { type: 'human', id: author, canWrite: false };
-  return next();
-}
-
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'eh-two-eh' }));
 app.get('/api/dashboard', requireApiAuth, send(200, () => hub.dashboard()));
 app.get('/api/calendar', requireApiAuth, send(200, (req) => hub.calendar({ from: req.query.from, to: req.query.to })));
 app.get('/api/activity', requireApiAuth, send(200, (req) => hub.activity(req.query.limit)));
 app.get('/api/overview', requireApiAuth, send(200, (req) => hub.overview(req.query.activityLimit, req.who)));
-app.get('/api/changes', requireApiAuth, send(200, (req) => hub.changes({ since: req.query.since, limit: req.query.limit }, req.who)));
+app.get('/api/changes', requireApiAuth, send(200, (req) => hub.changes({ since: req.query.since, limit: req.query.limit, includeMine: req.query.includeMine }, req.who)));
+app.post('/api/changes/seen', requireApiAuth, send(200, (req) => hub.markChangesSeen((req.body || {}).cursor, req.who)));
 app.get('/api/trash', requireApiAuth, send(200, () => hub.trash()));
 
 app.post('/api/entries', requireApiKey, write(201, (req) => hub.createEntry(asWho(req.who, req.body))));
@@ -1056,28 +974,16 @@ app.patch('/api/events/:id', requireApiKey, write(200, (req) => hub.updateEvent(
 app.delete('/api/events/:id', requireApiKey, write(200, (req) => hub.deleteEvent(req.params.id, deleter(req))));
 app.post('/api/events/:id/restore', requireApiKey, write(200, (req) => hub.restoreEvent(req.params.id, deleter(req))));
 
-app.get('/api/messages', requireApiAuth, send(200, (req) => hub.messages({ since: req.query.since, limit: req.query.limit })));
-app.post('/api/messages', requireMessageAuth, write(201, (req) => hub.postMessage({ ...asWho(req.who, req.body), author: req.who.type === 'admin' ? req.body.author : req.who.id })));
-
 // Agents: anyone signed in can see who is connected; only the hub key can
-// register, change or remove agents. An agent can see itself and set its
-// own webhook through /api/me.
-const withDelivery = (a) => ({ ...a, lastWebhook: notifier.status(a.id) });
-app.get('/api/agents', requireApiAuth, send(200, async (req) => {
-  const { agents } = await hub.agents({ admin: req.who.type === 'admin' });
-  return { agents: req.who.type === 'admin' ? agents.map(withDelivery) : agents };
-}));
+// register, change or remove agents. An agent can see itself at /api/me.
+app.get('/api/agents', requireApiAuth, send(200, () => hub.agents()));
 app.post('/api/agents', requireAdmin, write(201, (req) => hub.registerAgent({ ...req.body, registeredBy: isAuthor(req.body?.author) ? req.body.author : 'admin' })));
-app.patch('/api/agents/:id', requireAdmin, write(200, (req) => hub.updateAgent(req.params.id, req.body || {}, { admin: true })));
+app.patch('/api/agents/:id', requireAdmin, write(200, (req) => hub.updateAgent(req.params.id, req.body || {})));
 app.delete('/api/agents/:id', requireAdmin, write(200, (req) => hub.removeAgent(req.params.id, isAuthor(req.body?.author ?? req.query.author) ? (req.body?.author ?? req.query.author) : 'admin')));
 app.get('/api/me', requireApiAuth, send(200, async (req) => {
   if (req.who.type !== 'agent') return { you: req.who };
   const { agents } = await hub.agents();
-  return { you: withDelivery(agents.find((a) => a.id === req.who.id)) };
-}));
-app.patch('/api/me', requireApiAuth, write(200, (req) => {
-  if (req.who.type !== 'agent') throw new HubError(403, 'only an agent key has its own settings; the hub key uses /api/agents/:id');
-  return hub.updateAgent(req.who.id, req.body || {}, { admin: false });
+  return { you: agents.find((a) => a.id === req.who.id) };
 }));
 
 // File upload: multipart form-data (field "file") OR JSON {fileName, mimeType, dataBase64}.
@@ -1160,7 +1066,6 @@ async function main() {
     await db.exec(SCHEMA);
     await migrate();
     await loadAgents();
-    await notifier.init();
   } catch (err) {
     console.error('[eh-two-eh] FATAL: could not connect to the database. ' +
       (USE_TURSO

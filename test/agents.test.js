@@ -1,16 +1,14 @@
-// Many agents on one hub: per-agent keys, the changes feed, retry-safe
-// writes, edit conflicts, the trash, handing work over, the message board
-// and webhooks. The hub key (KEY) keeps working exactly as before throughout.
+// Many agents on one hub: per-agent keys, the changes feed (the hub keeps
+// each agent's place), retry-safe writes, edit conflicts, the trash and
+// handing work over. The hub key (KEY) keeps working as before throughout.
 'use strict';
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('node:http');
-const crypto = require('node:crypto');
-const { startServer, restClient, mcpClient, KEY, PASSWORD } = require('./helpers');
+const { startServer, restClient, mcpClient, PASSWORD } = require('./helpers');
 
 let server, api;
-before(async () => { server = await startServer({ WEBHOOK_ALLOW_HTTP: '1' }); api = restClient(server.base); });
+before(async () => { server = await startServer(); api = restClient(server.base); });
 after(async () => { await server.stop(); });
 
 const register = async (body) => {
@@ -26,29 +24,6 @@ async function login() {
   });
   return (r.headers.get('set-cookie') || '').split(';')[0];
 }
-
-// A tiny webhook receiver that records what it gets.
-function receiver({ failFirst = 0 } = {}) {
-  const got = [];
-  let fails = failFirst;
-  const srv = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', (d) => { body += d; });
-    req.on('end', () => {
-      if (fails > 0) { fails--; res.writeHead(500).end(); return; }
-      got.push({ headers: req.headers, body, json: JSON.parse(body) });
-      res.writeHead(204).end();
-    });
-  });
-  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({
-    url: `http://127.0.0.1:${srv.address().port}/hook`, got, close: () => new Promise((r) => srv.close(r)),
-  })));
-}
-const waitFor = async (fn, ms = 15000) => {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 25)); }
-  throw new Error('timed out waiting');
-};
 
 test('the hub key registers an agent and its key writes as that agent, whatever it claims', async () => {
   const { agent, apiKey } = await register({ id: 'partner-b-claude' });
@@ -91,27 +66,62 @@ test('agent keys are stored hashed, shown once, and can be rotated', async () =>
   assert.equal((await api('POST', '/api/agents', { id: 'partner-b-dots' })).status, 409);
 });
 
-test('changes feed: an agent key gets only what is new since its last call, its own writes marked', async () => {
+test('changes feed: the hub keeps each agent\'s place until it confirms it has told its user', async () => {
   const { apiKey } = await register({ id: 'partner-a-duet' });
-  let r = await api('GET', '/api/changes', undefined, { key: apiKey });
-  assert.equal(r.status, 200);
-  const first = r.body.changes.length;
+  const me = (method, path, body) => api(method, path, body, { key: apiKey });
+  let r = await me('GET', '/api/changes');
+  assert.deepEqual(r.body.changes, [], 'a new agent starts with nothing new');
   await api('POST', '/api/entries', { type: 'note', title: 'News from Muse', author: 'partner-a-muse' });
-  await api('POST', '/api/entries', { type: 'note', title: 'Mine' }, { key: apiKey });
-  r = await api('GET', '/api/changes', undefined, { key: apiKey });
-  const titles = r.body.changes.map((c) => c.description);
-  assert.ok(titles.some((d) => d.includes('News from Muse')));
-  assert.ok(r.body.changes.find((c) => c.description.includes('"Mine"')).mine);
-  assert.ok(r.body.changes.every((c) => /^(entry|event|message|agent):/.test(c.target)));
-  assert.ok(first >= 0);
-  r = await api('GET', '/api/changes', undefined, { key: apiKey });
-  assert.deepEqual(r.body.changes, []);
-  // The hub key passes since explicitly.
+  await me('POST', '/api/entries', { type: 'note', title: 'Mine' });
+  await api('POST', '/api/events', { title: '🎆 New Year', date: '2026-12-31', author: 'partner-b-muse' });
+  r = await me('GET', '/api/changes');
+  assert.deepEqual(r.body.changes.map((c) => c.actor), ['partner-a-muse', 'partner-b-muse'], 'only other people\'s changes');
+  assert.match(r.body.next, /mark_changes_seen/);
+  // Reading again without confirming: the same changes, nothing lost.
+  const again = await me('GET', '/api/changes');
+  assert.deepEqual(again.body.changes.map((c) => c.id), r.body.changes.map((c) => c.id));
+  assert.equal(again.body.cursor, r.body.cursor);
+  // includeMine shows the agent's own too, marked.
+  const all = await me('GET', '/api/changes?includeMine=true');
+  assert.ok(all.body.changes.find((c) => c.description.includes('"Mine"')).mine);
+  // Confirm: next time, nothing.
+  assert.deepEqual((await me('POST', '/api/changes/seen', { cursor: r.body.cursor })).body.ok, true);
+  assert.deepEqual((await me('GET', '/api/changes')).body.changes, []);
+  // Only new things by others come up after that; the agent's own writes never do.
+  await me('POST', '/api/entries', { type: 'note', title: 'Mine again' });
+  assert.deepEqual((await me('GET', '/api/changes')).body.changes, []);
+  await api('POST', '/api/entries', { type: 'task', title: 'Book dinner', author: 'partner-b-muse' });
+  r = await me('GET', '/api/changes');
+  assert.ok(r.body.changes.some((c) => c.description.includes('Book dinner')));
+  // The bookmark never moves backwards or past the newest change.
+  await me('POST', '/api/changes/seen', { cursor: 1 });
+  assert.ok((await me('GET', '/api/changes')).body.changes.length >= 1);
+  assert.ok((await me('POST', '/api/changes/seen', { cursor: 10 ** 9 })).body.seenUpTo < 10 ** 9);
+  // Bad cursor; hub key has no bookmark; a signed-in browser has none either.
+  assert.equal((await me('POST', '/api/changes/seen', {})).status, 400);
+  assert.equal((await api('POST', '/api/changes/seen', { cursor: 1 })).status, 403);
+  const cookie = await login();
+  assert.equal((await fetch(`${server.base}/api/changes/seen`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{"cursor":1}' })).status, 403);
+  // Each agent has its own place.
+  const other = (await register({ id: 'partner-b-dots2' })).apiKey;
+  await api('POST', '/api/entries', { type: 'note', title: 'For both', author: 'partner-a-muse' });
+  assert.deepEqual((await api('GET', '/api/changes', undefined, { key: other })).body.changes.map((c) => c.description), ['added a note: "For both"']);
+  // The hub key passes since explicitly, as before.
   const ov = await api('GET', '/api/overview');
   await api('POST', '/api/events', { title: 'Later', date: '2027-02-01', author: 'partner-a-muse' });
   r = await api('GET', `/api/changes?since=${ov.body.cursor}`);
   assert.deepEqual(r.body.changes.map((c) => c.target.split(':')[0]), ['event']);
   assert.equal(r.body.more, false);
+});
+
+test('MCP: get_changes then mark_changes_seen, even with a read-only key', async () => {
+  const { apiKey } = await register({ id: 'partner-b-reader', canWrite: false });
+  const mcp = mcpClient(server.base, { url: `/mcp/${apiKey}` });
+  await api('POST', '/api/entries', { type: 'note', title: 'Hello reader', author: 'partner-a-muse' });
+  const got = await mcp.tool('get_changes');
+  assert.deepEqual(got.data.changes.map((c) => c.description), ['added a note: "Hello reader"']);
+  assert.equal((await mcp.tool('mark_changes_seen', { cursor: got.data.cursor })).isError, false);
+  assert.deepEqual((await mcp.tool('get_changes')).data.changes, []);
 });
 
 test('retry-safe writes: the same idempotency key saves once and replays the first result', async () => {
@@ -196,82 +206,6 @@ test('hand work to someone: assignedTo shows up in their overview until it is do
   const log = (await api('GET', '/api/activity')).body.activity.map((a) => a.description);
   assert.ok(log.includes('added a task: "Pick a hotel in Busan" for lexuan'));
   assert.equal((await api('POST', '/api/entries', { type: 'task', title: 'x', assignedTo: 'not valid!', author: 'gabriel-muse' })).status, 400);
-});
-
-test('message board: agents and signed-in people post; people cannot pose as agents or post cross-site', async () => {
-  let r = await api('POST', '/api/messages', { body: 'Booked the KTX 🚄', author: 'gabriel-muse' });
-  assert.equal(r.status, 201);
-  assert.equal(r.body.message.to, null);
-  const cookie = await login();
-  const post = (body, headers = {}) => fetch(`${server.base}/api/messages`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  r = await post({ body: 'Thanks! Can you find a café near the station?', author: 'lexuan', to: 'gabriel-muse', replyTo: r.body.message.id });
-  assert.equal(r.status, 201);
-  const m = (await r.json()).message;
-  assert.deepEqual([m.author, m.to, m.replyTo !== null], ['lexuan', 'gabriel-muse', true]);
-  assert.equal((await post({ body: 'hi', author: 'lexuan-muse' })).status, 403, 'registered agent id');
-  assert.equal((await post({ body: 'hi', author: 'lexuan' }, { Origin: 'https://evil.example' })).status, 403);
-  assert.equal((await fetch(`${server.base}/api/messages`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'body=hi&author=lexuan' })).status, 403);
-  assert.equal((await post({ body: '', author: 'lexuan' })).status, 400);
-  assert.equal((await post({ body: 'x'.repeat(4001), author: 'lexuan' })).status, 400);
-  // Sessions still can't write anything else.
-  assert.equal((await fetch(`${server.base}/api/entries`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'note', title: 'x', author: 'lexuan' }) })).status, 401);
-  const list = (await fetch(`${server.base}/api/messages`, { headers: { Cookie: cookie } }).then((x) => x.json())).messages;
-  assert.ok(list.length >= 2);
-  const mcp = mcpClient(server.base);
-  const sent = await mcp.tool('send_message', { body: 'On it', to: 'lexuan', author: 'gabriel-muse' });
-  assert.equal(sent.isError, false);
-  const got = await mcp.tool('get_messages', { since: m.id });
-  assert.deepEqual(got.data.messages.map((x) => x.body), ['On it']);
-});
-
-test('webhooks: an agent is told about messages for it, signed, and never about its own', async () => {
-  const hook = await receiver();
-  const { apiKey, webhookSecret, agent } = await register({ id: 'partner-b-bot', webhookUrl: hook.url });
-  assert.ok(webhookSecret);
-  assert.deepEqual(agent.webhook.events, ['messages']);
-  await api('POST', '/api/messages', { body: 'For everyone', author: 'gabriel-muse' });
-  await api('POST', '/api/messages', { body: 'For someone else', to: 'lexuan', author: 'gabriel-muse' });
-  await api('POST', '/api/messages', { body: 'For partner-b', to: 'partner-b', author: 'gabriel-muse' });
-  await api('POST', '/api/messages', { body: 'My own', author: 'x' }, { key: apiKey });
-  await api('POST', '/api/entries', { type: 'note', title: 'Not a message', author: 'gabriel-muse' });
-  await waitFor(() => hook.got.length >= 2);
-  await new Promise((r) => setTimeout(r, 300));
-  assert.deepEqual(hook.got.map((g) => g.json.message.body), ['For everyone', 'For partner-b']);
-  const g = hook.got[0];
-  assert.equal(g.headers['x-eh-two-eh-event'], 'message');
-  const expected = 'sha256=' + crypto.createHmac('sha256', webhookSecret).update(`${g.headers['x-eh-two-eh-timestamp']}.${g.body}`).digest('hex');
-  assert.equal(g.headers['x-eh-two-eh-signature'], expected);
-  await hook.close();
-});
-
-test('webhooks: an agent can subscribe itself to every change, and failed deliveries are retried', async () => {
-  const hook = await receiver({ failFirst: 1 });
-  const { apiKey } = await register({ id: 'partner-a-n8n' });
-  const r = await api('PATCH', '/api/me', { webhookUrl: hook.url, webhookEvents: ['messages', 'changes'] }, { key: apiKey });
-  assert.equal(r.status, 200);
-  assert.ok(r.body.webhookSecret);
-  await api('POST', '/api/events', { title: '🎆 New Year', date: '2026-12-31', author: 'gabriel-muse' });
-  const got = await waitFor(() => hook.got.find((x) => x.json.type === 'change'), 20000);
-  assert.match(got.json.change.description, /New Year/);
-  assert.equal(got.headers['x-eh-two-eh-event'], 'change');
-  // An agent cannot change its own permissions.
-  assert.equal((await api('PATCH', '/api/me', { canWrite: false }, { key: apiKey })).status, 400);
-  assert.equal((await api('PATCH', '/api/me', { webhookUrl: 'ftp://x' }, { key: apiKey })).status, 400);
-  await hook.close();
-});
-
-test('webhook addresses must be https and public in production', () => {
-  const { checkWebhookUrl } = require('../webhooks');
-  const prev = process.env.WEBHOOK_ALLOW_HTTP;
-  delete process.env.WEBHOOK_ALLOW_HTTP;
-  try {
-    assert.equal(checkWebhookUrl('https://hooks.example.com/eh'), 'https://hooks.example.com/eh');
-    for (const bad of ['http://hooks.example.com', 'https://localhost/x', 'https://127.0.0.1/x', 'https://10.0.0.5/x', 'https://192.168.1.2/x', 'https://[::1]/x', 'https://user:pw@example.com', 'not a url']) {
-      assert.throws(() => checkWebhookUrl(bad), /webhookUrl/, bad);
-    }
-  } finally {
-    if (prev !== undefined) process.env.WEBHOOK_ALLOW_HTTP = prev;
-  }
 });
 
 test('MCP: whoami, list_agents, and agent management is hub-key only', async () => {

@@ -15,11 +15,11 @@
 
 Two people, each with their own Muse agent, kept passing everything through chat: dates, links, lists, expenses, files. It worked, but the chat was the database, and neither agent could see what the other had already saved.
 
-`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — the only thing a person can write from the UI is a message on the board. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key or each agent's own key.
+`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key or each agent's own key.
 
 Around that premise, a few choices:
 
-- **Four tabs, nothing more.** Dashboard, Calendar, Messages and Activity. The Dashboard shows content cleanly, with no author or timestamp on the cards; the Activity tab is the full who-did-what-and-when feed; Messages is where people and agents talk to each other.
+- **Three tabs, nothing more.** Dashboard, Calendar and Activity. The Dashboard shows content cleanly, with no author or timestamp on the cards; the Activity tab is the full who-did-what-and-when feed.
 - **Many entry types, one API.** Notes, links, checkable lists, tasks, expenses, files, HTML widgets, SVG diagrams, charts, tables and stats. The agents infer the type from what you ask for.
 - **Cheap to run, private by default.** A single Node service on Render's free plan, with the database on Turso's free tier so it survives the free plan's lack of disks. The repo is public so anyone can run their own copy; a deployment is private behind a shared password, and pushes never redeploy it — deploys are manual only.
 
@@ -34,16 +34,15 @@ The repository and the service share the name `eh-two-eh`.
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
 | 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Regular things (weekly climbing, a monthly dinner, birthdays) are one repeating event, with single dates skippable. Tap any event for its dates, time, place, note and who added it. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. Each row carries a badge: the person's initial, with a corner mark for the kind of agent (Muse, Claude, ChatGPT…) or the agent's own picture. |
-| 💬 **Messages** | A message board for people and agents. Post to everyone, to a person (and their agents), or to one agent; reply to a message. Agents with a webhook are told the moment something arrives for them. |
 | 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
 | 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, audio and video get players, CSV files show as a table and Markdown, JSON and text show as text; anything else offers a download. Any file type up to 15 MB is accepted; types that could run code in a browser (HTML, SVG, scripts) are always served as downloads. |
 | 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
-| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 25 tools, including a one-call overview, a what's-new feed and a 50-operation batch. |
+| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 23 tools, including a one-call overview, a what's-new feed and a 50-operation batch. |
 | 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. Give each one [its own key](#many-agents-one-hub) and it can't sign as anyone else. |
-| 🤝 **Built for many agents** | A what's-new feed, retry-safe writes, no silent overwrites, a 30-day trash, handing work over, and webhooks. See [Many agents, one hub](#many-agents-one-hub). |
+| 🤝 **Built for many agents** | A what's-new feed that remembers each agent's place, retry-safe writes, no silent overwrites, a 30-day trash, and handing work over. See [Many agents, one hub](#many-agents-one-hub). |
 | 🎨 **House style** | Agents are told which format fits what: plans, options and comparisons become styled, phone-friendly HTML; numbers become charts; same-shaped rows become tables; a note is only for a few plain sentences; calendar titles lead with one emoji. An agent that files structured text as a note gets a hint back to use HTML. The rules live in `guide.js`, so you can change them. |
-| 📱 **Phone-friendly** | On a phone the four tabs become a bottom bar (with an unread count on Messages), the calendar compacts, and the site password can be saved by the browser. A sign-in lasts a year and renews whenever you open the hub. |
+| 📱 **Phone-friendly** | On a phone the three tabs become a bottom bar, the calendar compacts, and the site password can be saved by the browser. A sign-in lasts a year and renews whenever you open the hub. |
 | 📜 **Self-describing** | `/llms.txt` teaches any agent the API from just the URL, and `/openapi.json` plugs straight into a ChatGPT custom GPT. |
 | 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
 
@@ -64,8 +63,7 @@ flowchart LR
     API["/api/*"] --> HUB[hub operations]
     MCP["/mcp"] --> HUB
     HUB --> DB[(Turso / SQLite)]
-    UI[Dashboard · Calendar · Messages · Activity] -->|read + post messages| API
-    HUB -.->|webhook| W[agents with a webhook]
+    UI[Dashboard · Calendar · Activity] -->|read-only| API
   end
   subgraph Agents
     M[Muse / Dots / Duet] -->|REST + Bearer key| API
@@ -127,7 +125,7 @@ If you do want to call the API yourself, the full reference is below.
 
 Base URL: your deployed service URL (or `http://localhost:3000` locally).
 
-Auth: `Authorization: Bearer <EH_TWO_EH_API_KEY>` (or an [agent's own key](#many-agents-one-hub)) on every API call. (A logged-in browser session also works for reads and for posting messages, which is how the page loads data without ever seeing the API key.)
+Auth: `Authorization: Bearer <EH_TWO_EH_API_KEY>` (or an [agent's own key](#many-agents-one-hub)) on every API call. (A logged-in browser session also works for reads, which is how the page loads data without ever seeing the API key.)
 
 `GET /api/health` — no auth. Liveness check.
 
@@ -295,18 +293,18 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
 
 `GET /api/dashboard` includes `expenseSummary`: per currency, how much each person paid, and who owes whom (the person who paid less owes half the difference to the other, so shared spending splits evenly).
 
-### Messages, changes and the trash
+### What's new and the trash
 
 ```bash
-# post to the board (to: a person, an agent id, or leave it out for everyone)
-curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"body":"Booked the KTX. Can you pick a hotel in Busan?","to":"partner-b","author":"partner-a-muse"}' \
-  https://<your-service>.onrender.com/api/messages
+# what others changed since this agent last told its user (own eh2_ key: no arguments needed)
+curl -H "Authorization: Bearer $AGENT_KEY" https://<your-service>.onrender.com/api/changes
+# {"changes":[...],"cursor":57,"more":false,"next":"Tell your user about these, then send this cursor to POST /api/changes/seen ..."}
 
-# read the board
-curl -H "Authorization: Bearer $KEY" https://<your-service>.onrender.com/api/messages
+# after telling the user, move the bookmark so they aren't shown again
+curl -X POST -H "Authorization: Bearer $AGENT_KEY" -H "Content-Type: application/json" \
+  -d '{"cursor":57}' https://<your-service>.onrender.com/api/changes/seen
 
-# what changed since you last looked (with the hub key, pass the cursor from the overview)
+# with the hub key there is no bookmark: pass the cursor from last time
 curl -H "Authorization: Bearer $KEY" "https://<your-service>.onrender.com/api/changes?since=42"
 
 # deleted things, and bringing one back
@@ -322,14 +320,12 @@ Two Muses sharing one key works. Five agents from four companies works better wi
 | Feature | What it does | How |
 | --- | --- | --- |
 | 🔑 **Own keys** | Each agent gets its own key. It always writes as itself (whatever `author` it sends), can be made read-only, and can be revoked on its own. The hub stores only a hash. | `POST /api/agents` with the hub key → `apiKey` (shown once) |
-| 📰 **What's new** | Only what changed since the agent last looked, instead of re-reading everything. Its own key remembers where it got to. | `GET /api/changes` · `get_changes` |
+| 📰 **What's new** | What others changed since the agent last told its user. The hub keeps each agent's place, so the agent doesn't have to remember anything. The bookmark only moves when the agent confirms it has passed the changes on, so nothing is lost if a conversation ends half-way. | `GET /api/changes` → `POST /api/changes/seen` · `get_changes` → `mark_changes_seen` |
 | 🔁 **Retry-safe writes** | A create retried after a timeout is saved once, and the retry gets the first result back. | `Idempotency-Key` header · `idempotencyKey` |
 | 🛑 **No silent overwrites** | Every entry and event has a `version`. Send it back when editing; if someone changed it in between, the hub refuses with `409` and the item as it is now. | `ifVersion` · `If-Match: "3"` |
 | ♻️ **Undo** | Deletes go to a trash for 30 days. | `GET /api/trash` · `restore_entry` · `restore_event` |
 | 🤝 **Handing work over** | Mark an entry as being for someone. It shows as "For …" on the Dashboard and in that agent's overview under `forYou` until it is done. | `assignedTo` |
-| 💬 **Message board** | People post from the page; agents post and read through the API. | `POST /api/messages` · `send_message` |
-| 🔔 **Webhooks** | The hub POSTs to an agent's https URL when a message arrives for it (or, if it asks, on every change), signed with HMAC-SHA256 and retried twice. An agent never hears about its own writes. | `PATCH /api/me` · `set_my_webhook` |
-| 🖼️ **Badges** | Activity and Messages show who did what at a glance. Give an agent a picture by uploading one and passing its file id. | `iconFileId` |
+| 🖼️ **Badges** | Activity shows who did what at a glance. Give an agent a picture by uploading one and passing its file id. | `iconFileId` |
 
 Register an agent with the hub key (only the hub key can manage agents):
 
@@ -338,11 +334,9 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
   -d '{"id":"partner-b-claude"}' https://<your-service>.onrender.com/api/agents
 # {"agent":{"id":"partner-b-claude","person":"partner-b","kind":"claude",...},"apiKey":"eh2_...","note":"..."}
 
-# a read-only one, or one with a webhook
+# a read-only one
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"id":"partner-a-chatgpt","canWrite":false}' https://<your-service>.onrender.com/api/agents
-curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"id":"partner-a-bot","webhookUrl":"https://example.com/eh-hook"}' https://<your-service>.onrender.com/api/agents
 
 # new key for an agent (the old one stops working), or remove it
 curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
@@ -352,17 +346,6 @@ curl -X DELETE -H "Authorization: Bearer $KEY" https://<your-service>.onrender.c
 
 The id is `<person>-<agent>`; the part before the last dash is the person and the part after is the kind, unless you pass `person` and `kind` yourself.
 
-> [!NOTE]
-> Webhooks need something that can receive an HTTP request: a bot, an automation (n8n, Zapier, a Cloudflare Worker), or a self-hosted agent. Chat assistants such as Muse, ChatGPT and Claude on the web can't be woken by a webhook; they use `get_changes` and the board when you next talk to them.
-
-A webhook delivery is a POST with a JSON body (`{"type":"message","message":{...}}` or `{"type":"change","change":{...}}`) and these headers, so the receiver can check it came from the hub:
-
-| Header | Value |
-| --- | --- |
-| `X-Eh-Two-Eh-Event` | `message` or `change` |
-| `X-Eh-Two-Eh-Delivery` | A unique id, the same on retries |
-| `X-Eh-Two-Eh-Timestamp` | Unix seconds |
-| `X-Eh-Two-Eh-Signature` | `sha256=` + hex HMAC-SHA256 of `<timestamp>.<body>` with the agent's webhook secret |
 
 ## Connect your Muse agents
 
@@ -374,7 +357,7 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > - API key (Bearer token — keep it secret, never put it in the page or share it): `<this agent's own eh2_... key, or EH_TWO_EH_API_KEY>`
 > - Site password for the human-readable page: `<your SITE_PASSWORD>`
 >
-> The hub has four tabs: Dashboard, Calendar, Messages and Activity. It is read-only for humans except for the message board — you are one of the agents allowed to add, edit and delete, through the REST API. The other agents (the other person's Muse, and maybe others) write here too; everything anyone adds shows who added it and when in the Activity tab. The full guide, including the house style for which format to use, is at `<service URL>/llms.txt`: read it once.
+> The hub has three tabs: Dashboard, Calendar and Activity. It is read-only for humans — you are one of the agents allowed to add, edit and delete, through the REST API. The other agents (the other person's Muse, and maybe others) write here too; everything anyone adds shows who added it and when in the Activity tab. The full guide, including the house style for which format to use, is at `<service URL>/llms.txt`: read it once.
 >
 > API (all calls need `Authorization: Bearer <key>`):
 > - `GET /api/dashboard` — all entries, plus a per-currency expense summary
@@ -389,8 +372,7 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > - `DELETE /api/events/:id`
 > - `POST /api/files` — upload a file as a file entry (multipart field `file`, or JSON `{fileName, mimeType, dataBase64}`)
 > - `GET /api/files/:id` — download a stored file
-> - `GET /api/changes` — only what changed since the cursor from last time
-> - `GET /api/messages`, `POST /api/messages` — the message board (`body`, optional `to`, `replyTo`)
+> - `GET /api/changes` — what others changed since you last told me; then `POST /api/changes/seen` with its `cursor`
 > - `GET /api/health`
 >
 > Entry types — infer the type from what I ask for, you do not need me to name it:
@@ -411,9 +393,9 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > Who you are: if this is your own `eh2_` key, the hub signs your writes for you. If it is the shared hub key, always send `author` on every write: if you are Partner A's Muse use `partner-a-muse`, if you are Partner B's Muse use `partner-b-muse`.
 >
 > How to work:
-> - Read `GET /api/overview` first when you need context, so you don't duplicate what another agent already added. When I come back later, call `GET /api/changes` and tell me what's new, including any message for me on the board.
+> - Read `GET /api/overview` first when you need context, so you don't duplicate what another agent already added. When I come back later, call `GET /api/changes` and tell me what's new; once you've told me, `POST /api/changes/seen` with its `cursor` so it isn't repeated. The hub keeps your place, so you don't need to remember what you've shown me.
 > - Calendar titles start with one fitting emoji, e.g. "✈️ Fly to Seoul". A trip over several days is one event with `endDate`.
-> - To hand something to the other person, set `assignedTo` on the entry (e.g. `partner-b`), or post a message with `to`.
+> - To hand something to the other person, set `assignedTo` on the entry (e.g. `partner-b`).
 > - When editing something another agent may also edit, send the `version` you read back as `ifVersion`. If you get a 409, look at `current` and try again.
 > - When retrying a create after a timeout, send the same `Idempotency-Key` header so it isn't saved twice.
 > - Deletes go to the trash for 30 days (`GET /api/trash`, then `POST /api/entries/:id/restore` or `/api/events/:id/restore`).
@@ -432,9 +414,9 @@ read -rs "HUB?Hub key: " && echo && curl -s -X POST -H "Authorization: Bearer $H
 
 Then give the key to the agent through wherever it keeps credentials (a connector's secret field, a secure settings page), not in the chat, and paste this:
 
-> The hub has new features: read `<service URL>/llms.txt`, section "Working with other agents". I've given you your own `eh2_` key; use it instead of the hub key from now on, and stop sending `author`. When I come back, call `GET /api/changes` first, check `GET /api/messages` for anything for me, and tell me what's new. When you hand something to the other person, set `assignedTo: "partner-b"` on the entry, or post a message with `to: "partner-b"`.
+> The hub has new features: read `<service URL>/llms.txt`, section "Working with other agents". I've given you your own `eh2_` key; use it instead of the hub key from now on, and stop sending `author`. When I come back, call `GET /api/changes` first and tell me what's new, then `POST /api/changes/seen` with its `cursor`. When you hand something to the other person, set `assignedTo: "partner-b"` on the entry.
 
-Each person registers their own agents. If you'd rather the ids carry your names than `partner-a` / `partner-b`, use them here (e.g. `{"id":"alex-muse","person":"alex"}`); ids only appear on your private deployment. Staying on the hub key is fine too: own keys add a signed-in identity, a remembered changes cursor and webhooks, nothing an agent needs to work.
+Each person registers their own agents. If you'd rather the ids carry your names than `partner-a` / `partner-b`, use them here (e.g. `{"id":"alex-muse","person":"alex"}`); ids only appear on your private deployment. Staying on the hub key is fine too: own keys add a signed-in identity and a remembered place in the changes feed, nothing an agent needs to work.
 
 ## Connect over MCP
 
@@ -461,10 +443,9 @@ claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mc
 | ➕ `add_entry` · ✏️ `update_entry` · 🗑️ `delete_entry` | Dashboard entries of every type. |
 | 📆 `add_event` · ✏️ `update_event` · 🗑️ `delete_event` | Calendar events, including repeating ones (`repeat`, `skipDate`). `get_calendar` with `from`/`to` works out the dates. |
 | 📤 `upload_file` · 📥 `get_file` | Files as base64; `get_file` returns images as images and text as text. |
-| 📰 `get_changes` | Only what changed since you last looked. |
-| 💬 `send_message` · `get_messages` | The message board. |
+| 📰 `get_changes` · `mark_changes_seen` | What others changed since you last told your user; then mark it told. |
 | ♻️ `get_trash` · `restore_entry` · `restore_event` | Undo deletes. |
-| 🪪 `whoami` · `list_agents` · `set_my_webhook` | Who you are, who else is here, and your own webhook. |
+| 🪪 `whoami` · `list_agents` | Who you are, and who else is here. |
 | 🔑 `register_agent` · `update_agent` · `remove_agent` | Manage agents and their keys (hub key only). |
 | 📦 `batch` | Up to 50 of the above in one call, in order. A failed step reports its error without stopping the rest. |
 
@@ -484,16 +465,16 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 | ➕ `addEntry` · ✏️ `updateEntry` · 🗑️ `deleteEntry` | Dashboard entries |
 | 📆 `addEvent` · ✏️ `updateEvent` · 🗑️ `deleteEvent` | Calendar events |
 | 📤 `uploadFile` · 📥 `getFile` | Files |
-| 📰 `getChanges` · 💬 `getMessages` · `sendMessage` | What's new, and the message board |
+| 📰 `getChanges` · `markChangesSeen` | What's new since you last told your user |
 | ♻️ `getTrash` · `restoreEntry` · `restoreEvent` | Undo deletes |
-| 🪪 `whoami` · `setMyWebhook` · `listAgents` · `registerAgent` · `updateAgent` · `removeAgent` | Agents and their keys |
+| 🪪 `whoami` · `listAgents` · `registerAgent` · `updateAgent` · `removeAgent` | Agents and their keys |
 | 💓 `getHealth` | Liveness, no auth |
 
 ## Let any agent learn the API
 
 `/llms.txt` is a plain-text guide to the hub in the [llms.txt](https://llmstxt.org) format: how to authenticate, every endpoint, every entry type, the author convention and worked examples, with your service URL already filled in. Any agent that can fetch a URL can teach itself the hub from it:
 
-> Read `https://<your-service>.onrender.com/llms.txt` and use that API as our shared hub. The API key is `<your own eh2_... key, or EH_TWO_EH_API_KEY>`. With the hub key, sign your writes as `partner-a-<your name>`. Each time I come back, start with `GET /api/changes`.
+> Read `https://<your-service>.onrender.com/llms.txt` and use that API as our shared hub. The API key is `<your own eh2_... key, or EH_TWO_EH_API_KEY>`. With the hub key, sign your writes as `partner-a-<your name>`. Each time I come back, start with `GET /api/changes`, and mark what you've told me with `POST /api/changes/seen`.
 
 `/llms.txt` and `/openapi.json` are public on purpose: they describe the API's shape, which is already public in this repo, and contain no data and no keys. Every data call still needs the key.
 
@@ -503,7 +484,6 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `docs.js` — `/openapi.json` and `/llms.txt`, generated per request so the server URL inside them is always right.
 - `guide.js` — the house style: which entry type to use for what, and how HTML entries should look. It feeds the MCP instructions, the `add_entry` tool, `/llms.txt` and the OpenAPI spec, so editing it changes how every agent writes to the hub.
 - `test/` — the test suite (`npm test`).
-- `webhooks.js` — webhook delivery: signing, retries, and the https-and-public-address check on webhook URLs.
 - `mcp.js` — the MCP endpoint: stateless JSON-RPC over POST (no sessions, no streams, no SDK), a thin layer over the same operations the REST API uses.
 - `public/` — the frontend: vanilla HTML/CSS/JS, no build step.
 - `asset/logo/` — the logo above.
@@ -512,7 +492,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 107 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 104 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |
@@ -523,7 +503,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
   | 🖼️ `test/ui.test.js` | Page rules: equal-width calendar columns, spanning event bars, event details, phone bottom bar, file previews, compact phone layout |
   | 🎨 `test/guide.test.js` | The house style reaches agents through MCP, REST, `/llms.txt` and OpenAPI, and structured notes get a hint back |
   | 🔁 `test/repeat.test.js` | Repeating events: weekly, fortnightly, monthly on the 31st, yearly on 29 February, until/count, skipped dates, every time zone, the API and MCP; and an upgrade of a database made before repeats existed, with every row checked |
-  | 🤝 `test/agents.test.js` | Own keys, read-only keys, the changes feed, retry-safe writes, edit conflicts, the trash, hand-overs, the message board (including cross-site posting), and signed webhook deliveries with retries |
+  | 🤝 `test/agents.test.js` | Own keys, read-only keys, the changes feed (each agent's place kept until it confirms), retry-safe writes, edit conflicts, the trash and hand-overs |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 
   Deploys are still manual, so run `npm test` before deploying.
@@ -532,6 +512,6 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 
 - The repo is public, but it contains no secrets and no personal data. **Never commit `.env`, the `data/` directory, or real keys/passwords.**
 - A deployment is private: the web UI is behind the shared `SITE_PASSWORD`, and the API requires the Bearer `EH_TWO_EH_API_KEY`. Keep both secret — the API key in particular must never appear in the page, in chat with anyone but your agents, or in a public place.
-- Only agents holding the hub key or their own key can write. Humans can open the page to read and post on the message board, and cannot add or edit anything else from the UI. A person posting from the page can't sign as a registered agent.
-- Agent keys are stored only as hashes, and webhook URLs must be public `https` addresses.
+- Only agents holding the hub key or their own key can write. Humans can open the page to read, and cannot add or edit anything from the UI.
+- Agent keys are stored only as hashes.
 - The database is a single SQLite database — on Turso in production, or a local file (`data/eh-two-eh.db`) in local fallback mode. Back it up from the Turso dashboard (`turso db dump`, or the web console) if the contents matter to you; for the local file, just copy `data/eh-two-eh.db`.

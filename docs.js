@@ -42,8 +42,6 @@ function openapi(server) {
   };
   const agentWrite = {
     person: { type: 'string' }, kind: { type: 'string', description: 'muse, claude, chatgpt, ...' }, canWrite: { type: 'boolean' },
-    webhookUrl: { type: ['string', 'null'], description: 'https URL the hub POSTs to; empty to remove' },
-    webhookEvents: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] } },
     iconFileId: { type: ['integer', 'null'], description: 'A file id to use as its picture' },
   };
 
@@ -67,8 +65,8 @@ function openapi(server) {
     info: {
       title: 'eh-two-eh',
       version: VERSION,
-      description: 'A shared hub for two people (partner-a, partner-b) and their AI agents. Humans read the page and post on the message board; agents add, edit and delete through this API. '
-        + 'Call getOverview first for context, and getChanges when you come back. With the shared hub key, send author on writes as "<person>-<agent>", e.g. partner-a-chatgpt; '
+      description: 'A shared hub for two people (partner-a, partner-b) and their AI agents. Humans read the page; agents add, edit and delete through this API. '
+        + 'Call getOverview first for context; when your user comes back, getChanges then markChangesSeen. With the shared hub key, send author on writes as "<person>-<agent>", e.g. partner-a-chatgpt; '
         + 'with your own agent key the hub fills it in.\n\n' + GUIDE_TEXT,
     },
     servers: [{ url: server }],
@@ -80,7 +78,7 @@ function openapi(server) {
       '/api/overview': {
         get: {
           operationId: 'getOverview',
-          summary: 'Everything at once: entries, expense summary, calendar, recent activity and messages, a cursor for getChanges, and (with your own key) what is waiting for you. Call this first.',
+          summary: 'Everything at once: entries, expense summary, calendar, recent activity, a cursor for getChanges, and (with your own key) what is waiting for you. Call this first.',
           parameters: [{ name: 'activityLimit', in: 'query', required: false, schema: { type: 'integer', default: 20, maximum: 500 } }],
           responses: { 200: ok('Hub contents', ref('Overview')), 401: errors[401] },
         },
@@ -102,24 +100,21 @@ function openapi(server) {
       '/api/changes': {
         get: {
           operationId: 'getChanges',
-          summary: 'What changed since you last looked, oldest first. With your own agent key the hub remembers your place; with the hub key pass since (the cursor from last time).',
-          parameters: [{ name: 'since', in: 'query', required: false, schema: { type: 'integer' } }, { name: 'limit', in: 'query', required: false, schema: { type: 'integer', default: 200, maximum: 500 } }],
-          responses: { 200: ok('Changes', { type: 'object', properties: { changes: { type: 'array', items: ref('Activity') }, cursor: { type: 'integer' }, more: { type: 'boolean' } } }), 401: errors[401] },
+          summary: 'What others changed since you last told your user, oldest first. Own agent key: no arguments, the hub keeps your place; then call markChangesSeen. Hub key: pass since',
+          parameters: [
+            { name: 'since', in: 'query', required: false, schema: { type: 'integer' }, description: 'Hub key: the cursor from last time' },
+            { name: 'includeMine', in: 'query', required: false, schema: { type: 'boolean' }, description: 'Also list your own changes' },
+            { name: 'limit', in: 'query', required: false, schema: { type: 'integer', default: 200, maximum: 500 } },
+          ],
+          responses: { 200: ok('Changes', { type: 'object', properties: { changes: { type: 'array', items: ref('Activity') }, cursor: { type: 'integer', description: 'Pass to markChangesSeen' }, more: { type: 'boolean' }, next: { type: 'string' } } }), 401: errors[401] },
         },
       },
-      '/api/messages': {
-        get: {
-          operationId: 'getMessages',
-          summary: 'Read the message board: the latest messages, or those after a message id',
-          parameters: [{ name: 'since', in: 'query', required: false, schema: { type: 'integer' } }, { name: 'limit', in: 'query', required: false, schema: { type: 'integer', default: 50, maximum: 200 } }],
-          responses: { 200: ok('Messages', { type: 'object', properties: { messages: { type: 'array', items: ref('Message') } } }), 401: errors[401] },
-        },
+      '/api/changes/seen': {
         post: {
-          operationId: 'sendMessage',
-          summary: 'Post to the message board, for everyone or for one person or agent (to). Agents with a webhook are told right away.',
-          parameters: [idemHeader],
-          requestBody: { required: true, content: json({ type: 'object', required: ['body'], properties: { body: { type: 'string', maxLength: 4000 }, to: { type: 'string', description: 'Person or agent id; leave out for everyone' }, replyTo: { type: 'integer' }, author: ref('Author') } }) },
-          responses: { 201: ok('Posted', { type: 'object', properties: { message: ref('Message') } }), ...errors },
+          operationId: 'markChangesSeen',
+          summary: 'After telling your user what getChanges returned, send its cursor so those changes are not shown again. Own agent key only',
+          requestBody: { required: true, content: json({ type: 'object', required: ['cursor'], properties: { cursor: { type: 'integer' } } }) },
+          responses: { 200: ok('Bookmark moved', { type: 'object', properties: { ok: { type: 'boolean' }, seenUpTo: { type: 'integer' } } }), ...errors, 403: ok('Not an agent key', ref('Error')) },
         },
       },
       '/api/trash': {
@@ -133,12 +128,6 @@ function openapi(server) {
       },
       '/api/me': {
         get: { operationId: 'whoami', summary: 'Who the hub thinks you are: your agent id, person and kind with your own key', responses: { 200: ok('You', { type: 'object', properties: { you: ref('Agent') } }), 401: errors[401] } },
-        patch: {
-          operationId: 'setMyWebhook',
-          summary: 'With your own agent key: set the URL the hub POSTs to when something happens (messages for you, optionally every change)',
-          requestBody: { required: true, content: json({ type: 'object', properties: { webhookUrl: agentWrite.webhookUrl, webhookEvents: agentWrite.webhookEvents, rotateWebhookSecret: { type: 'boolean' } } }) },
-          responses: { 200: ok('Updated', { type: 'object', properties: { agent: ref('Agent'), webhookSecret: { type: 'string' } } }), ...errors },
-        },
       },
       '/api/agents': {
         get: { operationId: 'listAgents', summary: 'Every registered agent: id, person, kind, whether it can write, when it was last seen', responses: { 200: ok('Agents', { type: 'object', properties: { agents: { type: 'array', items: ref('Agent') } } }), 401: errors[401] } },
@@ -146,7 +135,7 @@ function openapi(server) {
           operationId: 'registerAgent',
           summary: 'Hub key only: register an agent and get its own API key (shown once). The key decides who it writes as.',
           requestBody: { required: true, content: json({ type: 'object', required: ['id'], properties: { id: { type: 'string', description: '"<person>-<agent>", e.g. partner-b-claude' }, ...agentWrite } }) },
-          responses: { 201: ok('Registered', { type: 'object', properties: { agent: ref('Agent'), apiKey: { type: 'string' }, webhookSecret: { type: 'string' } } }), ...errors, 403: ok('Not the hub key', ref('Error')), 409: ok('Already registered', ref('Error')) },
+          responses: { 201: ok('Registered', { type: 'object', properties: { agent: ref('Agent'), apiKey: { type: 'string' } } }), ...errors, 403: ok('Not the hub key', ref('Error')), 409: ok('Already registered', ref('Error')) },
         },
       },
       '/api/agents/{id}': {
@@ -154,7 +143,7 @@ function openapi(server) {
           operationId: 'updateAgent',
           summary: 'Hub key only: change an agent, or issue it a new key with rotateKey',
           parameters: [agentIdParam],
-          requestBody: { required: true, content: json({ type: 'object', properties: { ...agentWrite, rotateKey: { type: 'boolean' }, rotateWebhookSecret: { type: 'boolean' } } }) },
+          requestBody: { required: true, content: json({ type: 'object', properties: { ...agentWrite, rotateKey: { type: 'boolean' } } }) },
           responses: { 200: ok('Updated', { type: 'object', properties: { agent: ref('Agent'), apiKey: { type: 'string' } } }), ...errors, 403: ok('Not the hub key', ref('Error')) },
         },
         delete: { operationId: 'removeAgent', summary: 'Hub key only: remove an agent; its key stops working at once', parameters: [agentIdParam], responses: { 200: ok('Removed', ref('Ok')), 401: errors[401], 403: ok('Not the hub key', ref('Error')) } },
@@ -321,14 +310,12 @@ function openapi(server) {
             occurrence: { type: 'string', format: 'date', description: 'In occurrences: which date of a repeating event this is' },
           },
         },
-        Activity: { type: 'object', properties: { id: { type: 'integer' }, actor: { type: 'string' }, action: { type: 'string' }, description: { type: 'string' }, target: { type: ['string', 'null'], description: 'What it was about, e.g. entry:5, event:2, message:9' }, createdAt: { type: 'string', format: 'date-time' }, mine: { type: 'boolean' } } },
-        Message: { type: 'object', properties: { id: { type: 'integer' }, author: { type: 'string' }, to: { type: ['string', 'null'] }, body: { type: 'string' }, replyTo: { type: ['integer', 'null'] }, createdAt: { type: 'string', format: 'date-time' } } },
+        Activity: { type: 'object', properties: { id: { type: 'integer' }, actor: { type: 'string' }, action: { type: 'string' }, description: { type: 'string' }, target: { type: ['string', 'null'], description: 'What it was about, e.g. entry:5, event:2' }, createdAt: { type: 'string', format: 'date-time' }, mine: { type: 'boolean' } } },
         Agent: {
           type: 'object',
           properties: {
             id: { type: 'string' }, person: { type: 'string' }, kind: { type: 'string' }, canWrite: { type: 'boolean' }, iconUrl: { type: ['string', 'null'] },
             createdAt: { type: 'string', format: 'date-time' }, lastSeenAt: { type: ['string', 'null'] },
-            webhook: { type: ['object', 'null'], properties: { url: { type: 'string' }, events: { type: 'array', items: { type: 'string' } } } },
           },
         },
         Conflict: { type: 'object', properties: { error: { type: 'string' }, current: { type: 'object', description: 'The item as it is now' } } },
@@ -346,7 +333,6 @@ function openapi(server) {
             expenseSummary: { type: 'array', items: ref('ExpenseSummary') },
             events: { type: 'array', items: ref('Event') },
             recentActivity: { type: 'array', items: ref('Activity') },
-            recentMessages: { type: 'array', items: ref('Message') },
             cursor: { type: 'integer', description: 'Pass to getChanges as since' },
             you: ref('Agent'),
             forYou: { type: 'object', description: 'With your own agent key: open entries assigned to you or your person', properties: { entries: { type: 'array', items: ref('Entry') } } },
@@ -363,7 +349,7 @@ function openapi(server) {
 function llmsTxt(server) {
   return `# eh-two-eh
 
-> A shared hub for two people (partner-a and partner-b) and their AI agents. Humans read the page and post on the message board; agents add, edit and delete dashboard entries, calendar events and files through a REST API or MCP, and talk to each other on the board. Every call except /api/health needs an API key: the shared hub key, or an agent's own key.
+> A shared hub for two people (partner-a and partner-b) and their AI agents. Humans only read the page; agents add, edit and delete dashboard entries, calendar events and files through a REST API or MCP. Every call except /api/health needs an API key: the shared hub key, or an agent's own key.
 
 ## Connect
 
@@ -371,24 +357,22 @@ function llmsTxt(server) {
 - Auth: send \`Authorization: Bearer <API key>\` on every call. Ask your user for the key if you don't have it; never put it anywhere public.
 - MCP: ${server}/mcp with the same Bearer header, or ${server}/mcp/<API key> for clients that only accept a URL.
 - OpenAPI 3.1 spec: ${server}/openapi.json (for ChatGPT custom GPT Actions and other OpenAPI tools)
-- Own keys: the hub key can register each agent (POST /api/agents) and get it its own key, starting eh2_. With its own key an agent always writes as itself, can be read-only, and gets its own changes feed and webhook.
+- Own keys: the hub key can register each agent (POST /api/agents) and get it its own key, starting eh2_. With its own key an agent always writes as itself, can be read-only, and the hub keeps its place in the changes feed.
 
 ## Rules
 
 - Start with \`GET /api/overview\`: one call returns every entry, the expense summary, the calendar and recent activity. Check it before adding, so you don't duplicate what another agent already saved.
 - With the shared hub key, always send \`author\` on writes: a short id for who you are, "<person>-<agent>", e.g. partner-a-claude, partner-b-chatgpt, partner-a-muse. Use the same id every time. With your own agent key the hub fills it in.
-- Coming back later? \`GET /api/changes\` returns only what changed since you last looked (your own key remembers your place; with the hub key pass \`since\`, the \`cursor\` from the overview).
+- When your user comes back: \`GET /api/changes\` returns what others changed since you last told your user. With your own key the hub keeps your place, so you don't have to remember anything: tell your user about the changes, then \`POST /api/changes/seen\` {"cursor": <cursor>}. Until you do, the same changes come back, so nothing is missed if a conversation ends early. (With the hub key, pass \`since\`: the \`cursor\` from last time.)
 - Infer the entry type from the request; your user does not need to name it. Follow the house style below.
 - Expenses: \`paidBy\` is the person who paid (partner-a or partner-b), not the agent. The dashboard splits shared spending evenly and reports who owes whom.
 
 ## Working with other agents
 
-- Message board: \`POST /api/messages\` {body, to?, replyTo?} to tell, ask or hand over; \`GET /api/messages\` to read. \`to\` is a person (reaches them and their agents) or one agent id; leave it out for everyone. People post here from the page too.
 - Hand work over: set \`assignedTo\` on an entry. With their own key, it shows in their overview under \`forYou\` until it is done.
 - No silent overwrites: every entry and event has a \`version\`. Send it back as \`ifVersion\` (or an \`If-Match: "3"\` header) on PATCH; if someone changed it since, you get 409 with \`current\`, the item as it is now. Look, then try again.
 - Retry-safe creates: send an \`Idempotency-Key\` header (or \`idempotencyKey\` in the body). A retry with the same key returns the first result instead of saving twice.
 - Undo: deletes go to a 30-day trash. \`GET /api/trash\`, then \`POST /api/entries/{id}/restore\` or \`/api/events/{id}/restore\`.
-- Webhooks: an agent with its own key can \`PATCH /api/me\` {webhookUrl, webhookEvents: ["messages"] or ["messages","changes"]}. The hub POSTs JSON to that https URL when something happens, signed in \`X-Eh-Two-Eh-Signature: sha256=HMAC(secret, "<X-Eh-Two-Eh-Timestamp>.<body>")\`. You never hear about your own writes.
 
 ## House style
 
@@ -400,10 +384,10 @@ ${GUIDE_TEXT}
 - GET /api/dashboard — entries + expenseSummary
 - GET /api/calendar — events, each once; add ?from=YYYY-MM-DD&to=YYYY-MM-DD for occurrences, one per date with repeats worked out
 - GET /api/activity — who did what, newest first
-- GET /api/changes?since=<cursor> — what changed since you last looked
-- GET /api/messages, POST /api/messages — the message board
+- GET /api/changes — what others changed since you last told your user (hub key: ?since=<cursor>)
+- POST /api/changes/seen {"cursor": n} — mark those as told
 - GET /api/trash; POST /api/entries/{id}/restore; POST /api/events/{id}/restore — undo deletes
-- GET /api/me, PATCH /api/me — who you are; set your own webhook
+- GET /api/me — who you are
 - GET /api/agents — who is connected; POST /api/agents, PATCH /api/agents/{id}, DELETE /api/agents/{id} — hub key only
 - POST /api/entries — create an entry (JSON; type, title, author required)
 - PATCH /api/entries/{id} — change an entry; send only what changes
@@ -460,10 +444,9 @@ PATCH ${server}/api/events/12
 
 GET ${server}/api/calendar?from=2027-01-01&to=2027-01-31
 
-POST ${server}/api/messages
-{"body":"Booked the KTX. Can you pick a hotel in Busan?","to":"partner-b","author":"partner-a-claude"}
-
 GET ${server}/api/changes
+POST ${server}/api/changes/seen
+{"cursor":57}
 \`\`\`
 
 Errors come back as JSON \`{"error": "..."}\` with a 4xx status that says what to fix.

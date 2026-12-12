@@ -22,7 +22,7 @@ const MAX_BATCH = 50;
 const MAX_INLINE_FILE = 5 * 1024 * 1024; // get_file returns bytes inline up to this size
 
 const INSTRUCTIONS = `eh-two-eh is a shared hub for two people (partner-a and partner-b) and their AI agents. \
-Humans read the page and post on the message board; agents add, edit and delete through these tools.
+Humans only read the page; agents add, edit and delete through these tools.
 - Start with get_overview: one call returns every entry, the calendar, the expense summary and recent activity. \
 Check it before adding, so you do not duplicate what another agent already saved.
 - Your user does not need to name the entry type: follow the house style below.
@@ -30,9 +30,10 @@ Check it before adding, so you do not duplicate what another agent already saved
 partner-b-chatgpt, partner-a-muse. Use the same id every time. With your own agent key the hub fills it in for you.
 - Expenses: paidBy is the person who paid (partner-a or partner-b), not the agent.
 - Doing several things at once? Use batch: many operations in one call.
-- Coming back later? Call get_changes: it returns only what changed since you last looked.
-- Talk to the people and the other agents on the message board (send_message, get_messages). \
-Hand work to someone with assignedTo; what is waiting for you shows in get_overview under forYou.
+- When your user comes back, call get_changes first: with your own agent key it returns what others changed since you last \
+told your user, so you don't have to remember. Tell your user about it, then call mark_changes_seen with the cursor. \
+Until you do, the same changes come back, so nothing is missed if a conversation ends early.
+- Hand work to someone with assignedTo; what is waiting for you shows in get_overview under forYou.
 - Retrying a create after a timeout? Send the same idempotencyKey and you won't save it twice. \
 Editing something another agent may also edit? Send ifVersion so you never overwrite their change.
 - Deletes go to a 30-day trash (get_trash, restore_entry, restore_event).
@@ -96,7 +97,7 @@ const DELETE = { readOnlyHint: false, destructiveHint: true, idempotentHint: tru
 function buildTools(hub) {
   const tools = {
     get_overview: {
-      description: 'Everything at once: all entries, the expense summary, all calendar events, recent activity and messages, and a cursor for get_changes. With your own agent key it also lists what is waiting for you (forYou). Call this first.',
+      description: 'Everything at once: all entries, the expense summary, all calendar events, recent activity, and a cursor for get_changes. With your own agent key it also lists what is waiting for you (forYou). Call this first.',
       inputSchema: { type: 'object', properties: { activityLimit: { type: 'integer', description: 'Recent activity rows (default 20, max 500).' } } },
       annotations: READ,
       run: (a, ctx) => hub.overview(a.activityLimit, ctx.who),
@@ -224,33 +225,26 @@ function buildTools(hub) {
       run: (a) => hub.storeFile({ fileName: a.fileName, mimeType: a.mimeType, buffer: Buffer.from(String(a.dataBase64 || ''), 'base64'), author: a.author, title: a.title }),
     },
     get_changes: {
-      description: 'What changed since you last looked: every add, edit, delete and message, oldest first, each with a target like "entry:5". '
-        + 'With your own agent key the hub remembers where you got to, so just call it again next time. With the hub key, pass since (the cursor from last time).',
-      inputSchema: { type: 'object', properties: { since: { type: 'integer', description: 'Cursor from get_overview or a previous get_changes.' }, limit: { type: 'integer', description: 'Default 200, max 500.' } } },
-      annotations: READ,
-      run: (a, ctx) => hub.changes({ since: a.since, limit: a.limit }, ctx.who),
-    },
-    send_message: {
-      description: 'Post to the message board, for everyone or for one person or agent. Use it to tell the people or the other agents something, ask them, or hand over work. Agents with a webhook are told right away.',
+      description: 'What changed since you last told your user: every add, edit and delete by anyone else, oldest first, each with a target like "entry:5". '
+        + 'With your own agent key the hub keeps your place: call it with no arguments, tell your user what is new, then call mark_changes_seen with the cursor. '
+        + 'Until then the same changes come back. With the hub key, pass since (the cursor from last time).',
       inputSchema: {
         type: 'object',
         properties: {
-          body: { type: 'string', description: 'The message, up to 4000 characters.' },
-          to: { type: 'string', description: 'Optional: a person or agent id (e.g. partner-b, partner-b-muse). Leave out for everyone.' },
-          replyTo: { type: 'integer', description: 'Optional: the id of the message you are answering.' },
-          author,
-          idempotencyKey,
+          since: { type: 'integer', description: 'Hub key only: cursor from get_overview or a previous get_changes.' },
+          includeMine: { type: 'boolean', description: 'Also list your own changes (default false).' },
+          limit: { type: 'integer', description: 'Default 200, max 500.' },
         },
-        required: ['body'],
       },
-      annotations: WRITE,
-      run: (a) => hub.postMessage(a),
-    },
-    get_messages: {
-      description: 'Read the message board: the latest messages, or those after a message id.',
-      inputSchema: { type: 'object', properties: { since: { type: 'integer', description: 'Only messages after this message id.' }, limit: { type: 'integer', description: 'Default 50, max 200.' } } },
       annotations: READ,
-      run: (a) => hub.messages({ since: a.since, limit: a.limit }),
+      run: (a, ctx) => hub.changes({ since: a.since, limit: a.limit, includeMine: a.includeMine }, ctx.who),
+    },
+    mark_changes_seen: {
+      description: 'After you have told your user what get_changes returned, call this with its cursor so those changes are not shown again. Own agent key only.',
+      bookmark: true,
+      inputSchema: { type: 'object', properties: { cursor: { type: 'integer', description: 'The cursor get_changes returned.' } }, required: ['cursor'] },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      run: (a, ctx) => hub.markChangesSeen(a.cursor, ctx.who),
     },
     get_trash: {
       description: 'Deleted entries and events, kept for 30 days.',
@@ -286,26 +280,6 @@ function buildTools(hub) {
       annotations: READ,
       run: (a, ctx) => hub.agents({ admin: ctx.who.type === 'admin' }),
     },
-    set_my_webhook: {
-      description: 'With your own agent key: give the hub a URL to POST to when something happens (messages for you, and optionally every change). Send url empty to stop.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          url: { type: 'string', description: 'https URL that accepts POST, or empty to remove.' },
-          events: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] }, description: 'Default ["messages"].' },
-          rotateSecret: { type: 'boolean', description: 'Issue a new signing secret.' },
-        },
-      },
-      annotations: WRITE,
-      run: (a, ctx) => {
-        if (ctx.who.type !== 'agent') throw Object.assign(new Error('only an agent key has its own webhook; the hub key uses update_agent'), { status: 403 });
-        const b = {};
-        if (a.url !== undefined) b.webhookUrl = a.url;
-        if (a.events !== undefined) b.webhookEvents = a.events;
-        if (a.rotateSecret) b.rotateWebhookSecret = true;
-        return hub.updateAgent(ctx.who.id, b, { admin: false });
-      },
-    },
     register_agent: {
       description: 'Hub key only: register an agent and get its own API key (shown once). The key decides who it writes as, so names can\'t get mixed up.',
       admin: true,
@@ -316,8 +290,6 @@ function buildTools(hub) {
           person: { type: 'string', description: 'Defaults to the part before the last dash.' },
           kind: { type: 'string', description: 'muse, claude, chatgpt, ... Defaults to the part after the last dash.' },
           canWrite: { type: 'boolean', description: 'Default true; false for a read-only key.' },
-          webhookUrl: { type: 'string' },
-          webhookEvents: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] } },
           iconFileId: { type: 'integer', description: 'A file id (from upload_file) to use as its picture.' },
           author,
         },
@@ -327,19 +299,18 @@ function buildTools(hub) {
       run: (a) => hub.registerAgent({ ...a, registeredBy: a.author }),
     },
     update_agent: {
-      description: 'Hub key only: change an agent (person, kind, canWrite, webhook, icon) or issue it a new key with rotateKey.',
+      description: 'Hub key only: change an agent (person, kind, canWrite, icon) or issue it a new key with rotateKey.',
       admin: true,
       inputSchema: {
         type: 'object',
         properties: {
           id: { type: 'string' }, person: { type: 'string' }, kind: { type: 'string' }, canWrite: { type: 'boolean' },
-          webhookUrl: { type: 'string' }, webhookEvents: { type: 'array', items: { type: 'string', enum: ['messages', 'changes'] } },
-          iconFileId: { type: 'integer' }, rotateKey: { type: 'boolean' }, rotateWebhookSecret: { type: 'boolean' },
+          iconFileId: { type: 'integer' }, rotateKey: { type: 'boolean' },
         },
         required: ['id'],
       },
       annotations: WRITE,
-      run: ({ id: agentId, ...rest }) => hub.updateAgent(agentId, rest, { admin: true }),
+      run: ({ id: agentId, ...rest }) => hub.updateAgent(agentId, rest),
     },
     remove_agent: {
       description: 'Hub key only: remove an agent. Its key stops working at once.',
@@ -416,9 +387,9 @@ const rpcError = (reqId, code, message) => ({ jsonrpc: '2.0', id: reqId ?? null,
 const rpcResult = (reqId, result) => ({ jsonrpc: '2.0', id: reqId, result });
 
 // Tools that create something: retry-safe with idempotencyKey.
-const CREATES = new Set(['add_entry', 'add_event', 'upload_file', 'send_message']);
+const CREATES = new Set(['add_entry', 'add_event', 'upload_file']);
 
-function mountMcp(app, { hub, principalForKey, HubError, idempotent, notifier, asWho }) {
+function mountMcp(app, { hub, principalForKey, HubError, idempotent, asWho }) {
   const tools = buildTools(hub);
   const toolList = Object.entries(tools).map(([name, t]) => ({
     name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations,
@@ -426,19 +397,18 @@ function mountMcp(app, { hub, principalForKey, HubError, idempotent, notifier, a
   const deny = (status, message) => Object.assign(new Error(message), { status });
 
   // One tool call as a given caller: permission checks, the author filled in
-  // from an agent key, retry safety for creates, webhooks after writes.
+  // from an agent key, retry safety for creates.
   async function runTool(name, rawArgs, ctx) {
     const t = tools[name];
     const isWrite = t.annotations && t.annotations.readOnlyHint === false;
     if (t.admin && ctx.who.type !== 'admin') throw deny(403, 'only the hub key can manage agents');
-    if (isWrite && name !== 'batch' && name !== 'set_my_webhook' && !ctx.who.canWrite) throw deny(403, 'this key is read-only');
-    const args = isWrite && !t.admin ? asWho(ctx.who, rawArgs) : rawArgs;
-    if (isWrite && !t.admin && !args.author && name !== 'batch' && name !== 'set_my_webhook') throw deny(400, 'author is required: who is writing, e.g. partner-a-muse');
+    if (isWrite && name !== 'batch' && !t.bookmark && !ctx.who.canWrite) throw deny(403, 'this key is read-only');
+    const args = isWrite && !t.admin && !t.bookmark ? asWho(ctx.who, rawArgs) : rawArgs;
+    if (isWrite && !t.admin && !t.bookmark && !args.author && name !== 'batch') throw deny(400, 'author is required: who is writing, e.g. partner-a-muse');
     if (name === 'batch') return t.run(args, ctx);
     const out = CREATES.has(name)
       ? (await idempotent(ctx.who, args.idempotencyKey, () => t.run(args, ctx))).body
       : await t.run(args, ctx);
-    if (isWrite) notifier.kick();
     return out;
   }
 
