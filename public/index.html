@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>Shared Hub</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main>
+  <nav class="tabs" aria-label="Sections">
+    <button data-tab="dashboard" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Dashboard</span></button>
+    <button data-tab="calendar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Calendar</span></button>
+    <button data-tab="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Activity</span></button>
+  </nav>
+
+  <section id="tab-dashboard" class="tab active">
+    <div id="expense-summary"></div>
+    <div id="entries"></div>
+  </section>
+
+  <section id="tab-calendar" class="tab">
+    <div class="cal-head">
+      <button id="cal-prev" aria-label="Previous month">&larr;</button>
+      <span id="cal-title"></span>
+      <button id="cal-next" aria-label="Next month">&rarr;</button>
+    </div>
+    <div id="calendar-grid"></div>
+    <h2>Coming up</h2>
+    <div id="coming-up"></div>
+  </section>
+
+  <section id="tab-activity" class="tab">
+    <div id="activity-feed"></div>
+  </section>
+</main>
+<dialog id="event-sheet" aria-labelledby="ev-title">
+  <form method="dialog" class="sheet">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <h3 id="ev-title"></h3>
+    <dl id="ev-details"></dl>
+    <button class="sheet-close" value="close">Close</button>
+  </form>
+</dialog>
+<script src="/dates.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
