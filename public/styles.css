@@ -174,3 +174,6 @@ h2 { font-size: 15px; font-weight: 600; margin: 28px 0 8px; }
   .badge { top: 0; right: calc(50% - 22px); }
 }
 #msg-replying[hidden] { display: none; }
+
+/* repeating events */
+.cal-event .repeats { color: #787774; font-size: 13px; }

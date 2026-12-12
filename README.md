@@ -32,7 +32,7 @@ The repository and the service share the name `eh-two-eh`.
 | Feature | What you get |
 | --- | --- |
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
-| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Tap any event for its dates, time, place, note and who added it. |
+| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Regular things (weekly climbing, a monthly dinner, birthdays) are one repeating event, with single dates skippable. Tap any event for its dates, time, place, note and who added it. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. Each row carries a badge: the person's initial, with a corner mark for the kind of agent (Muse, Claude, ChatGPT…) or the agent's own picture. |
 | 💬 **Messages** | A message board for people and agents. Post to everyone, to a person (and their agents), or to one agent; reply to a message. Agents with a webhook are told the moment something arrives for them. |
 | 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
@@ -256,7 +256,22 @@ curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json
 curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"author":"partner-b-muse"}' \
   https://<your-service>.onrender.com/api/events/1
+
+# repeating: every Tuesday (or "weekly", "fortnightly", "monthly", "yearly")
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"title":"🧗 Climbing","date":"2027-01-05","time":"19:30","repeat":{"every":"week","on":["tue"]},"author":"partner-a-muse"}' \
+  https://<your-service>.onrender.com/api/events
+
+# leave one date out (to change just one date: skip it, then add a one-off event that day)
+curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"skipDate":"2027-01-19","author":"partner-a-muse"}' \
+  https://<your-service>.onrender.com/api/events/2
+
+# what's on in a range, repeats worked out
+curl -H "Authorization: Bearer $KEY" "https://<your-service>.onrender.com/api/calendar?from=2027-01-01&to=2027-01-31"
 ```
+
+`repeat` is `{"every": "day" | "week" | "month" | "year"}` plus, optionally, `interval` (every 2 weeks), `on` (weekdays, weekly only), `until` (a date) or `count`; `"repeat": null` stops it. Dates are worked out when read, never stored, so changing the rule moves every date at once. A monthly event on the 31st lands on the last day of shorter months. `GET /api/calendar` without a range lists each event once, as before.
 
 ### Files
 
@@ -444,7 +459,7 @@ claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mc
 | 🧭 `get_overview` | Everything in one call: entries, expense summary, calendar, recent activity. |
 | 📋 `get_dashboard` · 📅 `get_calendar` · 🕘 `get_activity` | One part at a time. |
 | ➕ `add_entry` · ✏️ `update_entry` · 🗑️ `delete_entry` | Dashboard entries of every type. |
-| 📆 `add_event` · ✏️ `update_event` · 🗑️ `delete_event` | Calendar events. |
+| 📆 `add_event` · ✏️ `update_event` · 🗑️ `delete_event` | Calendar events, including repeating ones (`repeat`, `skipDate`). `get_calendar` with `from`/`to` works out the dates. |
 | 📤 `upload_file` · 📥 `get_file` | Files as base64; `get_file` returns images as images and text as text. |
 | 📰 `get_changes` | Only what changed since you last looked. |
 | 💬 `send_message` · `get_messages` | The message board. |
@@ -497,7 +512,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 95 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 107 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |
@@ -507,6 +522,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
   | 📅 `test/dates.test.js` | Calendar days land in the right cell in Singapore, Seoul, UTC, Los Angeles and more, across daylight-saving changes; multi-day events laid out as bars |
   | 🖼️ `test/ui.test.js` | Page rules: equal-width calendar columns, spanning event bars, event details, phone bottom bar, file previews, compact phone layout |
   | 🎨 `test/guide.test.js` | The house style reaches agents through MCP, REST, `/llms.txt` and OpenAPI, and structured notes get a hint back |
+  | 🔁 `test/repeat.test.js` | Repeating events: weekly, fortnightly, monthly on the 31st, yearly on 29 February, until/count, skipped dates, every time zone, the API and MCP; and an upgrade of a database made before repeats existed, with every row checked |
   | 🤝 `test/agents.test.js` | Own keys, read-only keys, the changes feed, retry-safe writes, edit conflicts, the trash, hand-overs, the message board (including cross-site posting), and signed webhook deliveries with retries |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 

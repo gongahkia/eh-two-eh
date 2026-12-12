@@ -44,7 +44,8 @@ test('narrow screens get a compact calendar', () => {
 });
 
 test('multi-day events are drawn as one bar per week, not one label per day', () => {
-  assert.match(app, /weekSegments\(week, allEvents\)/);
+  assert.match(app, /weekSegments\(week, shown\)/);
+  assert.match(app, /const shown = expand\(allEvents, cells\[0\]\.key, cells\[cells\.length - 1\]\.key\)/);
   assert.match(app, /grid-column: \$\{start \+ 1\} \/ span \$\{span\}/);
   assert.doesNotMatch(app, /eventsOn\(key, allEvents\)/);
   assert.match(css, /\.cal-cell \{[^}]*grid-row: 1 \/ -1/);
@@ -74,7 +75,8 @@ test('the open tab survives a reload', () => {
 
 test('tapping an event opens its details', () => {
   assert.match(html, /<dialog id="event-sheet"/);
-  assert.match(app, /function openEvent\(id\)/);
+  assert.match(app, /function openEvent\(id, occurrence\)/);
+  assert.match(app, /openEvent\(el\.dataset\.eventId, el\.dataset\.occurrence\)/);
   assert.match(app, /\['#calendar-grid', '#coming-up'\]/);
   assert.match(app, /class="cal-event" role="button" tabindex="0" data-event-id=/);
   assert.match(app, /role="button" tabindex="0" title=/);

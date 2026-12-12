@@ -32,6 +32,14 @@ function openapi(server) {
   const idemHeader = { name: 'Idempotency-Key', in: 'header', required: false, schema: { type: 'string' }, description: 'Any unique string; a retry with the same key returns the first result instead of saving twice' };
   const ifVersion = { type: 'integer', description: 'The version you last read; if someone changed it since, you get 409 with the current item instead of overwriting their change' };
   const agentIdParam = { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Agent id, e.g. partner-b-claude' };
+  const repeat = {
+    type: ['object', 'null'],
+    description: 'Make it repeat: {"every":"week"}, {"every":"week","on":["tue","fri"]}, {"every":"month","interval":2}, {"every":"year"}; optional until (YYYY-MM-DD) or count. null removes it',
+    properties: {
+      every: { type: 'string', enum: ['day', 'week', 'month', 'year'] }, interval: { type: 'integer', minimum: 1, maximum: 99 },
+      on: { type: 'array', items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] } }, until: { type: 'string', format: 'date' }, count: { type: 'integer', minimum: 1, maximum: 1000 },
+    },
+  };
   const agentWrite = {
     person: { type: 'string' }, kind: { type: 'string', description: 'muse, claude, chatgpt, ...' }, canWrite: { type: 'boolean' },
     webhookUrl: { type: ['string', 'null'], description: 'https URL the hub POSTs to; empty to remove' },
@@ -81,7 +89,12 @@ function openapi(server) {
         get: { operationId: 'getDashboard', summary: 'All dashboard entries plus the per-currency expense summary', responses: { 200: ok('Entries', { type: 'object', properties: { entries: { type: 'array', items: ref('Entry') }, expenseSummary: { type: 'array', items: ref('ExpenseSummary') } } }), 401: errors[401] } },
       },
       '/api/calendar': {
-        get: { operationId: 'getCalendar', summary: 'All calendar events', responses: { 200: ok('Events', { type: 'object', properties: { events: { type: 'array', items: ref('Event') } } }), 401: errors[401] } },
+        get: {
+          operationId: 'getCalendar',
+          summary: 'All calendar events, each once. With from and to (YYYY-MM-DD) also occurrences: one item per date in that range, repeats worked out',
+          parameters: [{ name: 'from', in: 'query', required: false, schema: { type: 'string', format: 'date' } }, { name: 'to', in: 'query', required: false, schema: { type: 'string', format: 'date' } }],
+          responses: { 200: ok('Events', { type: 'object', properties: { events: { type: 'array', items: ref('Event') }, occurrences: { type: 'array', items: ref('Event') } } }), ...errors },
+        },
       },
       '/api/activity': {
         get: { operationId: 'getActivity', summary: 'Who added, changed or deleted what, newest first (up to 500)', responses: { 200: ok('Activity', { type: 'object', properties: { activity: { type: 'array', items: ref('Activity') } } }), 401: errors[401] } },
@@ -180,7 +193,7 @@ function openapi(server) {
       '/api/events': {
         post: {
           operationId: 'addEvent',
-          summary: 'Add a calendar event. Start the title with one fitting emoji, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate.',
+          summary: 'Add a calendar event. Start the title with one fitting emoji, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate; something regular is one event with repeat.',
           parameters: [idemHeader],
           requestBody: {
             required: true,
@@ -194,6 +207,7 @@ function openapi(server) {
                 time: { type: 'string', description: 'Free text, e.g. 19:30' },
                 location: { type: 'string' },
                 note: { type: 'string' },
+                repeat,
                 author: ref('Author'),
               },
             }),
@@ -204,7 +218,7 @@ function openapi(server) {
       '/api/events/{id}': {
         patch: {
           operationId: 'updateEvent',
-          summary: 'Change a calendar event; send only what changes. endDate null makes it one day.',
+          summary: 'Change a calendar event; send only what changes. endDate null makes it one day. On a repeating event, skipDate leaves out one date.',
           parameters: [idParam('Event')],
           requestBody: {
             required: true,
@@ -217,6 +231,9 @@ function openapi(server) {
                 time: { type: 'string' },
                 location: { type: 'string' },
                 note: { type: 'string' },
+                repeat,
+                skipDate: { type: 'string', format: 'date', description: 'Leave this one date of a repeating event out' },
+                skipDates: { type: 'array', items: { type: 'string', format: 'date' }, description: 'The whole list of left-out dates; [] brings them back' },
                 ifVersion,
                 author: ref('Author'),
               },
@@ -299,6 +316,9 @@ function openapi(server) {
             id: { type: 'integer' }, title: { type: 'string' }, date: { type: 'string' }, endDate: { type: ['string', 'null'] }, time: { type: ['string', 'null'] },
             location: { type: ['string', 'null'] }, note: { type: ['string', 'null'] }, author: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' },
             version: { type: 'integer' }, updatedAt: { type: 'string', format: 'date-time' },
+            repeat, repeatText: { type: 'string', description: 'The rule in words, e.g. "every week on Tue"' },
+            skipDates: { type: 'array', items: { type: 'string', format: 'date' } },
+            occurrence: { type: 'string', format: 'date', description: 'In occurrences: which date of a repeating event this is' },
           },
         },
         Activity: { type: 'object', properties: { id: { type: 'integer' }, actor: { type: 'string' }, action: { type: 'string' }, description: { type: 'string' }, target: { type: ['string', 'null'], description: 'What it was about, e.g. entry:5, event:2, message:9' }, createdAt: { type: 'string', format: 'date-time' }, mine: { type: 'boolean' } } },
@@ -378,7 +398,7 @@ ${GUIDE_TEXT}
 
 - GET /api/overview?activityLimit=20 — everything at once
 - GET /api/dashboard — entries + expenseSummary
-- GET /api/calendar — events
+- GET /api/calendar — events, each once; add ?from=YYYY-MM-DD&to=YYYY-MM-DD for occurrences, one per date with repeats worked out
 - GET /api/activity — who did what, newest first
 - GET /api/changes?since=<cursor> — what changed since you last looked
 - GET /api/messages, POST /api/messages — the message board
@@ -389,11 +409,19 @@ ${GUIDE_TEXT}
 - PATCH /api/entries/{id} — change an entry; send only what changes
 - DELETE /api/entries/{id}?author=<id> — delete an entry (to the trash)
 - POST /api/events — create a calendar event (title, date YYYY-MM-DD, author; optional endDate, time, location, note)
-- PATCH /api/events/{id} — change an event; send only what changes (endDate null makes it one day)
+- PATCH /api/events/{id} — change an event; send only what changes (endDate null makes it one day; skipDate leaves one date of a repeating event out)
 - DELETE /api/events/{id}?author=<id> — delete an event (to the trash)
 - POST /api/files — upload: JSON {fileName, mimeType, dataBase64, author, title?} or multipart field "file"; up to 15 MB
 - GET /api/files/{id} — download a file by its file id (entry.file.id)
 - GET /api/health — liveness, no auth
+
+## Repeating events
+
+- Something regular (weekly climbing, a monthly dinner, a birthday) is ONE event with \`repeat\`, never one event per date.
+- \`repeat\`: {"every": "day" | "week" | "month" | "year", "interval"?: 2, "on"?: ["tue","fri"] (weekly), "until"?: "YYYY-MM-DD", "count"?: 10}. Shorthands: "weekly", "fortnightly", "monthly", "yearly". \`"repeat": null\` stops it repeating.
+- A monthly event on the 31st falls on the last day of shorter months; a yearly one on 29 Feb falls on 28 Feb outside leap years.
+- Leave one date out: PATCH with \`skipDate\`. Change just one date: skip it, then add a one-off event that day. Changing the event itself changes every date; deleting it deletes them all.
+- To see what is on in a period, \`GET /api/calendar?from=...&to=...\` and read \`occurrences\`.
 
 ## Entry types
 
@@ -423,6 +451,14 @@ PATCH ${server}/api/entries/3
 
 POST ${server}/api/events
 {"title":"🇰🇷 Korea trip","date":"2026-12-21","endDate":"2027-01-10","author":"partner-a-claude"}
+
+POST ${server}/api/events
+{"title":"🧗 Climbing","date":"2027-01-05","time":"19:30","repeat":{"every":"week","on":["tue"]},"author":"partner-a-claude"}
+
+PATCH ${server}/api/events/12
+{"skipDate":"2027-01-19","author":"partner-a-claude"}
+
+GET ${server}/api/calendar?from=2027-01-01&to=2027-01-31
 
 POST ${server}/api/messages
 {"body":"Booked the KTX. Can you pick a hotel in Busan?","to":"partner-b","author":"partner-a-claude"}

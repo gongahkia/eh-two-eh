@@ -20,6 +20,7 @@ const { suggestType } = require('./guide');
 const { mountMcp } = require('./mcp');
 const { mountDocs } = require('./docs');
 const { makeNotifier, checkWebhookUrl } = require('./webhooks');
+const EhDates = require('./public/dates.js');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -172,6 +173,8 @@ const MIGRATIONS = [
   ['events', 'version', 'INTEGER NOT NULL DEFAULT 1'],
   ['events', 'updated_at', 'TEXT'],
   ['events', 'deleted_at', 'TEXT'],
+  ['events', 'repeat', 'TEXT'],
+  ['events', 'skip_dates', 'TEXT'],
   ['activity', 'target', 'TEXT'],
 ];
 async function migrate() {
@@ -329,9 +332,37 @@ function eventRow(r) {
     location: r.location || null, note: r.note || null, author: r.author, createdAt: r.created_at,
     version: r.version ?? 1,
   };
+  // Only repeating events carry these, so a one-off event looks as it always has.
+  const repeat = parseJson(r.repeat);
+  if (repeat) {
+    e.repeat = repeat;
+    e.repeatText = EhDates.describeRepeat(repeat, r.date);
+    const skips = [...new Set(parseJson(r.skip_dates) || [])].sort();
+    if (skips.length) e.skipDates = skips;
+  }
   if (r.updated_at != null) e.updatedAt = r.updated_at;
   if (r.deleted_at != null) e.deletedAt = r.deleted_at;
   return e;
+}
+function parseJson(v) {
+  if (v == null || v === '') return null;
+  try { return JSON.parse(v); } catch { return null; }
+}
+
+// repeat / skipDates input for events. Returns the columns to write.
+function eventRepeatInput(b, startKey) {
+  const out = {};
+  if (b.repeat !== undefined) {
+    const { repeat, error } = EhDates.checkRepeat(b.repeat, startKey);
+    if (error) throw bad(error);
+    out.repeat = repeat ? JSON.stringify(repeat) : null;
+  }
+  if (b.skipDates !== undefined && b.skipDates !== null) {
+    if (!Array.isArray(b.skipDates) || b.skipDates.some((d) => !DATE_RE.test(String(d)))) throw bad('skipDates must be a list of YYYY-MM-DD dates');
+    out.skip_dates = b.skipDates.length ? JSON.stringify([...new Set(b.skipDates)].sort()) : null;
+  } else if (b.skipDates === null) out.skip_dates = null;
+  if (b.skipDate !== undefined && !DATE_RE.test(String(b.skipDate))) throw bad('skipDate must be YYYY-MM-DD: the one date to leave out');
+  return out;
 }
 
 function activityRow(r) {
@@ -429,8 +460,20 @@ const hub = {
     return { entries, expenseSummary: expenseSummary(entries) };
   },
 
-  async calendar() {
-    return { events: (await db.all(`${EVENT_SELECT} ORDER BY date ASC, id ASC`)).map(eventRow) };
+  // events: each event once, as stored (a repeating one carries its rule).
+  // With from and to (YYYY-MM-DD), also occurrences: one item per date in
+  // that range, repeats worked out, sorted by date.
+  async calendar({ from, to } = {}) {
+    const events = (await db.all(`${EVENT_SELECT} ORDER BY date ASC, id ASC`)).map(eventRow);
+    if (from === undefined && to === undefined) return { events };
+    if (!DATE_RE.test(String(from)) || !DATE_RE.test(String(to)) || to < from) throw bad('from and to must both be YYYY-MM-DD, with to on or after from');
+    const [fy, fm, fd] = from.split('-').map(Number);
+    const [ty, tm, td] = to.split('-').map(Number);
+    if ((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 864e5 > 1100) throw bad('from and to can be at most 3 years apart');
+    const occurrences = EhDates.expand(events, from, to)
+      .filter((e) => (e.endDate || e.date) >= from && e.date <= to)
+      .map(({ repeatText, skipDates, ...e }) => e);
+    return { events, from, to, occurrences };
   },
 
   async activity(limit = 500) {
@@ -601,15 +644,18 @@ const hub = {
     if (!b.date || !DATE_RE.test(b.date)) throw bad('date is required as YYYY-MM-DD');
     if (b.endDate && !DATE_RE.test(b.endDate)) throw bad('endDate must be YYYY-MM-DD');
     if (!isAuthor(b.author)) throw bad(AUTHOR_HINT);
+    const rep = eventRepeatInput(b, b.date);
+    if (b.skipDate !== undefined) rep.skip_dates = JSON.stringify([b.skipDate]);
+    const repeatText = rep.repeat ? `, repeating ${EhDates.describeRepeat(JSON.parse(rep.repeat), b.date)}` : '';
     const [[ev]] = await db.batch([
       {
-        sql: `INSERT INTO events (title, date, end_date, time, location, note, author, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-        args: [b.title, b.date, b.endDate ?? null, b.time ?? null, b.location ?? null, b.note ?? null, b.author, now()],
+        sql: `INSERT INTO events (title, date, end_date, time, location, note, author, created_at, repeat, skip_dates)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        args: [b.title, b.date, b.endDate ?? null, b.time ?? null, b.location ?? null, b.note ?? null, b.author, now(), rep.repeat ?? null, rep.repeat ? rep.skip_dates ?? null : null],
       },
       {
         sql: `${ACTIVITY_SQL.replace('VALUES (?, ?, ?, ?, ?)', "SELECT ?, 'added', ?, ?, 'event:' || last_insert_rowid()")}`,
-        args: [b.author, `added "${b.title}" to the calendar on ${b.date}`, now()],
+        args: [b.author, `added "${b.title}" to the calendar on ${b.date}${repeatText}`, now()],
       },
     ]);
     return { event: eventRow(ev) };
@@ -630,8 +676,17 @@ const hub = {
       sets.push(`${col} = ?`);
       vals.push(b[k] === '' && k !== 'title' ? null : b[k]);
     }
-    if (!sets.length) throw bad('nothing to change: send any of title, date, endDate, time, location, note');
+    const rep = eventRepeatInput(b, b.date);
+    for (const [col, v] of Object.entries(rep)) { sets.push(`${col} = ?`); vals.push(v); }
+    // skipDate adds one date to the skip list without resending the rest.
+    if (b.skipDate !== undefined) {
+      if (b.skipDates !== undefined) throw bad('send skipDate (add one date) or skipDates (the whole list), not both');
+      sets.push("skip_dates = json_insert(COALESCE(skip_dates, '[]'), '$[#]', ?)");
+      vals.push(b.skipDate);
+    }
+    if (!sets.length) throw bad('nothing to change: send any of title, date, endDate, time, location, note, repeat, skipDate, skipDates');
     const actor = isAuthor(b.author) ? b.author : null;
+    const onlySkip = b.skipDate !== undefined && sets.length === 1;
     const [[ev]] = await db.batch([
       {
         sql: `UPDATE events SET ${sets.join(', ')}, version = version + 1, updated_at = ?
@@ -640,8 +695,8 @@ const hub = {
       },
       {
         sql: `INSERT INTO activity (actor, action, description, created_at, target)
-          SELECT COALESCE(?, author), 'updated', 'updated "' || title || '" on the calendar (' || date || ')', ?, 'event:' || id FROM events WHERE id = ? AND changes() > 0`,
-        args: [actor, now(), Number(id)],
+          SELECT COALESCE(?, author), 'updated', COALESCE(? || ' of "' || title || '" on the calendar', 'updated "' || title || '" on the calendar (' || date || ')'), ?, 'event:' || id FROM events WHERE id = ? AND changes() > 0`,
+        args: [actor, onlySkip ? `left out ${b.skipDate}` : null, now(), Number(id)],
       },
     ]);
     if (!ev) {
@@ -986,7 +1041,7 @@ function requireMessageAuth(req, res, next) {
 
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'eh-two-eh' }));
 app.get('/api/dashboard', requireApiAuth, send(200, () => hub.dashboard()));
-app.get('/api/calendar', requireApiAuth, send(200, () => hub.calendar()));
+app.get('/api/calendar', requireApiAuth, send(200, (req) => hub.calendar({ from: req.query.from, to: req.query.to })));
 app.get('/api/activity', requireApiAuth, send(200, (req) => hub.activity(req.query.limit)));
 app.get('/api/overview', requireApiAuth, send(200, (req) => hub.overview(req.query.activityLimit, req.who)));
 app.get('/api/changes', requireApiAuth, send(200, (req) => hub.changes({ since: req.query.since, limit: req.query.limit }, req.who)));

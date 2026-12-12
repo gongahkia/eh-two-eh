@@ -222,31 +222,43 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 function renderCalendar() {
   const y = calCursor.getFullYear(), m = calCursor.getMonth();
   $('#cal-title').textContent = `${MONTHS[m]} ${y}`;
-  const { dayKey, monthCells, weeks, weekSegments, upcoming: upcomingFrom } = window.EhDates;
+  const { dayKey, monthCells, weeks, weekSegments, upcoming: upcomingFrom, expand, addDays } = window.EhDates;
   const todayKey = dayKey(new Date());
   const grid = $('#calendar-grid');
+  const cells = monthCells(y, m);
+  // Repeating events become one item per date in the visible weeks.
+  const shown = expand(allEvents, cells[0].key, cells[cells.length - 1].key);
   // Weekday header, then one row per week. In each week the day cells fill
   // the background and every event is one bar across the days it covers.
   let html = '<div class="cal-dow">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div>${d}</div>`).join('') + '</div>';
-  for (const week of weeks(monthCells(y, m))) {
-    const { lanes, segments } = weekSegments(week, allEvents);
+  for (const week of weeks(cells)) {
+    const { lanes, segments } = weekSegments(week, shown);
     html += `<div class="cal-week" style="grid-template-rows: 24px repeat(${lanes}, auto) minmax(10px, 1fr)">`;
     week.forEach(({ key, day, other }, i) => {
       html += `<div class="cal-cell${other ? ' other' : ''}${key === todayKey ? ' today' : ''}" data-date="${key}" style="grid-column: ${i + 1}"><div class="day">${day}</div></div>`;
     });
     for (const { event, start, span, lane, fromBefore, toAfter } of segments) {
-      const when = event.endDate && event.endDate !== event.date ? `${event.date} – ${event.endDate}` : event.date;
+      const when = (event.endDate && event.endDate !== event.date ? `${event.date} – ${event.endDate}` : event.date) + (event.repeatText ? ` · repeats ${event.repeatText}` : '');
       html += `<div class="cal-ev${span > 1 || fromBefore || toAfter ? ' multi' : ''}${fromBefore ? ' from-before' : ''}${toAfter ? ' to-after' : ''}"`
         + ` style="grid-column: ${start + 1} / span ${span}; grid-row: ${lane + 2}"`
-        + ` role="button" tabindex="0" title="${esc(event.title)} · ${esc(when)}" data-event-id="${esc(String(event.id))}">${esc(event.title)}</div>`;
+        + ` role="button" tabindex="0" title="${esc(event.title)} · ${esc(when)}" data-event-id="${esc(String(event.id))}"${event.occurrence ? ` data-occurrence="${event.occurrence}"` : ''}>${esc(event.title)}</div>`;
     }
     html += '</div>';
   }
   grid.innerHTML = html;
-  const upcoming = upcomingFrom(allEvents, todayKey);
+  // Coming up: a repeating event appears once, at its next date.
+  const seen = new Set();
+  const nextOnly = expand(allEvents, todayKey, addDays(todayKey, 800)).filter((ev) => {
+    if (!ev.repeat) return true;
+    if (seen.has(ev.id)) return false;
+    seen.add(ev.id);
+    return true;
+  });
+  const upcoming = upcomingFrom(nextOnly, todayKey);
   $('#coming-up').innerHTML = upcoming.length ? upcoming.map((ev) => `
-    <div class="cal-event" role="button" tabindex="0" data-event-id="${esc(String(ev.id))}"><div>${esc(ev.title)}</div>
+    <div class="cal-event" role="button" tabindex="0" data-event-id="${esc(String(ev.id))}"${ev.occurrence ? ` data-occurrence="${ev.occurrence}"` : ''}><div>${esc(ev.title)}</div>
     <div class="date">${esc(ev.date)}${ev.endDate && ev.endDate !== ev.date ? ' – ' + esc(ev.endDate) : ''}${ev.time ? ' · ' + esc(ev.time) : ''}${ev.location ? ' · ' + esc(ev.location) : ''}</div>
+    ${ev.repeatText ? `<div class="repeats">↻ Repeats ${esc(ev.repeatText)}</div>` : ''}
     ${ev.note ? `<div>${esc(ev.note)}</div>` : ''}
     <div class="who">Added by ${esc(ev.author)} · ${fmtDate(ev.createdAt)}</div></div>`).join('')
     : '<div class="empty">No upcoming events.</div>';
@@ -393,13 +405,22 @@ showTab(location.hash.slice(1) || 'dashboard');
 
 // --- event details --------------------------------------------------------
 const fmtDay = (key) => new Date(key + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-function openEvent(id) {
-  const ev = allEvents.find((x) => String(x.id) === String(id));
-  if (!ev) return;
+function openEvent(id, occurrence) {
+  const base = allEvents.find((x) => String(x.id) === String(id));
+  if (!base) return;
+  // For one date of a repeating event, show that date (and its end, for a
+  // multi-day repeat) rather than the first one.
+  let ev = base;
+  if (occurrence && base.repeat) {
+    const days = base.endDate && base.endDate > base.date ? Math.round((new Date(base.endDate + 'T00:00:00') - new Date(base.date + 'T00:00:00')) / 864e5) : 0;
+    ev = { ...base, date: occurrence, endDate: days ? window.EhDates.addDays(occurrence, days) : null };
+  }
   const multi = ev.endDate && ev.endDate !== ev.date;
   const days = multi ? Math.round((new Date(ev.endDate + 'T00:00:00') - new Date(ev.date + 'T00:00:00')) / 864e5) + 1 : 1;
   const rows = [
     ['When', multi ? `${fmtDay(ev.date)} – ${fmtDay(ev.endDate)} · ${days} days` : fmtDay(ev.date)],
+    ['Repeats', ev.repeatText ? ev.repeatText.charAt(0).toUpperCase() + ev.repeatText.slice(1) + (ev.date !== base.date ? ` (since ${fmtDay(base.date)})` : '') : null],
+    ['Skipped', ev.skipDates && ev.skipDates.length ? ev.skipDates.map(fmtDay).join(' · ') : null],
     ['Time', ev.time], ['Where', ev.location], ['Note', ev.note],
     ['Added by', `${ev.author} · ${fmtDate(ev.createdAt)}`],
   ].filter(([, v]) => v);
@@ -413,7 +434,7 @@ function onEventActivate(e) {
   const el = e.target.closest('[data-event-id]');
   if (!el) return;
   e.preventDefault();
-  openEvent(el.dataset.eventId);
+  openEvent(el.dataset.eventId, el.dataset.occurrence);
 }
 for (const id of ['#calendar-grid', '#coming-up']) {
   $(id).addEventListener('click', onEventActivate);

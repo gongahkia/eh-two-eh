@@ -43,6 +43,18 @@ ${GUIDE_TEXT}`;
 const author = { type: 'string', description: 'Who is writing: "<person>-<agent>", e.g. partner-a-claude, partner-b-muse. With your own agent key this is filled in for you.' };
 const ifVersion = { type: 'integer', description: 'Optional: the version you last read. The change only applies if nobody else changed it since; otherwise you get the current one back.' };
 const idempotencyKey = { type: 'string', description: 'Optional: any unique string for this write. If you retry with the same key, you get the first result back instead of a duplicate.' };
+const repeat = {
+  type: ['object', 'null'],
+  description: 'Optional: make it repeat. {"every":"week"} (on the start date\'s weekday), {"every":"week","on":["tue","fri"]}, {"every":"week","interval":2}, '
+    + '{"every":"month"}, {"every":"year"} (birthdays, anniversaries); add "until":"YYYY-MM-DD" or "count":10 to stop. null removes the repeat.',
+  properties: {
+    every: { type: 'string', enum: ['day', 'week', 'month', 'year'] },
+    interval: { type: 'integer', description: 'Every N days/weeks/months/years (default 1).' },
+    on: { type: 'array', items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }, description: 'Weekly only.' },
+    until: { type: 'string', description: 'YYYY-MM-DD, last possible date.' },
+    count: { type: 'integer', description: 'Stop after this many times.' },
+  },
+};
 const assignedTo = { type: 'string', description: 'Optional: who this is for, a person or agent id (e.g. partner-b, partner-b-muse). It shows in their get_overview under forYou.' };
 const id = { type: 'integer', description: 'Id from get_overview / get_dashboard.' };
 const entryFields = {
@@ -96,10 +108,11 @@ function buildTools(hub) {
       run: () => hub.dashboard(),
     },
     get_calendar: {
-      description: 'All calendar events.',
-      inputSchema: { type: 'object', properties: {} },
+      description: 'All calendar events, each once (a repeating one carries its repeat rule). Pass from and to (YYYY-MM-DD) to also get occurrences: '
+        + 'one item per date in that range with repeats worked out. Use that to answer "what is on next week?".',
+      inputSchema: { type: 'object', properties: { from: { type: 'string', description: 'YYYY-MM-DD' }, to: { type: 'string', description: 'YYYY-MM-DD, at most 3 years after from' } } },
       annotations: READ,
-      run: () => hub.calendar(),
+      run: (a) => hub.calendar({ from: a.from, to: a.to }),
     },
     get_activity: {
       description: 'Who added, changed or deleted what, newest first.',
@@ -143,7 +156,8 @@ function buildTools(hub) {
       run: (a) => hub.deleteEntry(a.id, a.author),
     },
     add_event: {
-      description: 'Add a calendar event. Start the title with one emoji that fits, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate.',
+      description: 'Add a calendar event. Start the title with one emoji that fits, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate. '
+        + 'Something that happens regularly (weekly climbing, a monthly dinner, a birthday) is ONE event with repeat, never one event per date.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -153,6 +167,7 @@ function buildTools(hub) {
           time: { type: 'string', description: 'Free text, e.g. 19:30.' },
           location: { type: 'string' },
           note: { type: 'string' },
+          repeat,
           author,
           idempotencyKey,
         },
@@ -162,7 +177,8 @@ function buildTools(hub) {
       run: (a) => hub.createEvent(a),
     },
     update_event: {
-      description: 'Change a calendar event. Send only what changes; send endDate null to make it a one-day event. Titles start with one fitting emoji.',
+      description: 'Change a calendar event. Send only what changes; send endDate null to make it a one-day event. Titles start with one fitting emoji. '
+        + 'For a repeating event this changes every date. To leave out one date, send skipDate. To change just one date, skip it and add a one-off event for that day.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -173,6 +189,9 @@ function buildTools(hub) {
           time: { type: 'string' },
           location: { type: 'string' },
           note: { type: 'string' },
+          repeat,
+          skipDate: { type: 'string', description: 'YYYY-MM-DD: leave this one date of a repeating event out.' },
+          skipDates: { type: 'array', items: { type: 'string' }, description: 'Replace the whole list of left-out dates ([] to bring them all back).' },
           ifVersion,
           author,
         },
@@ -182,7 +201,7 @@ function buildTools(hub) {
       run: (a) => hub.updateEvent(a.id, a),
     },
     delete_event: {
-      description: 'Delete a calendar event. It goes to the trash for 30 days; restore_event brings it back.',
+      description: 'Delete a calendar event (for a repeating one, every date; to drop one date use update_event with skipDate). It goes to the trash for 30 days; restore_event brings it back.',
       inputSchema: { type: 'object', properties: { id, author }, required: ['id'] },
       annotations: DELETE,
       run: (a) => hub.deleteEvent(a.id, a.author),

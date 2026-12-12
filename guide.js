@@ -29,6 +29,7 @@ const HTML_STYLE = [
 
 const ALSO = [
   'Anything with a date also goes on the calendar (add_event; multi-day trips get one event with endDate, not one per day).',
+  'Something that happens regularly (weekly climbing, a monthly dinner, a birthday or anniversary) is one event with repeat, never a separate event per date. To skip one date, update it with skipDate; to change just one date, skip it and add a one-off event that day.',
   'Calendar event titles start with one emoji that fits, then the title: "✈️ Fly to Seoul — KE644", "🚄 KTX 103 — Seoul to Busan", "🎄 Christmas dinner", "🧗 Climbing + dinner". One emoji, not several.',
   'Changing something already on the hub? Update that entry instead of adding a second one.',
   'When in doubt between note and html, choose html.',
