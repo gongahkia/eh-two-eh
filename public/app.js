@@ -41,7 +41,9 @@ function renderEntry(e) {
       if (f) {
         inner += `<p>${esc(f.fileName)} · ${esc(f.mimeType)} · ${(f.size / 1024).toFixed(1)} KB</p>`;
         if (f.mimeType.startsWith('image/')) inner += `<img class="file-img" src="${esc(f.url)}" alt="${esc(f.fileName)}">`;
-        else if (f.mimeType === 'application/pdf') inner += `<iframe src="${esc(f.url)}" style="width:100%;height:480px;border:1px solid #efefed;border-radius:4px"></iframe>`;
+        else if (f.mimeType === 'application/pdf') inner += `<iframe class="file-pdf" src="${esc(f.url)}"></iframe><p><a href="${esc(f.url)}" target="_blank" rel="noopener">Open PDF</a></p>`;
+        else if (f.mimeType.startsWith('audio/')) inner += `<audio class="file-media" controls preload="metadata" src="${esc(f.url)}"></audio>`;
+        else if (f.mimeType.startsWith('video/')) inner += `<video class="file-media" controls playsinline preload="metadata" src="${esc(f.url)}"></video>`;
         else inner += `<p><a href="${esc(f.url)}" download>Download</a></p>`;
       }
       break;
@@ -134,17 +136,27 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 function renderCalendar() {
   const y = calCursor.getFullYear(), m = calCursor.getMonth();
   $('#cal-title').textContent = `${MONTHS[m]} ${y}`;
-  const { dayKey, monthCells, eventsOn, upcoming: upcomingFrom } = window.EhDates;
+  const { dayKey, monthCells, weeks, weekSegments, upcoming: upcomingFrom } = window.EhDates;
   const todayKey = dayKey(new Date());
   const grid = $('#calendar-grid');
-  grid.innerHTML = '';
-  for (const { key, day, other } of monthCells(y, m)) {
-    const cell = document.createElement('div');
-    cell.className = 'cal-cell' + (other ? ' other' : '') + (key === todayKey ? ' today' : '');
-    cell.dataset.date = key;
-    cell.innerHTML = `<div class="day">${day}</div>` + eventsOn(key, allEvents).map((ev) => `<div class="cal-ev" title="${esc(ev.title)}">${esc(ev.title)}</div>`).join('');
-    grid.appendChild(cell);
+  // Weekday header, then one row per week. In each week the day cells fill
+  // the background and every event is one bar across the days it covers.
+  let html = '<div class="cal-dow">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div>${d}</div>`).join('') + '</div>';
+  for (const week of weeks(monthCells(y, m))) {
+    const { lanes, segments } = weekSegments(week, allEvents);
+    html += `<div class="cal-week" style="grid-template-rows: 24px repeat(${lanes}, auto) minmax(10px, 1fr)">`;
+    week.forEach(({ key, day, other }, i) => {
+      html += `<div class="cal-cell${other ? ' other' : ''}${key === todayKey ? ' today' : ''}" data-date="${key}" style="grid-column: ${i + 1}"><div class="day">${day}</div></div>`;
+    });
+    for (const { event, start, span, lane, fromBefore, toAfter } of segments) {
+      const when = event.endDate && event.endDate !== event.date ? `${event.date} – ${event.endDate}` : event.date;
+      html += `<div class="cal-ev${span > 1 || fromBefore || toAfter ? ' multi' : ''}${fromBefore ? ' from-before' : ''}${toAfter ? ' to-after' : ''}"`
+        + ` style="grid-column: ${start + 1} / span ${span}; grid-row: ${lane + 2}"`
+        + ` title="${esc(event.title)} · ${esc(when)}" data-event-id="${esc(String(event.id))}">${esc(event.title)}</div>`;
+    }
+    html += '</div>';
   }
+  grid.innerHTML = html;
   const upcoming = upcomingFrom(allEvents, todayKey);
   $('#coming-up').innerHTML = upcoming.length ? upcoming.map((ev) => `
     <div class="cal-event"><div>${esc(ev.title)}</div>

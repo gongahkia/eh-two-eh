@@ -103,3 +103,14 @@ test('with no API key configured, nothing can write', async () => {
     await none.stop();
   }
 });
+
+test('the sign-in page is set up for password managers to save and fill', async () => {
+  const html = await (await fetch(`${server.base}/login`)).text();
+  assert.match(html, /<form id="login" method="post" action="\/login">/);
+  assert.match(html, /name="username" autocomplete="username" value="eh-two-eh"/);
+  assert.match(html, /type="password" id="password" name="password" autocomplete="current-password"/);
+  assert.match(html, /<label for="password">/);
+  // The extra username field is ignored: only the password counts.
+  const r = await fetch(`${server.base}/login`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: 'eh-two-eh', password: PASSWORD }), redirect: 'manual' });
+  assert.equal(r.status, 302);
+});

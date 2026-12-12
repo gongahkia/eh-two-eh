@@ -32,10 +32,10 @@ The repository and the service share the name `eh-two-eh`.
 | Feature | What you get |
 | --- | --- |
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
-| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. Calendar rows may show who added the event and when. |
+| 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Calendar rows may show who added the event and when. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. |
 | 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
-| 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, anything else offers a download. |
+| 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, audio and video get players, anything else offers a download. Any file type is accepted; types that could run code in a browser (HTML, SVG, scripts) are always served as downloads. |
 | 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
 | 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 12 tools, including a one-call overview and a 50-operation batch. |
@@ -264,7 +264,7 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
   https://<your-service>.onrender.com/api/files
 ```
 
-`GET /api/files/:id` downloads / serves the stored file (Bearer key or browser session).
+`GET /api/files/:id` downloads / serves the stored file (Bearer key or browser session). Images, PDFs, plain text, audio and video open in the browser (with byte ranges, so media can seek); every other type, including HTML and SVG, is sent as a download.
 
 ### Expense summary
 
@@ -381,15 +381,15 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 56 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 66 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |
-  | 🔌 `test/rest.test.js` | Every route and entry type, using the README's own examples; validation, activity logging, file round-trips, expense maths |
-  | 🔒 `test/auth.test.js` | API key, password gate, read-only sessions, the `A_TWO_API_KEY` fallback |
+  | 🔌 `test/rest.test.js` | Every route and entry type, using the README's own examples; validation, activity logging, file round-trips, safe file serving and byte ranges, expense maths |
+  | 🔒 `test/auth.test.js` | API key, password gate (and that password managers can save it), read-only sessions, the `A_TWO_API_KEY` fallback |
   | 🤖 `test/mcp.test.js` | Handshake, every tool, `batch`, protocol errors, auth; plus the official MCP SDK client when it is installed |
-  | 📅 `test/dates.test.js` | Calendar days land in the right cell in Singapore, Seoul, UTC, Los Angeles and more, across daylight-saving changes |
-  | 🖼️ `test/ui.test.js` | Calendar layout rules: equal-width columns, wrapping titles, tooltips, compact phone layout |
+  | 📅 `test/dates.test.js` | Calendar days land in the right cell in Singapore, Seoul, UTC, Los Angeles and more, across daylight-saving changes; multi-day events laid out as bars |
+  | 🖼️ `test/ui.test.js` | Page layout rules: equal-width calendar columns, spanning event bars, wrapping titles, tooltips, media players, compact phone layout |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 
   Deploys are still manual, so run `npm test` before deploying.

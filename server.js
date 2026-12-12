@@ -401,6 +401,8 @@ const hub = {
   // restarts on either backend. One round trip for file + entry + log.
   async storeFile({ fileName, mimeType, buffer, author, title }) {
     if (!fileName || !mimeType) throw bad('fileName and mimeType are required');
+    if (typeof fileName !== 'string' || fileName.length > 255 || /[\x00-\x1f]/.test(fileName)) throw bad('fileName must be a plain name of at most 255 characters');
+    if (typeof mimeType !== 'string' || !/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw bad('mimeType must look like type/subtype, e.g. image/jpeg');
     if (!buffer || !buffer.length) throw bad('empty file');
     const who = isAuthor(author) ? author : 'partner-a-muse';
     const ts = now();
@@ -439,17 +441,24 @@ mountMcp(app, { hub, isApiKey, HubError });
 mountDocs(app);
 
 // Password gate page (the only public HTML).
+// Labelled for password managers (username + current-password, a real form
+// POST that redirects on success), so browsers offer to save and fill it. The
+// hub has one shared password; the hidden username names the site.
 const GATE_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in</title><style>
+<title>eh-two-eh — sign in</title><style>
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;background:#fff;color:#37352f;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}
-form{width:320px;padding:24px}input{width:100%;box-sizing:border-box;padding:8px 10px;font-size:15px;border:1px solid #ddd;border-radius:4px;margin:12px 0}
-button{padding:8px 16px;font-size:15px;background:#37352f;color:#fff;border:0;border-radius:4px;cursor:pointer}
+form{width:100%;max-width:320px;padding:24px;box-sizing:border-box}
+label{display:block;font-size:15px}
+input{width:100%;box-sizing:border-box;padding:10px 12px;font-size:16px;border:1px solid #ddd;border-radius:4px;margin:12px 0}
+button{width:100%;padding:10px 16px;font-size:16px;background:#37352f;color:#fff;border:0;border-radius:4px;cursor:pointer}
 .err{color:#b3261e;font-size:14px;min-height:20px}
-</style></head><body><form method="post" action="/login">
-<div style="font-size:15px">Enter the shared password to continue.</div>
+.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);border:0}
+</style></head><body><form id="login" method="post" action="/login">
+<label for="password">Enter the shared password to continue.</label>
 <div class="err"></div>
-<input type="password" name="password" placeholder="Password" autofocus required>
+<input class="vh" type="text" id="username" name="username" autocomplete="username" value="eh-two-eh" tabindex="-1" aria-hidden="true" readonly>
+<input type="password" id="password" name="password" autocomplete="current-password" placeholder="Password" autofocus required>
 <button type="submit">Continue</button>
 </form></body></html>`;
 
@@ -498,10 +507,42 @@ app.post('/api/files', requireApiKey, upload.single('file'), send(201, (req) => 
   return hub.storeFile({ fileName: b.fileName, mimeType: b.mimeType, buffer: Buffer.from(b.dataBase64, 'base64'), author: b.author, title: b.title });
 }));
 
+// Files are stored whatever their type, but served defensively: they come
+// back from the hub's own origin, so a file that ran script (HTML, SVG, XML)
+// could act with the viewer's session. Only types a browser shows without
+// running code open inline; everything else downloads. Nothing served here
+// may run script or be content-sniffed into something that does.
+const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp|avif|bmp|heic|heif)|application\/pdf|text\/plain|audio\/[\w.+-]+|video\/[\w.+-]+)$/i;
+function fileHeaders(res, f) {
+  const inline = INLINE_TYPES.test(f.mimeType);
+  const ascii = f.fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
+  res.set('Content-Type', inline ? f.mimeType : 'application/octet-stream');
+  res.set('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.fileName)}`);
+  res.set('X-Content-Type-Options', 'nosniff');
+  // Chrome's PDF viewer refuses to run inside a sandbox; PDFs can't script the page anyway.
+  if (f.mimeType.toLowerCase() !== 'application/pdf') res.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
+  res.set('Accept-Ranges', 'bytes');
+  res.set('Cache-Control', 'private, max-age=3600');
+}
+
 app.get('/api/files/:id', requireApiAuth, ah(async (req, res) => {
   const f = await hub.getFile(req.params.id);
-  res.set('Content-Type', f.mimeType);
-  res.set('Content-Disposition', `inline; filename="${f.fileName.replace(/"/g, '')}"`);
+  fileHeaders(res, f);
+  // Byte ranges, so audio and video play and seek (iPhones require this).
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.get('Range') || '');
+  if (m && (m[1] || m[2])) {
+    const size = f.data.length;
+    let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+    let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+    start = Math.max(0, start);
+    end = Math.min(end, size - 1);
+    if (start > end || start >= size) {
+      res.set('Content-Range', `bytes */${size}`);
+      return res.status(416).end();
+    }
+    res.status(206).set('Content-Range', `bytes ${start}-${end}/${size}`);
+    return res.send(f.data.subarray(start, end + 1));
+  }
   res.send(f.data);
 }));
 

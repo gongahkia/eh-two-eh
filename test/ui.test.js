@@ -23,7 +23,7 @@ function rule(selector) {
 
 test('calendar columns are equal width whatever the titles', () => {
   // A plain 1fr column cannot shrink below its content; minmax(0, 1fr) can.
-  assert.match(rule('#calendar-grid'), /grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(rule('.cal-dow, .cal-week'), /grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*1fr\)\)/);
   assert.match(rule('.cal-cell'), /min-width:\s*0/);
 });
 
@@ -36,9 +36,22 @@ test('event titles wrap and clamp instead of forcing their column wider', () => 
 });
 
 test('clamped titles keep the full text in a tooltip', () => {
-  assert.match(app, /class="cal-ev" title="\$\{esc\(ev\.title\)\}"/);
+  assert.match(app, /title="\$\{esc\(event\.title\)\} · \$\{esc\(when\)\}"/);
 });
 
 test('narrow screens get a compact calendar', () => {
   assert.match(css, /@media \(max-width: 560px\)[\s\S]*\.cal-cell[\s\S]*\.cal-ev/);
+});
+
+test('multi-day events are drawn as one bar per week, not one label per day', () => {
+  assert.match(app, /weekSegments\(week, allEvents\)/);
+  assert.match(app, /grid-column: \$\{start \+ 1\} \/ span \$\{span\}/);
+  assert.doesNotMatch(app, /eventsOn\(key, allEvents\)/);
+  assert.match(css, /\.cal-cell \{[^}]*grid-row: 1 \/ -1/);
+});
+
+test('audio, video and PDFs get players in the dashboard', () => {
+  assert.match(app, /<audio class="file-media" controls/);
+  assert.match(app, /<video class="file-media" controls playsinline/);
+  assert.match(app, /<iframe class="file-pdf"/);
 });

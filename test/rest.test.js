@@ -240,3 +240,52 @@ test('bad JSON gets a 400, not a 500', async () => {
   assert.equal(r.status, 400);
   assert.deepEqual(await r.json(), { error: 'invalid JSON body' });
 });
+
+test('files: safe types open inline, anything that could run script downloads', async () => {
+  const up = async (fileName, mimeType, text) =>
+    (await api('POST', '/api/files', { fileName, mimeType, dataBase64: Buffer.from(text).toString('base64'), author: 'partner-a-muse' })).body.entry.file;
+  const get = (f, headers = {}) => fetch(`${server.base}${f.url}`, { headers: { Authorization: 'Bearer test-api-key', ...headers } });
+
+  for (const [name, type, inline] of [
+    ['photo.jpg', 'image/jpeg', true], ['plan.pdf', 'application/pdf', true], ['notes.txt', 'text/plain', true],
+    ['voice.m4a', 'audio/mp4', true], ['clip.mp4', 'video/mp4', true],
+    ['page.html', 'text/html', false], ['drawing.svg', 'image/svg+xml', false], ['run.js', 'application/javascript', false],
+    ['sheet.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', false],
+  ]) {
+    const f = await up(name, type, '<script>alert(1)</script>');
+    const res = await get(f);
+    assert.equal(res.status, 200, name);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', name);
+    assert.equal(res.headers.get('content-type').split(';')[0], inline ? type : 'application/octet-stream', name);
+    assert.ok(res.headers.get('content-disposition').startsWith(inline ? 'inline;' : 'attachment;'), name);
+    if (type !== 'application/pdf') assert.match(res.headers.get('content-security-policy') || '', /sandbox/, name);
+    assert.equal(await res.text(), '<script>alert(1)</script>', `${name} bytes are unchanged`);
+  }
+});
+
+test('files: unicode names survive, byte ranges work for audio and video', async () => {
+  const body = 'abcdefghij';
+  const f = (await api('POST', '/api/files', { fileName: '서울 "trip".mp4', mimeType: 'video/mp4', dataBase64: Buffer.from(body).toString('base64'), author: 'partner-b-muse' })).body.entry.file;
+  const get = (range) => fetch(`${server.base}${f.url}`, { headers: { Authorization: 'Bearer test-api-key', ...(range ? { Range: range } : {}) } });
+  let res = await get();
+  assert.match(res.headers.get('content-disposition'), /filename\*=UTF-8''%EC%84%9C%EC%9A%B8%20%22trip%22\.mp4/);
+  assert.equal(res.headers.get('accept-ranges'), 'bytes');
+  res = await get('bytes=2-5');
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get('content-range'), 'bytes 2-5/10');
+  assert.equal(await res.text(), 'cdef');
+  res = await get('bytes=7-');
+  assert.equal(await res.text(), 'hij');
+  res = await get('bytes=-3');
+  assert.equal(await res.text(), 'hij');
+  res = await get('bytes=50-60');
+  assert.equal(res.status, 416);
+});
+
+test('files: odd names and types are refused', async () => {
+  const send = (fileName, mimeType) => api('POST', '/api/files', { fileName, mimeType, dataBase64: 'aGk=', author: 'partner-a-muse' });
+  assert.equal((await send('a\nb.txt', 'text/plain')).status, 400);
+  assert.equal((await send('x'.repeat(256), 'text/plain')).status, 400);
+  assert.equal((await send('a.txt', 'text/plain; charset=utf-8\r\nX-Evil: 1')).status, 400);
+  assert.equal((await send('a.txt', 'nonsense')).status, 400);
+});

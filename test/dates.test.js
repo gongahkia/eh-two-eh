@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { dayKey, monthCells, eventsOn, upcoming } = require('../public/dates.js');
+const { dayKey, monthCells, eventsOn, upcoming, weeks, weekSegments } = require('../public/dates.js');
 
 const ZONES = ['Asia/Singapore', 'Asia/Seoul', 'UTC', 'America/Los_Angeles', 'Europe/London', 'Pacific/Kiritimati', 'Pacific/Pago_Pago'];
 
@@ -122,4 +122,54 @@ test('the page uses these helpers and never keys a day off UTC', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   assert.doesNotMatch(app, /toISOString/, 'app.js must not use toISOString for calendar days');
   assert.match(app, /window\.EhDates/);
+});
+
+// The real December 2026 calendar: a three-week trip with a trip inside it.
+const DEC = [
+  { id: 1, title: 'Christmas celebration', date: '2026-12-13' },
+  { id: 2, title: 'In Seoul', date: '2026-12-21', endDate: '2027-01-10' },
+  { id: 3, title: 'Busan trip', date: '2026-12-25', endDate: '2026-12-27' },
+  { id: 4, title: 'Fly home', date: '2027-01-10' },
+];
+const brief = ({ segments }) => segments.map((s) => `${s.event.id}@${s.start}+${s.span}L${s.lane}${s.fromBefore ? '<' : ''}${s.toAfter ? '>' : ''}`);
+
+test('weeks splits a month grid into rows of seven', () => {
+  const ws = weeks(monthCells(2026, 11));
+  assert.ok(ws.length >= 5);
+  for (const w of ws) assert.equal(w.length, 7);
+  assert.equal(ws[0][0].key, '2026-11-30');
+});
+
+test('a multi-day event is one bar per week it touches', () => {
+  const ws = weeks(monthCells(2026, 11)); // Mon 30 Nov .. Sun 3 Jan
+  const w = (k) => ws.find((wk) => wk.some((c) => c.key === k));
+  assert.deepEqual(brief(weekSegments(w('2026-12-13'), DEC)), ['1@6+1L0']);
+  // Mon 21 – Sun 27: Seoul fills the week and carries on; Busan sits under it, Fri–Sun.
+  assert.deepEqual(brief(weekSegments(w('2026-12-21'), DEC)), ['2@0+7L0>', '3@4+3L1']);
+  // Mon 28 – Sun 3 Jan: Seoul carries in and out.
+  assert.deepEqual(brief(weekSegments(w('2026-12-28'), DEC)), ['2@0+7L0<>']);
+  // The week Seoul ends: it stops on Sunday 10 Jan, with the flight beside it on a new lane.
+  const jan = weeks(monthCells(2027, 0));
+  const last = jan.find((wk) => wk.some((c) => c.key === '2027-01-10'));
+  assert.deepEqual(brief(weekSegments(last, DEC)), ['2@0+7L0<', '4@6+1L1']);
+});
+
+test('bars that do not overlap share a lane; empty weeks have none', () => {
+  const ws = weeks(monthCells(2026, 11));
+  const week = ws.find((wk) => wk.some((c) => c.key === '2026-12-14'));
+  const evs = [
+    { id: 'a', title: 'A', date: '2026-12-14', endDate: '2026-12-15' },
+    { id: 'b', title: 'B', date: '2026-12-17', endDate: '2026-12-18' },
+    { id: 'c', title: 'C', date: '2026-12-15' },
+  ];
+  const r = weekSegments(week, evs);
+  assert.equal(r.lanes, 2);
+  assert.deepEqual(brief(r), ['a@0+2L0', 'b@3+2L0', 'c@1+1L1']);
+  assert.deepEqual(weekSegments(ws[0], []), { lanes: 0, segments: [] });
+});
+
+test('an end date before the start is treated as one day', () => {
+  const ws = weeks(monthCells(2026, 11));
+  const week = ws.find((wk) => wk.some((c) => c.key === '2026-12-16'));
+  assert.deepEqual(brief(weekSegments(week, [{ id: 'x', date: '2026-12-16', endDate: '2026-12-10' }])), ['x@2+1L0']);
 });
