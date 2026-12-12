@@ -142,7 +142,7 @@ function renderCalendar() {
     const cell = document.createElement('div');
     cell.className = 'cal-cell' + (other ? ' other' : '') + (key === todayKey ? ' today' : '');
     cell.dataset.date = key;
-    cell.innerHTML = `<div class="day">${day}</div>` + eventsOn(key, allEvents).map((ev) => `<div class="cal-ev">${esc(ev.title)}</div>`).join('');
+    cell.innerHTML = `<div class="day">${day}</div>` + eventsOn(key, allEvents).map((ev) => `<div class="cal-ev" title="${esc(ev.title)}">${esc(ev.title)}</div>`).join('');
     grid.appendChild(cell);
   }
   const upcoming = upcomingFrom(allEvents, todayKey);
