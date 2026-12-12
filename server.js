@@ -16,6 +16,7 @@ const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
 const { mountMcp } = require('./mcp');
+const { mountDocs } = require('./docs');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -423,6 +424,7 @@ const hub = {
 // --- app ------------------------------------------------------------------
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1); // Render terminates TLS; lets req.protocol report https
 app.use(cookieParser());
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false, limit: '25mb' }));
@@ -432,6 +434,9 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 
 // ChatGPT connectors, Cursor, Claude Code, ...). Mounted before the UI gate
 // because it has its own key-based auth.
 mountMcp(app, { hub, isApiKey, HubError });
+
+// Public, data-free docs for agents: /openapi.json and /llms.txt.
+mountDocs(app);
 
 // Password gate page (the only public HTML).
 const GATE_HTML = `<!doctype html>
@@ -479,9 +484,9 @@ app.get('/api/activity', requireApiAuth, send(200, () => hub.activity()));
 app.get('/api/overview', requireApiAuth, send(200, (req) => hub.overview(req.query.activityLimit)));
 app.post('/api/entries', requireApiKey, send(201, (req) => hub.createEntry(req.body || {})));
 app.patch('/api/entries/:id', requireApiKey, send(200, (req) => hub.updateEntry(req.params.id, req.body || {})));
-app.delete('/api/entries/:id', requireApiKey, send(200, (req) => hub.deleteEntry(req.params.id, req.body?.author)));
+app.delete('/api/entries/:id', requireApiKey, send(200, (req) => hub.deleteEntry(req.params.id, req.body?.author ?? req.query.author)));
 app.post('/api/events', requireApiKey, send(201, (req) => hub.createEvent(req.body || {})));
-app.delete('/api/events/:id', requireApiKey, send(200, (req) => hub.deleteEvent(req.params.id, req.body?.author)));
+app.delete('/api/events/:id', requireApiKey, send(200, (req) => hub.deleteEvent(req.params.id, req.body?.author ?? req.query.author)));
 
 // File upload: multipart form-data (field "file") OR JSON {fileName, mimeType, dataBase64}.
 app.post('/api/files', requireApiKey, upload.single('file'), send(201, (req) => {

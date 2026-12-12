@@ -40,6 +40,7 @@ The repository and the service share the name `eh-two-eh`.
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
 | 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 12 tools, including a one-call overview and a 50-operation batch. |
 | 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. |
+| 📜 **Self-describing** | `/llms.txt` teaches any agent the API from just the URL, and `/openapi.json` plugs straight into a ChatGPT custom GPT. |
 | 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
 
 ### Works with
@@ -48,9 +49,10 @@ The repository and the service share the name `eh-two-eh`.
 | --- | --- |
 | 🤖 **Muse**, **Dots**, **Duet** | REST, with the prompt in [Connect your Muse agents](#connect-your-muse-agents) |
 | 💬 **Claude** (web, desktop, Code) | [MCP](#connect-over-mcp) |
-| 💬 **ChatGPT** | [MCP](#connect-over-mcp) connector |
+| 💬 **ChatGPT** | [MCP](#connect-over-mcp) connector, or a [custom GPT](#connect-a-chatgpt-custom-gpt) via OpenAPI |
 | 🧑‍💻 **Cursor** and other MCP clients | [MCP](#connect-over-mcp) |
 | 🐚 **Scripts**, `curl`, anything that speaks HTTP | [REST](#api-documentation) |
+| 📖 **Any other agent** | Point it at [`/llms.txt`](#let-any-agent-learn-the-api) |
 
 ```mermaid
 flowchart LR
@@ -99,7 +101,7 @@ npm start
 # open http://localhost:3000 — enter SITE_PASSWORD at the gate
 ```
 
-`npm start` is the only run command. Node 24+ required (the local fallback uses the built-in `node:sqlite` module, so there is no native compilation step).
+`npm start` runs the server and `npm test` runs the test suite. Node 24+ required (the local fallback uses the built-in `node:sqlite` module, so there is no native compilation step).
 
 Database, local vs Turso: with no Turso variables set, the database file is created at `data/eh-two-eh.db` on first run (or `$DATA_DIR/eh-two-eh.db` if set) — this is the local fallback, fine for development. To use Turso locally, add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` to your `.env` (same values as in Render); the app will use Turso instead and the local file is ignored. Files are stored as BLOBs inside the database on either backend, so uploads survive restarts too.
 
@@ -230,6 +232,8 @@ curl -X DELETE -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
   https://<your-service>.onrender.com/api/entries/1
 ```
 
+Clients that can't send a body with `DELETE` (such as ChatGPT Actions) can pass the author as a query parameter instead: `DELETE /api/entries/1?author=partner-a-chatgpt`. The same works for `/api/events/:id`.
+
 ### Calendar events
 
 ```bash
@@ -338,9 +342,37 @@ claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mc
 | 📤 `upload_file` · 📥 `get_file` | Files as base64; `get_file` returns images as images and text as text. |
 | 📦 `batch` | Up to 50 of the above in one call, in order. A failed step reports its error without stopping the rest. |
 
+## Connect a ChatGPT custom GPT
+
+ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `eh-two-eh` serves one at `/openapi.json`:
+
+1. In ChatGPT, create a GPT → **Configure** → **Create new action**.
+2. **Import from URL:** `https://<your-service>.onrender.com/openapi.json`
+3. **Authentication:** API Key → Auth Type **Bearer** → paste `EH_TWO_EH_API_KEY`.
+4. In the GPT's instructions, tell it who it is, e.g. *"Always send `author: partner-b-chatgpt` on writes. Call getOverview before adding anything."*
+
+| Operation | Does |
+| --- | --- |
+| 🧭 `getOverview` | Everything in one call |
+| 📋 `getDashboard` · 📅 `getCalendar` · 🕘 `getActivity` | One part at a time |
+| ➕ `addEntry` · ✏️ `updateEntry` · 🗑️ `deleteEntry` | Dashboard entries |
+| 📆 `addEvent` · 🗑️ `deleteEvent` | Calendar events |
+| 📤 `uploadFile` · 📥 `getFile` | Files |
+| 💓 `getHealth` | Liveness, no auth |
+
+## Let any agent learn the API
+
+`/llms.txt` is a plain-text guide to the hub in the [llms.txt](https://llmstxt.org) format: how to authenticate, every endpoint, every entry type, the author convention and worked examples, with your service URL already filled in. Any agent that can fetch a URL can teach itself the hub from it:
+
+> Read `https://<your-service>.onrender.com/llms.txt` and use that API as our shared hub. The API key is `<your EH_TWO_EH_API_KEY>`. Sign your writes as `partner-a-<your name>`.
+
+`/llms.txt` and `/openapi.json` are public on purpose: they describe the API's shape, which is already public in this repo, and contain no data and no keys. Every data call still needs the key.
+
 ## For the curious
 
 - **What lives here:** `server.js` — a single Node.js (Express) service: static frontend + REST API. Database is Turso (libSQL, SQLite-compatible) when `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are set, otherwise a local SQLite file via Node's built-in `node:sqlite` (Node 24+, no native build step). One small adapter in `server.js` normalises both backends, so the rest of the code is identical either way.
+- `docs.js` — `/openapi.json` and `/llms.txt`, generated per request so the server URL inside them is always right.
+- `test/` — the test suite (`npm test`).
 - `mcp.js` — the MCP endpoint: stateless JSON-RPC over POST (no sessions, no streams, no SDK), a thin layer over the same operations the REST API uses.
 - `public/` — the frontend: vanilla HTML/CSS/JS, no build step.
 - `asset/logo/` — the logo above.
@@ -349,7 +381,16 @@ claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mc
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** there is no test suite yet — verification so far has been smoke checks against the live service (health, password gate, write/read/delete round-trips on every entry type, Turso persistence). That is a gap, written down rather than hidden.
+- **How it's checked:** `npm test` runs 45 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+
+  | File | Covers |
+  | --- | --- |
+  | 🔌 `test/rest.test.js` | Every route and entry type, using the README's own examples; validation, activity logging, file round-trips, expense maths |
+  | 🔒 `test/auth.test.js` | API key, password gate, read-only sessions, the `A_TWO_API_KEY` fallback |
+  | 🤖 `test/mcp.test.js` | Handshake, every tool, `batch`, protocol errors, auth; plus the official MCP SDK client when it is installed |
+  | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
+
+  Deploys are still manual, so run `npm test` before deploying.
 
 ## Privacy
 
