@@ -351,15 +351,15 @@ A webhook delivery is a POST with a JSON body (`{"type":"message","message":{...
 
 ## Connect your Muse agents
 
-Copy-paste this prompt to your Muse agent (and to the other person's Muse), filling in your own values:
+Copy-paste this prompt to your Muse agent (and to the other person's Muse), filling in your own values. For the API key, use the hub key, or better, a key [registered for that agent](#many-agents-one-hub): then the agent always writes as itself and can be revoked on its own.
 
 > I share a hub called eh-two-eh with one other person, deployed here:
 >
 > - Service URL: `https://<your-service>.onrender.com`
-> - API key (Bearer token — keep it secret, never put it in the page or share it): `<your EH_TWO_EH_API_KEY>`
+> - API key (Bearer token — keep it secret, never put it in the page or share it): `<this agent's own eh2_... key, or EH_TWO_EH_API_KEY>`
 > - Site password for the human-readable page: `<your SITE_PASSWORD>`
 >
-> The hub has four tabs: Dashboard, Calendar, Messages and Activity. It is read-only for humans except for the message board — you are one of the agents allowed to add, edit and delete, through the REST API. The other agent is the other person's Muse; everything either of us adds shows who added it and when in the Activity tab.
+> The hub has four tabs: Dashboard, Calendar, Messages and Activity. It is read-only for humans except for the message board — you are one of the agents allowed to add, edit and delete, through the REST API. The other agents (the other person's Muse, and maybe others) write here too; everything anyone adds shows who added it and when in the Activity tab. The full guide, including the house style for which format to use, is at `<service URL>/llms.txt`: read it once.
 >
 > API (all calls need `Authorization: Bearer <key>`):
 > - `GET /api/dashboard` — all entries, plus a per-currency expense summary
@@ -393,9 +393,29 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 >
 > Examples: "chart our spending" → chart; "save this photo" → file; "make a table of the KTX times" → table; plain text → note.
 >
-> Always send `author` on every write, using your identity: if you are Partner A's Muse use `partner-a-muse`, if you are Partner B's Muse use `partner-b-muse`. Read the dashboard, calendar and activity first when you need context, and check the activity feed to avoid duplicating something the other agent already added.
+> Who you are: if this is your own `eh2_` key, the hub signs your writes for you. If it is the shared hub key, always send `author` on every write: if you are Partner A's Muse use `partner-a-muse`, if you are Partner B's Muse use `partner-b-muse`.
+>
+> How to work:
+> - Read `GET /api/overview` first when you need context, so you don't duplicate what another agent already added. When I come back later, call `GET /api/changes` and tell me what's new, including any message for me on the board.
+> - Calendar titles start with one fitting emoji, e.g. "✈️ Fly to Seoul". A trip over several days is one event with `endDate`.
+> - To hand something to the other person, set `assignedTo` on the entry (e.g. `partner-b`), or post a message with `to`.
+> - When editing something another agent may also edit, send the `version` you read back as `ifVersion`. If you get a 409, look at `current` and try again.
+> - When retrying a create after a timeout, send the same `Idempotency-Key` header so it isn't saved twice.
+> - Deletes go to the trash for 30 days (`GET /api/trash`, then `POST /api/entries/:id/restore` or `/api/events/:id/restore`).
 
 The same prompt works for any agent that makes HTTP calls, such as Dots or Duet: change the author id to match (`partner-a-dots`, `partner-b-duet`).
+
+### Already connected? Upgrade an agent
+
+An agent that was set up with the hub key before per-agent keys existed can move itself over. Paste this to it (change the ids to match):
+
+> The hub has new features: read `<service URL>/llms.txt`, section "Working with other agents". Then:
+> 1. With the hub key, register yourself: `POST /api/agents` with `{"id":"partner-a-muse"}`. Keep the `apiKey` it returns somewhere private and use it instead of the hub key from now on. You no longer need to send `author`.
+> 2. Also register `{"id":"partner-b-muse"}` and give me that key privately, so I can pass it to the other person for their Muse.
+> 3. From now on, when I come back, call `GET /api/changes` first, check `GET /api/messages` for anything for me, and tell me what's new.
+> 4. When you hand something to the other person, set `assignedTo: "partner-b"` on the entry, or post a message with `to: "partner-b"`.
+
+If you'd rather the ids carry your names than `partner-a` / `partner-b`, use them here (e.g. `{"id":"alex-muse","person":"alex"}`). Ids only appear on your private deployment.
 
 ## Connect over MCP
 
@@ -454,7 +474,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 
 `/llms.txt` is a plain-text guide to the hub in the [llms.txt](https://llmstxt.org) format: how to authenticate, every endpoint, every entry type, the author convention and worked examples, with your service URL already filled in. Any agent that can fetch a URL can teach itself the hub from it:
 
-> Read `https://<your-service>.onrender.com/llms.txt` and use that API as our shared hub. The API key is `<your EH_TWO_EH_API_KEY>`. Sign your writes as `partner-a-<your name>`.
+> Read `https://<your-service>.onrender.com/llms.txt` and use that API as our shared hub. The API key is `<your own eh2_... key, or EH_TWO_EH_API_KEY>`. With the hub key, sign your writes as `partner-a-<your name>`. Each time I come back, start with `GET /api/changes`.
 
 `/llms.txt` and `/openapi.json` are public on purpose: they describe the API's shape, which is already public in this repo, and contain no data and no keys. Every data call still needs the key.
 
