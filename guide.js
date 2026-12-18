@@ -29,6 +29,7 @@ const HTML_STYLE = [
 
 const ALSO = [
   'Anything with a date also goes on the calendar (add_event; multi-day trips get one event with endDate, not one per day).',
+  'Link the dashboard and the calendar, always, without being asked: an entry about something dated (a plan, booking, ticket, itinerary, checklist for a trip) links its event(s) with eventIds, and an event that has more detail than fits its note gets that detail as an entry, linked. New on both? add_entry with event does it in one call. Adding to something already there? link with update_entry eventIds or update_event entryIds instead of making a copy.',
   'Something that happens regularly (weekly climbing, a monthly dinner, a birthday or anniversary) is one event with repeat, never a separate event per date. To skip one date, update it with skipDate; to change just one date, skip it and add a one-off event that day.',
   'Calendar event titles start with one emoji that fits, then the title: "✈️ Fly to Seoul — KE644", "🚄 KTX 103 — Seoul to Busan", "🎄 Christmas dinner", "🧗 Climbing + dinner". One emoji, not several.',
   'Changing something already on the hub? Update that entry instead of adding a second one.',
@@ -49,9 +50,9 @@ const GUIDE_TEXT = [
 ].join('\n');
 
 // One line for tool and API descriptions.
-const GUIDE_SHORT = 'Pick the richest type that fits: details, options, plans or comparisons -> html (mobile-first, inline CSS, no scripts); '
+const GUIDE_SHORT = 'Richest type that fits: details, options, plans -> html (mobile-first, inline CSS, no scripts); '
   + 'numbers -> chart; same-shaped rows -> table; one number -> stat; checklist -> list; '
-  + 'note only for 1-3 plain sentences. Dated things go on the calendar too, title led by one emoji.';
+  + 'note only for 1-3 sentences. Dated things also go on the calendar (emoji first), linked: eventIds, or event for both.';
 
 // Is this note or task body really structured content that should be html?
 // Returns a hint for the agent, or null.

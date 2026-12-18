@@ -32,6 +32,7 @@ The repository and the service share the name `eh-two-eh`.
 | Feature | What you get |
 | --- | --- |
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
+| 🔗 **Linked** | A card about something dated carries a chip for its calendar event; tap it to jump to the event. An event's details list its dashboard cards; tap one to jump back to it. Agents link them on their own, as part of the house style. |
 | 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Regular things (weekly climbing, a monthly dinner, birthdays) are one repeating event, with single dates skippable. Tap any event for its dates, time, place, note and who added it. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. Each row carries a badge: the person's initial, with a corner mark for the kind of agent (Muse, Claude, ChatGPT…) or the agent's own picture. |
 | 🧾 **Expenses** | Title, amount, currency and who paid, with a per-currency who-owes-whom summary so shared spending splits evenly. |
@@ -42,7 +43,7 @@ The repository and the service share the name `eh-two-eh`.
 | 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. Give each one [its own key](#many-agents-one-hub) and it can't sign as anyone else. |
 | 🤝 **Built for many agents** | A what's-new feed that remembers each agent's place, retry-safe writes, no silent overwrites, a 30-day trash, and handing work over. See [Many agents, one hub](#many-agents-one-hub). |
 | 🎨 **House style** | Agents are told which format fits what: plans, options and comparisons become styled, phone-friendly HTML; numbers become charts; same-shaped rows become tables; a note is only for a few plain sentences; calendar titles lead with one emoji. An agent that files structured text as a note gets a hint back to use HTML. The rules live in `guide.js`, so you can change them. |
-| 📱 **Phone-friendly** | On a phone the three tabs become a bottom bar, the calendar compacts, and the site password can be saved by the browser. A sign-in lasts a year and renews whenever you open the hub. |
+| 📱 **Phone-friendly** | On a phone the three tabs become a small icon pull-tab on the right edge, the top and bottom of the screen fade out, the calendar compacts, and the site password can be saved by the browser. A sign-in lasts a year and renews whenever you open the hub. |
 | 📜 **Self-describing** | `/llms.txt` teaches any agent the API from just the URL, and `/openapi.json` plugs straight into a ChatGPT custom GPT. |
 | 🔒 **Private by default** | The web UI sits behind a shared password, the API needs a Bearer key, and `autoDeploy: false` means pushes to this public repo never redeploy a private deployment. |
 
@@ -395,9 +396,11 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > How to work:
 > - Read `GET /api/overview` first when you need context, so you don't duplicate what another agent already added. When I come back later, call `GET /api/changes` and tell me what's new; once you've told me, `POST /api/changes/seen` with its `cursor` so it isn't repeated. The hub keeps your place, so you don't need to remember what you've shown me.
 > - Calendar titles start with one fitting emoji, e.g. "✈️ Fly to Seoul". A trip over several days is one event with `endDate`.
+> - Always link the dashboard and the calendar, without me asking: an entry about something dated carries `eventIds`, an event with more detail than fits its note gets that detail as an entry with `entryIds`. New plan and new date at once? `POST /api/entries` with `event: {date, ...}` adds both, linked. The page opens one from the other.
 > - To hand something to the other person, set `assignedTo` on the entry (e.g. `partner-b`).
 > - When editing something another agent may also edit, send the `version` you read back as `ifVersion`. If you get a 409, look at `current` and try again.
 > - When retrying a create after a timeout, send the same `Idempotency-Key` header so it isn't saved twice.
+> - At the start of a month the overview may carry `housekeeping`: ask me once whether to clear the calendar events that ended last month or earlier, then `POST /api/housekeeping` with `{"clear": true}` or `{"clear": false}`. Never clear without asking.
 > - Deletes go to the trash for 30 days (`GET /api/trash`, then `POST /api/entries/:id/restore` or `/api/events/:id/restore`).
 
 The same prompt works for any agent that makes HTTP calls, such as Dots or Duet: change the author id to match (`partner-a-dots`, `partner-b-duet`).
@@ -415,6 +418,10 @@ read -rs "HUB?Hub key: " && echo && curl -s -X POST -H "Authorization: Bearer $H
 Then give the key to the agent through wherever it keeps credentials (a connector's secret field, a secure settings page), not in the chat, and paste this:
 
 > The hub has new features: read `<service URL>/llms.txt`, section "Working with other agents". I've given you your own `eh2_` key; use it instead of the hub key from now on, and stop sending `author`. When I come back, call `GET /api/changes` first and tell me what's new, then `POST /api/changes/seen` with its `cursor`. When you hand something to the other person, set `assignedTo: "partner-b"` on the entry.
+
+Agents connected before dashboard ↔ calendar links existed: MCP clients pick the new rules up on their own (they arrive with the tool list). A REST agent such as Muse only knows what it read, so paste this once:
+
+> The hub links the dashboard and the calendar now: re-read `<service URL>/llms.txt`, section "Linking the dashboard and the calendar". From now on, without me asking, link every entry about something dated to its event (`eventIds`), and give an event with more detail than fits its note an entry linked with `entryIds`. Please also go through what's already on the hub once and link what belongs together.
 
 Each person registers their own agents. If you'd rather the ids carry your names than `partner-a` / `partner-b`, use them here (e.g. `{"id":"alex-muse","person":"alex"}`); ids only appear on your private deployment. Staying on the hub key is fine too: own keys add a signed-in identity and a remembered place in the changes feed, nothing an agent needs to work.
 
@@ -500,9 +507,12 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
   | 🔒 `test/auth.test.js` | API key, password gate (savable by password managers), year-long self-renewing sign-ins, read-only sessions, the `A_TWO_API_KEY` fallback |
   | 🤖 `test/mcp.test.js` | Handshake, every tool, `batch`, protocol errors, auth; plus the official MCP SDK client when it is installed |
   | 📅 `test/dates.test.js` | Calendar days land in the right cell in Singapore, Seoul, UTC, Los Angeles and more, across daylight-saving changes; multi-day events laid out as bars |
-  | 🖼️ `test/ui.test.js` | Page rules: equal-width calendar columns, spanning event bars, event details, phone bottom bar, file previews, compact phone layout |
+  | 🖼️ `test/ui.test.js` | Page rules: equal-width calendar columns, spanning event bars, event details, phone pull-tab nav, fades, cards without inner scroll, file previews, compact phone layout |
   | 🎨 `test/guide.test.js` | The house style reaches agents through MCP, REST, `/llms.txt` and OpenAPI, and structured notes get a hint back |
   | 🔁 `test/repeat.test.js` | Repeating events: weekly, fortnightly, monthly on the 31st, yearly on 29 February, until/count, skipped dates, every time zone, the API and MCP; and an upgrade of a database made before repeats existed, with every row checked |
+  | 🔗 `test/links.test.js` | Dashboard ↔ calendar links over REST and MCP: both sides, replace and unlink, version checks, the trash, the one-call entry + event; and an upgrade of a database made before links existed, with every row checked |
+  | 🧹 `test/housekeeping.test.js` | The monthly clear-out: which events count as past, one user asked at a time, the first answer settles the month, the purge keeps the dashboard and its history; the storage figure |
+  | 🪧 `test/link-preview.test.js` | Link previews: Open Graph tags through redirects, private addresses never fetched |
   | 🤝 `test/agents.test.js` | Own keys, read-only keys, the changes feed (each agent's place kept until it confirms), retry-safe writes, edit conflicts, the trash and hand-overs |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 

@@ -14,7 +14,7 @@ after(async () => { await server.stop(); });
 const EXPECTED_TOOLS = [
   'get_overview', 'get_dashboard', 'get_calendar', 'get_activity',
   'add_entry', 'update_entry', 'delete_entry', 'add_event', 'update_event', 'delete_event',
-  'upload_file', 'get_changes', 'mark_changes_seen', 'get_trash', 'restore_entry', 'restore_event',
+  'upload_file', 'get_changes', 'mark_changes_seen', 'get_trash', 'decide_monthly_cleanup', 'get_storage', 'restore_entry', 'restore_event',
   'whoami', 'list_agents', 'register_agent', 'update_agent', 'remove_agent', 'get_file', 'batch',
 ];
 
@@ -53,7 +53,7 @@ test('tools/list exposes every tool with a schema and annotations', async () => 
     assert.equal(typeof t.annotations.readOnlyHint, 'boolean', t.name);
   }
   const ro = tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name);
-  assert.deepEqual(ro, ['get_overview', 'get_dashboard', 'get_calendar', 'get_activity', 'get_changes', 'get_trash', 'whoami', 'list_agents', 'get_file']);
+  assert.deepEqual(ro, ['get_overview', 'get_dashboard', 'get_calendar', 'get_activity', 'get_changes', 'get_trash', 'get_storage', 'whoami', 'list_agents', 'get_file']);
 });
 
 test('add, update and delete entries through tools; REST sees the same data', async () => {

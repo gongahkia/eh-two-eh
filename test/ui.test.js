@@ -59,14 +59,52 @@ test('audio, video and PDFs get players in the dashboard', () => {
 
 const html = read('index.html');
 
-test('phones get a bottom tab bar with icons; desktop keeps the top tabs', () => {
+test('phones get a small icon pull-tab on the right; desktop keeps the top tabs, pinned', () => {
   assert.match(css, /\.tabs svg \{ display: none; \}/);
+  assert.match(rule('.tabs'), /position: sticky;[^}]*top: 0/);
   const phone = css.slice(css.lastIndexOf('@media (max-width: 560px)'));
-  assert.match(phone, /\.tabs \{[^}]*position: fixed;[^}]*bottom: 0/);
+  assert.match(phone, /\.tabs \{[^}]*position: fixed;[^}]*right: 0/);
+  assert.match(phone, /flex-direction: column/);
   assert.match(phone, /env\(safe-area-inset-bottom\)/);
   assert.match(phone, /\.tabs svg \{ display: block;/);
   assert.match(html, /viewport-fit=cover/);
   assert.equal((html.match(/<button data-tab="\w+"[^>]*><svg/g) || []).length, 3);
+});
+
+test('the phone pull-tab drags to any edge and stays pinned there', () => {
+  const phone = css.slice(css.lastIndexOf('@media (max-width: 560px)'));
+  for (const edge of ['left', 'top', 'bottom']) assert.match(phone, new RegExp(`html\\[data-nav="${edge}"\\] \\.tabs`));
+  assert.match(phone, /touch-action: none/);
+  assert.match(app, /function dragNav\(\)/);
+  assert.match(app, /\['left', x\], \['right', w - x\], \['top', y\], \['bottom', h - y\]/);
+  assert.match(app, /localStorage\.setItem/);
+});
+
+test('the top and bottom of the page fade out under a blur', () => {
+  assert.match(css, /\.tabs::after \{[^}]*backdrop-filter: blur/);
+  assert.match(css, /body::after \{[^}]*position: fixed;[^}]*bottom: 0[^}]*pointer-events: none/);
+  const phone = css.slice(css.lastIndexOf('@media (max-width: 560px)'));
+  assert.match(phone, /body::before \{[^}]*position: fixed;[^}]*top: 0/);
+});
+
+test('cards never scroll inside themselves', () => {
+  assert.doesNotMatch(css, /\.entry[^{]*\{[^}]*max-height: 360px/);
+  assert.match(app, /setAttribute\('scrolling', 'no'\)/);
+  assert.doesNotMatch(app, /Math\.min\(h, 1200\)/);
+  assert.match(app, /new ResizeObserver/);
+});
+
+test('cards open their calendar events and events open their cards', () => {
+  assert.match(app, /data-goto-event=/);
+  assert.match(app, /data-goto-entry=/);
+  assert.match(html, /<div id="ev-links"><\/div>/);
+});
+
+test('activity folds runs of changes by one agent, and folds stay open across refreshes', () => {
+  assert.match(app, /function groupActivity\(rows\)/);
+  assert.match(app, /made \$\{g\.rows\.length\} changes/);
+  assert.match(app, /<details class="act-group"/);
+  assert.match(app, /openGroups\.has\(key\)/);
 });
 
 test('the open tab survives a reload', () => {

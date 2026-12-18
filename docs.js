@@ -57,8 +57,10 @@ function openapi(server) {
     chart: ref('Chart'),
     table: ref('Table'),
     assignedTo: { type: 'string', description: 'Who this is for: a person or agent id. It shows in their overview under forYou' },
+    eventIds: { type: 'array', items: { type: 'integer' }, description: 'Calendar event ids this entry is about; the card opens the event and the event shows this entry. On PATCH it replaces the whole list; [] unlinks' },
     author: ref('Author'),
   };
+  const entryIds = { type: 'array', items: { type: 'integer' }, description: 'Dashboard entry ids with the details of this event; the event opens them and their cards open it. On PATCH it replaces the whole list; [] unlinks' };
 
   return {
     openapi: '3.1.0',
@@ -120,6 +122,17 @@ function openapi(server) {
       '/api/trash': {
         get: { operationId: 'getTrash', summary: 'Deleted entries and events, kept for 30 days', responses: { 200: ok('Trash', { type: 'object', properties: { entries: { type: 'array', items: ref('Entry') }, events: { type: 'array', items: ref('Event') }, keptForDays: { type: 'integer' } } }), 401: errors[401] } },
       },
+      '/api/storage': {
+        get: { operationId: 'getStorage', summary: 'How much the hub holds: totals by kind and the largest files', responses: { 200: ok('Storage', { type: 'object' }), 401: errors[401] } },
+      },
+      '/api/housekeeping': {
+        post: {
+          operationId: 'decideMonthlyCleanup',
+          summary: 'Record your user\'s answer to this month\'s clear-out question (housekeeping in getOverview/getChanges). clear true moves calendar events that ended before the 1st to the 30-day trash. Ask first; the first answer settles the month.',
+          requestBody: { required: true, content: json({ type: 'object', required: ['clear'], properties: { clear: { type: 'boolean' }, author: ref('Author') } }) },
+          responses: { 200: ok('Decided', { type: 'object', properties: { month: { type: 'string' }, decision: { type: 'string', enum: ['clear', 'keep'] }, cleared: { type: 'integer' } } }), ...errors, 409: ok('Already decided this month', ref('Error')) },
+        },
+      },
       '/api/entries/{id}/restore': {
         post: { operationId: 'restoreEntry', summary: 'Bring a deleted entry back from the trash', parameters: [idParam('Entry')], requestBody: { required: false, content: json({ type: 'object', properties: { author: ref('Author') } }) }, responses: { 200: ok('Restored', { type: 'object', properties: { entry: ref('Entry') } }), 401: errors[401], 404: ok('Not in the trash', ref('Error')) } },
       },
@@ -154,8 +167,11 @@ function openapi(server) {
           summary: 'Add a dashboard entry. Choose the type by the house style in the description.',
           description: GUIDE_SHORT,
           parameters: [idemHeader],
-          requestBody: { required: true, content: json({ type: 'object', required: ['type', 'title'], properties: { type: { type: 'string', enum: ['note', 'link', 'list', 'task', 'expense', 'html', 'svg', 'chart', 'table', 'stat'] }, ...entryFields } }) },
-          responses: { 201: ok('Created', { type: 'object', properties: { entry: ref('Entry') } }), ...errors },
+          requestBody: { required: true, content: json({ type: 'object', required: ['type', 'title'], properties: {
+            type: { type: 'string', enum: ['note', 'link', 'list', 'task', 'expense', 'html', 'svg', 'chart', 'table', 'stat'] }, ...entryFields,
+            event: { type: 'object', required: ['date'], description: 'Also add this calendar event and link the two, in one call. Title defaults to the entry title', properties: { title: { type: 'string' }, date: { type: 'string', format: 'date' }, endDate: { type: 'string', format: 'date' }, time: { type: 'string' }, location: { type: 'string' }, note: { type: 'string' }, repeat } },
+          } }) },
+          responses: { 201: ok('Created', { type: 'object', properties: { entry: ref('Entry'), event: ref('Event') } }), ...errors },
         },
       },
       '/api/entries/{id}': {
@@ -197,6 +213,7 @@ function openapi(server) {
                 location: { type: 'string' },
                 note: { type: 'string' },
                 repeat,
+                entryIds,
                 author: ref('Author'),
               },
             }),
@@ -223,6 +240,7 @@ function openapi(server) {
                 repeat,
                 skipDate: { type: 'string', format: 'date', description: 'Leave this one date of a repeating event out' },
                 skipDates: { type: 'array', items: { type: 'string', format: 'date' }, description: 'The whole list of left-out dates; [] brings them back' },
+                entryIds,
                 ifVersion,
                 author: ref('Author'),
               },
@@ -295,6 +313,7 @@ function openapi(server) {
             table: ref('Table'),
             file: { type: 'object', properties: { id: { type: 'integer' }, fileName: { type: 'string' }, mimeType: { type: 'string' }, size: { type: 'integer' }, url: { type: 'string' } } },
             assignedTo: { type: 'string' },
+            eventIds: { type: 'array', items: { type: 'integer' }, description: 'Linked calendar events; absent when there are none' },
             version: { type: 'integer', description: 'Goes up by one on every change; send it back as ifVersion' },
             updatedAt: { type: 'string', format: 'date-time' },
           },
@@ -307,6 +326,7 @@ function openapi(server) {
             version: { type: 'integer' }, updatedAt: { type: 'string', format: 'date-time' },
             repeat, repeatText: { type: 'string', description: 'The rule in words, e.g. "every week on Tue"' },
             skipDates: { type: 'array', items: { type: 'string', format: 'date' } },
+            entryIds: { type: 'array', items: { type: 'integer' }, description: 'Linked dashboard entries; absent when there are none' },
             occurrence: { type: 'string', format: 'date', description: 'In occurrences: which date of a repeating event this is' },
           },
         },
@@ -365,6 +385,7 @@ function llmsTxt(server) {
 - With the shared hub key, always send \`author\` on writes: a short id for who you are, "<person>-<agent>", e.g. partner-a-claude, partner-b-chatgpt, partner-a-muse. Use the same id every time. With your own agent key the hub fills it in.
 - When your user comes back: \`GET /api/changes\` returns what others changed since you last told your user. With your own key the hub keeps your place, so you don't have to remember anything: tell your user about the changes, then \`POST /api/changes/seen\` {"cursor": <cursor>}. Until you do, the same changes come back, so nothing is missed if a conversation ends early. (With the hub key, pass \`since\`: the \`cursor\` from last time.)
 - Infer the entry type from the request; your user does not need to name it. Follow the house style below.
+- The dashboard and calendar are linked: an entry carries \`eventIds\`, an event \`entryIds\`, and the page opens one from the other. Link them every time, without being asked (house style below).
 - Expenses: \`paidBy\` is the person who paid (partner-a or partner-b), not the agent. The dashboard splits shared spending evenly and reports who owes whom.
 
 ## Working with other agents
@@ -372,6 +393,7 @@ function llmsTxt(server) {
 - Hand work over: set \`assignedTo\` on an entry. With their own key, it shows in their overview under \`forYou\` until it is done.
 - No silent overwrites: every entry and event has a \`version\`. Send it back as \`ifVersion\` (or an \`If-Match: "3"\` header) on PATCH; if someone changed it since, you get 409 with \`current\`, the item as it is now. Look, then try again.
 - Retry-safe creates: send an \`Idempotency-Key\` header (or \`idempotencyKey\` in the body). A retry with the same key returns the first result instead of saving twice.
+- Monthly clear-out: when \`GET /api/overview\` or \`GET /api/changes\` carries \`housekeeping\`, ask your user once whether to clear the calendar events that ended before this month, then \`POST /api/housekeeping\` {"clear": true | false}. Only one user is asked each month: if you see it, it is yours to ask. Never clear without asking. \`GET /api/storage\` shows how much space the hub uses.
 - Undo: deletes go to a 30-day trash. \`GET /api/trash\`, then \`POST /api/entries/{id}/restore\` or \`/api/events/{id}/restore\`.
 
 ## House style
@@ -387,6 +409,8 @@ ${GUIDE_TEXT}
 - GET /api/changes — what others changed since you last told your user (hub key: ?since=<cursor>)
 - POST /api/changes/seen {"cursor": n} — mark those as told
 - GET /api/trash; POST /api/entries/{id}/restore; POST /api/events/{id}/restore — undo deletes
+- GET /api/storage — how much space the hub uses
+- POST /api/housekeeping {"clear": true|false} — answer the monthly clear-out question
 - GET /api/me — who you are
 - GET /api/agents — who is connected; POST /api/agents, PATCH /api/agents/{id}, DELETE /api/agents/{id} — hub key only
 - POST /api/entries — create an entry (JSON; type, title, author required)
@@ -406,6 +430,12 @@ ${GUIDE_TEXT}
 - A monthly event on the 31st falls on the last day of shorter months; a yearly one on 29 Feb falls on 28 Feb outside leap years.
 - Leave one date out: PATCH with \`skipDate\`. Change just one date: skip it, then add a one-off event that day. Changing the event itself changes every date; deleting it deletes them all.
 - To see what is on in a period, \`GET /api/calendar?from=...&to=...\` and read \`occurrences\`.
+
+## Linking the dashboard and the calendar
+
+- An entry about something dated links its event(s): \`eventIds\` on POST/PATCH /api/entries. An event with more detail than fits its note links that entry: \`entryIds\` on POST/PATCH /api/events. Either side works; the link shows on both.
+- On PATCH the list replaces the old one; \`[]\` unlinks. Ids must be live (not in the trash).
+- New plan and new date? POST /api/entries with \`event\` {date, endDate?, time?, location?, note?, repeat?, title?}: it adds the event and links the two in one call.
 
 ## Entry types
 
@@ -441,6 +471,12 @@ POST ${server}/api/events
 
 PATCH ${server}/api/events/12
 {"skipDate":"2027-01-19","author":"partner-a-claude"}
+
+POST ${server}/api/entries
+{"type":"html","title":"Busan trip plan","body":"<div>…</div>","event":{"title":"🌊 Busan trip","date":"2026-12-25","endDate":"2026-12-27"},"author":"partner-a-claude"}
+
+PATCH ${server}/api/entries/7
+{"eventIds":[12,13],"author":"partner-a-claude"}
 
 GET ${server}/api/calendar?from=2027-01-01&to=2027-01-31
 

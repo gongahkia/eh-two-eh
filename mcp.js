@@ -29,6 +29,8 @@ Check it before adding, so you do not duplicate what another agent already saved
 - Always pass author on writes: a short id for who you are, "<person>-<agent>", e.g. partner-a-claude, \
 partner-b-chatgpt, partner-a-muse. Use the same id every time. With your own agent key the hub fills it in for you.
 - Expenses: paidBy is the person who paid (partner-a or partner-b), not the agent.
+- The dashboard and calendar are linked: an entry about something dated carries eventIds, an event with details carries entryIds, \
+and the page opens one from the other. Link them every time, without being asked (see the house style below).
 - Doing several things at once? Use batch: many operations in one call.
 - When your user comes back, call get_changes first: with your own agent key it returns what others changed since you last \
 told your user, so you don't have to remember. Tell your user about it, then call mark_changes_seen with the cursor. \
@@ -37,6 +39,9 @@ Until you do, the same changes come back, so nothing is missed if a conversation
 - Retrying a create after a timeout? Send the same idempotencyKey and you won't save it twice. \
 Editing something another agent may also edit? Send ifVersion so you never overwrite their change.
 - Deletes go to a 30-day trash (get_trash, restore_entry, restore_event).
+- Monthly clear-out: when get_overview or get_changes carries housekeeping, ask your user once whether to clear the calendar events \
+that ended before this month, then call decide_monthly_cleanup with their answer. Only one user is asked each month: if you see it, it is yours to ask. \
+Never clear without asking. get_storage shows how much space the hub uses, if your user asks.
 
 ${GUIDE_TEXT}`;
 
@@ -58,6 +63,17 @@ const repeat = {
 };
 const assignedTo = { type: 'string', description: 'Optional: who this is for, a person or agent id (e.g. partner-b, partner-b-muse). It shows in their get_overview under forYou.' };
 const id = { type: 'integer', description: 'Id from get_overview / get_dashboard.' };
+const eventIds = { type: 'array', items: { type: 'integer' }, description: 'Calendar event ids this entry is about (from get_calendar). The card then opens the event, and the event shows this entry. On update it replaces the whole list; [] unlinks.' };
+const entryIds = { type: 'array', items: { type: 'integer' }, description: 'Dashboard entry ids with the details of this event (from get_dashboard). The event then opens them, and their cards open it. On update it replaces the whole list; [] unlinks.' };
+const newEvent = {
+  type: 'object',
+  description: 'Optional: also put it on the calendar in the same call. Adds this event (title defaults to the entry title; start it with one emoji) and links the two.',
+  properties: {
+    title: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD' }, endDate: { type: 'string', description: 'YYYY-MM-DD, for multi-day events.' },
+    time: { type: 'string' }, location: { type: 'string' }, note: { type: 'string' }, repeat,
+  },
+  required: ['date'],
+};
 const entryFields = {
   title: { type: 'string' },
   body: { type: 'string', description: 'Text for note/task/link/stat caption; HTML for html; SVG markup for svg.' },
@@ -125,7 +141,7 @@ function buildTools(hub) {
       description: `Add a dashboard entry; fill only the fields its type uses. House style: ${GUIDE_SHORT}`,
       inputSchema: {
         type: 'object',
-        properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, assignedTo, author, idempotencyKey },
+        properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, eventIds, event: newEvent, assignedTo, author, idempotencyKey },
         required: ['type', 'title'],
       },
       annotations: WRITE,
@@ -141,6 +157,7 @@ function buildTools(hub) {
           items: { type: 'array', items: { type: 'string' }, description: 'Replaces the whole list (all unchecked).' },
           itemIndex: { type: 'integer', description: '0-based list item to tick or untick.' },
           itemDone: { type: 'boolean' },
+          eventIds,
           assignedTo: { ...assignedTo, description: 'Who this is for; empty string to unassign.' },
           ifVersion,
           author,
@@ -169,6 +186,7 @@ function buildTools(hub) {
           location: { type: 'string' },
           note: { type: 'string' },
           repeat,
+          entryIds,
           author,
           idempotencyKey,
         },
@@ -193,6 +211,7 @@ function buildTools(hub) {
           repeat,
           skipDate: { type: 'string', description: 'YYYY-MM-DD: leave this one date of a repeating event out.' },
           skipDates: { type: 'array', items: { type: 'string' }, description: 'Replace the whole list of left-out dates ([] to bring them all back).' },
+          entryIds,
           ifVersion,
           author,
         },
@@ -251,6 +270,19 @@ function buildTools(hub) {
       inputSchema: { type: 'object', properties: {} },
       annotations: READ,
       run: () => hub.trash(),
+    },
+    decide_monthly_cleanup: {
+      description: 'Record your user\'s answer to this month\'s clear-out question (housekeeping in get_overview / get_changes). clear: true moves every calendar event that ended before the 1st to the 30-day trash; false keeps them. '
+        + 'Only call it after asking your user. The first answer settles the month for everyone; the dashboard is never touched.',
+      inputSchema: { type: 'object', properties: { clear: { type: 'boolean' }, author }, required: ['clear'] },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      run: (a, ctx) => hub.decideCleanup(a, ctx.who),
+    },
+    get_storage: {
+      description: 'How much the hub holds: totals by kind (files, entries, events, activity) and the largest files. Use it when your user asks about space.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: READ,
+      run: () => hub.storage(),
     },
     restore_entry: {
       description: 'Bring a deleted entry back from the trash.',

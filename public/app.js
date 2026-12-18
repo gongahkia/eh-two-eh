@@ -5,6 +5,7 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (iso) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+const fmtShort = (key) => new Date(key + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 const fmtMoney = (n, c) => `${c} ${Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 async function api(path) {
@@ -53,10 +54,20 @@ async function loadAgents() {
 }
 
 // --- dashboard ------------------------------------------------------------
+// Linked calendar events show as chips under the title; tapping one opens it.
+function eventChips(e) {
+  const evs = (e.eventIds || []).map((id) => allEvents.find((x) => x.id === id)).filter(Boolean);
+  if (!evs.length) return '';
+  return '<div class="ev-chips">' + evs.map((ev) => {
+    const when = ev.repeatText ? `↻ ${ev.repeatText}` : fmtShort(ev.date) + (ev.endDate && ev.endDate !== ev.date ? ` – ${fmtShort(ev.endDate)}` : '');
+    return `<button type="button" class="ev-chip" data-goto-event="${ev.id}" title="Open in the calendar">📅 <span class="when">${esc(when)}</span> · <span>${esc(ev.title)}</span></button>`;
+  }).join('') + '</div>';
+}
 function renderEntry(e) {
   const d = document.createElement('div');
   d.className = 'entry';
-  let inner = `<h3>${esc(e.title)}</h3>`;
+  d.id = `entry-${e.id}`;
+  let inner = `<h3>${esc(e.title)}</h3>` + eventChips(e);
   if (e.assignedTo && !(e.type === 'task' && e.done)) inner += `<div class="for-tag">For ${esc(nameOf(whoIs(e.assignedTo).person))}</div>`;
   switch (e.type) {
     case 'note':
@@ -65,7 +76,7 @@ function renderEntry(e) {
       if (e.type === 'task') inner += `<p class="muted">${e.done ? 'Done' : 'To do'}</p>`;
       break;
     case 'link':
-      inner += `<p><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a></p>`;
+      inner += `<p class="link-line"><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a></p><div class="link-preview" data-entry="${e.id}"></div>`;
       if (e.body) inner += `<p>${esc(e.body)}</p>`;
       break;
     case 'list':
@@ -95,13 +106,12 @@ function renderEntry(e) {
       const frame = document.createElement('iframe');
       frame.className = 'html-frame';
       frame.setAttribute('sandbox', 'allow-same-origin'); // no scripts; same-origin so the parent can size it to its content
-      frame.srcdoc = e.body || '';
-      frame.addEventListener('load', () => {
-        try {
-          const h = frame.contentDocument.documentElement.scrollHeight;
-          if (h) frame.style.height = Math.min(h, 1200) + 'px';
-        } catch (_) { /* leave the default height */ }
-      });
+      frame.setAttribute('scrolling', 'no');
+      // The frame is as tall as its content, so the card never scrolls inside
+      // itself. Widgets that pin html/body to 100% height (which would make
+      // the content measure as the frame's own height) are let out first.
+      frame.srcdoc = (e.body || '') + FIT_CSS; // after the widget: a doctype must stay first
+      frame.addEventListener('load', () => fitFrame(frame));
       d.innerHTML = inner;
       d.appendChild(frame);
       return d;
@@ -151,9 +161,58 @@ function renderEntry(e) {
       if (e.body) inner += `<p>${esc(e.body)}</p>`;
   }
   d.innerHTML = inner;
+  const lp = d.querySelector('.link-preview');
+  if (lp) loadLinkPreview(lp, d);
   const preview = d.querySelector('.file-text');
   if (preview) loadTextPreview(preview, e.file.size);
   return d;
+}
+
+const FIT_CSS = '<style>html,body{height:auto!important;min-height:0!important;max-height:none!important}html{overflow-y:hidden!important}</style>';
+const frames = new Set();
+function measure(frame) {
+  try {
+    const doc = frame.contentDocument;
+    if (!doc || !doc.body) return;
+    const b = doc.body, cs = doc.defaultView.getComputedStyle(b);
+    // The html box (its height is auto, see FIT_CSS) holds every margin; body
+    // scrollHeight catches content that overflows the body. Not the
+    // document's scrollHeight: that is never less than the frame itself, so
+    // measuring it would only ever grow the frame.
+    const h = Math.ceil(Math.max(doc.documentElement.getBoundingClientRect().height, b.scrollHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom)));
+    const px = h + frame.offsetHeight - frame.clientHeight + 'px'; // plus its border
+    if (h && frame.style.height !== px) frame.style.height = px;
+  } catch (_) { /* leave the default height */ }
+}
+function fitFrame(frame) {
+  frames.add(frame);
+  measure(frame);
+  // Re-measure as late images and fonts land, and whenever the content reflows.
+  try { new ResizeObserver(() => measure(frame)).observe(frame.contentDocument.body); } catch (_) { /* resize events below still apply */ }
+  for (const ms of [100, 500, 1500]) setTimeout(() => measure(frame), ms);
+}
+// A narrower window wraps the content taller (and a wider one shorter).
+let fitTimer;
+window.addEventListener('resize', () => { clearTimeout(fitTimer); fitTimer = setTimeout(() => frames.forEach((f) => (f.isConnected ? measure(f) : frames.delete(f))), 120); });
+
+// A link card shows the page's own preview image and title when it has them
+// (fetched by the hub, so the browser needs no cross-site request).
+async function loadLinkPreview(el, card) {
+  try {
+    const { preview: p } = await api(`/api/entries/${el.dataset.entry}/preview`);
+    if (!p) return;
+    const img = p.image ? `<img class="lp-img" src="${esc(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
+    const href = card.querySelector('.link-line a')?.getAttribute('href') || p.url; // the saved link, not where it redirected
+    const title = p.title && p.title !== p.siteName ? p.title : null; // "Google Maps · Google Maps" says it once
+    el.innerHTML = `<a class="lp" href="${esc(href)}" target="_blank" rel="noopener">${img}<span class="lp-text">`
+      + `<span class="lp-site">${esc(p.siteName || '')}</span>`
+      + (title ? `<span class="lp-title">${esc(title)}</span>` : '')
+      + (p.description ? `<span class="lp-desc">${esc(p.description)}</span>` : '')
+      + '</span></a>';
+    const i = el.querySelector('.lp-img');
+    if (i) i.addEventListener('error', () => i.remove()); // hotlink refused: text only
+    card.classList.add('has-preview');
+  } catch (_) { /* plain link stays */ }
 }
 
 // CSV shows as a table; Markdown, JSON and plain text as text. Always as text,
@@ -197,8 +256,10 @@ async function loadTextPreview(el, size) {
   }
 }
 
+let entriesById = new Map();
 async function loadDashboard() {
-  const { entries, expenseSummary } = await api('/api/dashboard');
+  const [{ entries, expenseSummary }] = await Promise.all([api('/api/dashboard'), calendarReady.catch(() => {})]);
+  entriesById = new Map(entries.map((e) => [e.id, e]));
   const sumEl = $('#expense-summary');
   if (expenseSummary && expenseSummary.length) {
     sumEl.innerHTML = '<div class="expense-summary">' + expenseSummary.map((s) => {
@@ -260,6 +321,7 @@ function renderCalendar() {
     <div class="date">${esc(ev.date)}${ev.endDate && ev.endDate !== ev.date ? ' – ' + esc(ev.endDate) : ''}${ev.time ? ' · ' + esc(ev.time) : ''}${ev.location ? ' · ' + esc(ev.location) : ''}</div>
     ${ev.repeatText ? `<div class="repeats">↻ Repeats ${esc(ev.repeatText)}</div>` : ''}
     ${ev.note ? `<div>${esc(ev.note)}</div>` : ''}
+    ${ev.entryIds && ev.entryIds.length ? `<div class="linked">📋 ${ev.entryIds.length === 1 ? 'Details' : `${ev.entryIds.length} items`} on the dashboard</div>` : ''}
     <div class="who">Added by ${esc(ev.author)} · ${fmtDate(ev.createdAt)}</div></div>`).join('')
     : '<div class="empty">No upcoming events.</div>';
 }
@@ -271,13 +333,49 @@ async function loadCalendar() {
 }
 
 // --- activity -------------------------------------------------------------
+// Runs of changes by the same agent close together fold into one row
+// ("Gabriel · Muse made 4 changes"); tap it to see each change.
+const GROUP_GAP_MS = 30 * 60 * 1000;
+const openGroups = new Set(); // which folds are open, kept across refreshes
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+function groupActivity(rows) {
+  const groups = [];
+  for (const x of rows) {
+    const g = groups[groups.length - 1];
+    if (g && g.actor === x.actor && new Date(g.rows[g.rows.length - 1].createdAt) - new Date(x.createdAt) <= GROUP_GAP_MS) g.rows.push(x);
+    else groups.push({ actor: x.actor, rows: [x] });
+  }
+  return groups;
+}
+const actRow = (x) => `
+    <div class="act-row">${badge(x.actor)}<div class="act-text"><div><b>${esc(labelOf(x.actor))}</b> ${esc(x.description)}</div>
+    <div class="when">${fmtDate(x.createdAt)}</div></div></div>`;
+function actGroup(g) {
+  if (g.rows.length === 1) return actRow(g.rows[0]);
+  const key = String(g.rows[g.rows.length - 1].id); // the oldest change: stays put as newer ones join
+  const counts = {};
+  for (const x of g.rows) counts[x.action] = (counts[x.action] || 0) + 1;
+  const tally = ['added', 'updated', 'deleted', 'restored'].filter((k) => counts[k]).map((k) => `${counts[k]} ${k}`)
+    .concat(Object.keys(counts).filter((k) => !['added', 'updated', 'deleted', 'restored'].includes(k)).map((k) => `${counts[k]} ${k}`));
+  const newest = g.rows[0].createdAt, oldest = g.rows[g.rows.length - 1].createdAt;
+  const span = new Date(newest).toDateString() === new Date(oldest).toDateString()
+    ? `${new Date(newest).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, ${fmtTime(oldest)}${fmtTime(oldest) !== fmtTime(newest) ? `–${fmtTime(newest)}` : ''}`
+    : `${fmtDate(oldest)} – ${fmtDate(newest)}`;
+  return `<details class="act-group" data-key="${key}"${openGroups.has(key) ? ' open' : ''}><summary class="act-row">${badge(g.actor)}<div class="act-text">`
+    + `<div><b>${esc(labelOf(g.actor))}</b> made ${g.rows.length} changes</div>`
+    + `<div class="when">${esc(tally.join(' · '))} · ${esc(span)}</div></div><span class="act-chev" aria-hidden="true"></span></summary>`
+    + `<div class="act-children">${g.rows.map(actRow).join('')}</div></details>`;
+}
 async function loadActivity() {
   const { activity } = await api('/api/activity');
-  $('#activity-feed').innerHTML = activity.length ? activity.map((x) => `
-    <div class="act-row">${badge(x.actor)}<div class="act-text"><div><b>${esc(labelOf(x.actor))}</b> ${esc(x.description)}</div>
-    <div class="when">${fmtDate(x.createdAt)}</div></div></div>`).join('')
-    : '<div class="empty">No activity yet.</div>';
+  const feed = $('#activity-feed');
+  feed.innerHTML = activity.length ? groupActivity(activity).map(actGroup).join('') : '<div class="empty">No activity yet.</div>';
 }
+$('#activity-feed').addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d.classList || !d.classList.contains('act-group')) return;
+  if (d.open) openGroups.add(d.dataset.key); else openGroups.delete(d.dataset.key);
+}, true);
 
 // --- tabs -----------------------------------------------------------------
 // The open tab is kept in the URL hash, so a reload stays on it.
@@ -298,6 +396,67 @@ document.querySelectorAll('.tabs button').forEach((btn) => {
   });
 });
 showTab(location.hash.slice(1) || 'dashboard');
+
+// --- phone pull-tab: drag it to any edge -----------------------------------
+// It follows the finger, then snaps to the nearest edge of the screen at the
+// same spot along it. The choice is remembered on this device.
+(function dragNav() {
+  const nav = $('.tabs');
+  const phone = matchMedia('(max-width: 560px)');
+  const root = document.documentElement;
+  const KEY = 'eh-two-eh-nav';
+  const place = (edge, pos) => {
+    if (edge === 'right') delete root.dataset.nav; else root.dataset.nav = edge;
+    nav.style.setProperty('--nav-pos', `${pos}%`);
+  };
+  try { const saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (saved) place(saved.edge, saved.pos); } catch (_) { /* default: right edge */ }
+  let start = null, dragging = false, suppressClick = false;
+  nav.addEventListener('pointerdown', (e) => {
+    if (!phone.matches || e.button > 0) return;
+    const r = nav.getBoundingClientRect();
+    start = { x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, id: e.pointerId };
+    dragging = false;
+  });
+  // move and up are watched on the window: a fast finger leaves the tab at once
+  addEventListener('pointermove', (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    if (!dragging) {
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 8) return; // a tap, not a drag
+      dragging = true;
+      // keep getting the moves even over an html widget's frame
+      try { nav.setPointerCapture(e.pointerId); } catch (_) { /* window listeners still see most moves */ }
+      root.classList.add('nav-dragging');
+      nav.classList.add('dragging');
+    }
+    const r = nav.getBoundingClientRect();
+    nav.style.left = `${Math.max(0, Math.min(innerWidth - r.width, e.clientX - start.dx))}px`;
+    nav.style.top = `${Math.max(0, Math.min(innerHeight - r.height, e.clientY - start.dy))}px`;
+    nav.style.right = nav.style.bottom = 'auto';
+    nav.style.transform = 'none';
+  });
+  const end = (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    start = null;
+    if (!dragging) return;
+    dragging = false;
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 0);
+    nav.classList.remove('dragging');
+    root.classList.remove('nav-dragging');
+    for (const p of ['left', 'top', 'right', 'bottom', 'transform']) nav.style[p] = '';
+    // nearest edge to where it was let go
+    const x = e.clientX, y = e.clientY, w = innerWidth, h = innerHeight;
+    const edge = [['left', x], ['right', w - x], ['top', y], ['bottom', h - y]].sort((a, b) => a[1] - b[1])[0][0];
+    const along = edge === 'left' || edge === 'right' ? y / h : x / w;
+    const pos = Math.round(Math.max(.15, Math.min(.85, along)) * 100);
+    place(edge, pos);
+    try { localStorage.setItem(KEY, JSON.stringify({ edge, pos })); } catch (_) { /* not remembered */ }
+  };
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
+  // a drag that ends over a tab button is not a tap on it
+  nav.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+})();
 
 // --- event details --------------------------------------------------------
 const fmtDay = (key) => new Date(key + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
@@ -322,6 +481,10 @@ function openEvent(id, occurrence) {
   ].filter(([, v]) => v);
   $('#ev-title').textContent = ev.title;
   $('#ev-details').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+  const linked = (base.entryIds || []).map((i) => entriesById.get(i)).filter(Boolean);
+  $('#ev-links').innerHTML = linked.length
+    ? '<div class="label">On the dashboard</div>' + linked.map((en) => `<button type="button" class="entry-link" data-goto-entry="${en.id}"><span>${esc(en.title)}</span></button>`).join('')
+    : '';
   const sheet = $('#event-sheet');
   if (!sheet.open) sheet.showModal();
 }
@@ -336,13 +499,50 @@ for (const id of ['#calendar-grid', '#coming-up']) {
   $(id).addEventListener('click', onEventActivate);
   $(id).addEventListener('keydown', onEventActivate);
 }
+// --- dashboard <-> calendar -------------------------------------------------
+function goTab(name) {
+  if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+  showTab(name);
+}
+// A chip on a card: open the calendar at that event's (next) date and show it.
+function gotoEvent(id) {
+  const ev = allEvents.find((x) => String(x.id) === String(id));
+  if (!ev) return;
+  let date = ev.date, occurrence;
+  if (ev.repeat) {
+    const today = window.EhDates.dayKey(new Date());
+    const next = window.EhDates.expand([ev], today, window.EhDates.addDays(today, 800))[0];
+    if (next) { date = next.date; occurrence = next.occurrence || next.date; }
+  }
+  const [y, m] = date.split('-').map(Number);
+  calCursor = new Date(y, m - 1, 1);
+  renderCalendar();
+  goTab('calendar');
+  window.scrollTo(0, 0);
+  openEvent(ev.id, occurrence);
+}
+// A link in the event sheet: back to the dashboard, at that card.
+function gotoEntry(id) {
+  const card = document.getElementById(`entry-${id}`);
+  $('#event-sheet').close();
+  goTab('dashboard');
+  if (!card) return;
+  card.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  card.classList.add('flash');
+  setTimeout(() => card.classList.remove('flash'), 900);
+}
+$('#entries').addEventListener('click', (e) => { const b = e.target.closest('[data-goto-event]'); if (b) gotoEvent(b.dataset.gotoEvent); });
+$('#ev-links').addEventListener('click', (e) => { const b = e.target.closest('[data-goto-entry]'); if (b) gotoEntry(b.dataset.gotoEntry); });
+
 // Tap outside the sheet to close it.
 $('#event-sheet').addEventListener('click', (e) => { if (e.target.id === 'event-sheet') e.target.close(); });
 $('#cal-prev').addEventListener('click', () => { calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() - 1, 1); renderCalendar(); });
 $('#cal-next').addEventListener('click', () => { calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() + 1, 1); renderCalendar(); });
 
+// The dashboard waits for the calendar, so its cards can name their events.
+const calendarReady = loadCalendar();
+calendarReady.catch(() => { $('#coming-up').innerHTML = '<div class="empty">Could not load the calendar.</div>'; });
 loadDashboard().catch(() => { $('#entries').innerHTML = '<div class="empty">Could not load the dashboard.</div>'; });
-loadCalendar().catch(() => { $('#coming-up').innerHTML = '<div class="empty">Could not load the calendar.</div>'; });
 // Agents first, so badges and names are right on first paint.
 loadAgents().finally(() => {
   loadActivity().catch(() => { $('#activity-feed').innerHTML = '<div class="empty">Could not load activity.</div>'; });

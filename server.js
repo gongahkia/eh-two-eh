@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
@@ -150,6 +151,28 @@ const SCHEMA = `
     status INTEGER NOT NULL,
     response TEXT NOT NULL,
     created_at TEXT NOT NULL
+  );
+  -- Links between dashboard entries and calendar events (many to many), so a
+  -- card can open its event and an event its details. Added after the first
+  -- release; a new table, so existing data is untouched.
+  CREATE TABLE IF NOT EXISTS entry_events (
+    entry_id INTEGER NOT NULL,
+    event_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (entry_id, event_id)
+  );
+  CREATE INDEX IF NOT EXISTS entry_events_event ON entry_events (event_id);
+  -- The monthly calendar clear-out: one row per month. The first agent shown
+  -- the question holds it for a few days (offered_to), and the first decision
+  -- recorded settles the month for everyone. Added after the first release.
+  CREATE TABLE IF NOT EXISTS housekeeping (
+    month TEXT PRIMARY KEY,
+    offered_to TEXT,
+    offered_at TEXT,
+    decision TEXT,
+    decided_by TEXT,
+    decided_at TEXT,
+    cleared INTEGER
   );
 `;
 
@@ -292,6 +315,43 @@ const ENTRY_FROM = `SELECT e.*, f.file_name AS f_name, f.mime_type AS f_mime, f.
   FROM entries e LEFT JOIN files f ON f.id = e.file_id`;
 const ENTRY_SELECT = `${ENTRY_FROM} WHERE e.deleted_at IS NULL`;
 const EVENT_SELECT = 'SELECT * FROM events WHERE deleted_at IS NULL';
+// Links between live entries and live events. A link to something in the
+// trash is hidden, and comes back when it is restored.
+const LINKS_SQL = `SELECT l.entry_id, l.event_id FROM entry_events l
+  JOIN entries e ON e.id = l.entry_id AND e.deleted_at IS NULL
+  JOIN events v ON v.id = l.event_id AND v.deleted_at IS NULL ORDER BY l.entry_id, l.event_id`;
+const ENTRY_LINKS_SQL = 'SELECT l.event_id AS id FROM entry_events l JOIN events v ON v.id = l.event_id AND v.deleted_at IS NULL WHERE l.entry_id = ? ORDER BY l.event_id';
+const EVENT_LINKS_SQL = 'SELECT l.entry_id AS id FROM entry_events l JOIN entries e ON e.id = l.entry_id AND e.deleted_at IS NULL WHERE l.event_id = ? ORDER BY l.entry_id';
+const MAX_LINKS = 50;
+// eventIds on entries, entryIds on events; only when there are any, so an
+// unlinked item looks as it always has.
+function withLinks(entries, events, links) {
+  const byEntry = new Map(), byEvent = new Map();
+  for (const { entry_id: en, event_id: ev } of links) {
+    (byEntry.get(Number(en)) || byEntry.set(Number(en), []).get(Number(en))).push(Number(ev));
+    (byEvent.get(Number(ev)) || byEvent.set(Number(ev), []).get(Number(ev))).push(Number(en));
+  }
+  for (const e of entries) if (byEntry.has(e.id)) e.eventIds = byEntry.get(e.id);
+  for (const v of events) if (byEvent.has(v.id)) v.entryIds = byEvent.get(v.id);
+}
+const setLinks = (item, key, rows) => { const ids = rows.map((r) => Number(r.id)); if (ids.length) item[key] = ids; return item; };
+// A list of ids to link to: positive integers, at most MAX_LINKS.
+function linkIds(v, name) {
+  if (v === undefined) return undefined;
+  if (v === null) return [];
+  if (!Array.isArray(v) || v.length > MAX_LINKS || v.some((x) => !Number.isInteger(Number(x)) || Number(x) < 1)) {
+    throw bad(`${name} must be a list of ids (at most ${MAX_LINKS}); [] removes every link`);
+  }
+  return [...new Set(v.map(Number))];
+}
+// Every id must be a live event (or entry), or the write is refused.
+async function checkLinked(table, ids) {
+  if (!ids || !ids.length) return;
+  const rows = await db.all(`SELECT id FROM ${table} WHERE deleted_at IS NULL AND id IN (${ids.map(() => '?').join(', ')})`, ...ids);
+  const have = new Set(rows.map((r) => Number(r.id)));
+  const missing = ids.filter((i) => !have.has(i));
+  if (missing.length) throw bad(`no ${table === 'events' ? 'calendar event' : 'dashboard entry'} with id ${missing.join(', ')}; ${table === 'events' ? 'get_calendar' : 'get_dashboard'} lists them`);
+}
 
 function entryRow(r) {
   const e = { id: r.id, type: r.type, title: r.title, author: r.author, createdAt: r.created_at };
@@ -431,6 +491,22 @@ function wantVersion(b) {
 }
 const conflict = (what, current) => Object.assign(new HubError(409, `${what} was changed by someone else since version you sent; here is the current one: read it and try again`), { current });
 
+// --- monthly clear-out ------------------------------------------------------
+// At the start of each month, events that ended before the 1st (a repeat
+// only once it has stopped repeating) can be cleared, if a user says so.
+// One agent is asked at a time: whoever is shown the question first holds it
+// for OFFER_DAYS; if their user hasn't answered by then, the next agent asks.
+const HUB_TZ = process.env.HUB_TIMEZONE || 'Asia/Singapore';
+const OFFER_DAYS = 3;
+function thisMonth() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: HUB_TZ, year: 'numeric', month: '2-digit' }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}`;
+}
+// Ended before cutoff: no date of it (multi-day ones by their last day) is on or after cutoff.
+const isPast = (ev, cutoff) => EhDates.occurrences(ev, cutoff, '9999-12-31', 1).length === 0;
+const asker = (who) => (who && who.type === 'agent' ? who.id : 'hub-key');
+const canBeAsked = (who) => !!who && (who.type === 'agent' || who.type === 'admin') && who.canWrite;
+
 const isEntryOpen = (e) => !(e.type === 'task' && e.done) && !(e.items && e.items.length && e.items.every((i) => i.done));
 
 const hub = {
@@ -438,7 +514,9 @@ const hub = {
   AUTHOR_HINT,
 
   async dashboard() {
-    const entries = (await db.all(`${ENTRY_SELECT} ORDER BY e.id ASC`)).map(entryRow);
+    const [rows, links] = await db.batch([{ sql: `${ENTRY_SELECT} ORDER BY e.id ASC` }, { sql: LINKS_SQL }], 'read');
+    const entries = rows.map(entryRow);
+    withLinks(entries, [], links);
     return { entries, expenseSummary: expenseSummary(entries) };
   },
 
@@ -446,7 +524,9 @@ const hub = {
   // With from and to (YYYY-MM-DD), also occurrences: one item per date in
   // that range, repeats worked out, sorted by date.
   async calendar({ from, to } = {}) {
-    const events = (await db.all(`${EVENT_SELECT} ORDER BY date ASC, id ASC`)).map(eventRow);
+    const [rows, links] = await db.batch([{ sql: `${EVENT_SELECT} ORDER BY date ASC, id ASC` }, { sql: LINKS_SQL }], 'read');
+    const events = rows.map(eventRow);
+    withLinks([], events, links);
     if (from === undefined && to === undefined) return { events };
     if (!DATE_RE.test(String(from)) || !DATE_RE.test(String(to)) || to < from) throw bad('from and to must both be YYYY-MM-DD, with to on or after from');
     const [fy, fm, fd] = from.split('-').map(Number);
@@ -468,17 +548,22 @@ const hub = {
   // key it also says who you are and what is waiting for you.
   async overview(activityLimit = 20, who = null) {
     const n = Math.max(1, Math.min(500, Number(activityLimit) || 20));
-    const [entryRows, eventRows, actRows, [top]] = await db.batch([
+    const [entryRows, eventRows, actRows, [top], links] = await db.batch([
       { sql: `${ENTRY_SELECT} ORDER BY e.id ASC` },
       { sql: `${EVENT_SELECT} ORDER BY date ASC, id ASC` },
       { sql: 'SELECT * FROM activity ORDER BY id DESC LIMIT ?', args: [n] },
       { sql: 'SELECT COALESCE(MAX(id), 0) AS id FROM activity' },
+      { sql: LINKS_SQL },
     ], 'read');
     const entries = entryRows.map(entryRow);
+    const events = eventRows.map(eventRow);
+    withLinks(entries, events, links);
     const out = {
-      entries, expenseSummary: expenseSummary(entries), events: eventRows.map(eventRow),
+      entries, expenseSummary: expenseSummary(entries), events,
       recentActivity: actRows.map(activityRow), cursor: top.id,
     };
+    const ask = await hub.housekeepingNotice(who, out.events);
+    if (ask) out.housekeeping = ask;
     if (who && who.type === 'agent') {
       const me = [who.id, who.person].filter(Boolean);
       out.you = { id: who.id, person: who.person, kind: who.kind, canWrite: who.canWrite };
@@ -513,6 +598,8 @@ const hub = {
     // agent's own changes, which are left out but need no flagging).
     const cursor = more ? changes[changes.length - 1].id : Math.max(from, Number(top.id));
     const out = { changes, cursor, more };
+    const ask = await hub.housekeepingNotice(who);
+    if (ask) out.housekeeping = ask;
     if (own && useBookmark) out.next = changes.length || cursor > from
       ? 'Tell your user about these, then send this cursor to POST /api/changes/seen (MCP: mark_changes_seen) so they are not shown again.'
       : 'Nothing new.';
@@ -534,10 +621,24 @@ const hub = {
   },
 
   // One round trip: insert ... RETURNING + activity log, as one transaction.
+  //
+  // eventIds links it to calendar events. event (an object like add_event's
+  // input) first adds that event, then links the entry to it: a plan and
+  // its date in one call.
   async createEntry(b) {
     const err = validateEntryInput(b, true);
     if (err) throw bad(err);
+    let eventIds = linkIds(b.eventIds, 'eventIds') || [];
+    if (b.event !== undefined && (b.event === null || typeof b.event !== 'object' || Array.isArray(b.event))) throw bad('event must be an object like add_event takes: {date, endDate?, time?, location?, note?, repeat?, title?}');
+    await checkLinked('events', eventIds);
+    let event;
+    if (b.event) {
+      const { entryIds, ...ev } = b.event;
+      ({ event } = await hub.createEvent({ title: b.title, ...ev, author: b.author }));
+      eventIds = [...new Set([...eventIds, event.id])];
+    }
     const items = Array.isArray(b.items) ? b.items.map((t) => ({ text: String(t), done: false })) : null;
+    const ts = now();
     const [[row]] = await db.batch([
       {
         sql: `INSERT INTO entries
@@ -552,10 +653,17 @@ const hub = {
         sql: `${ACTIVITY_SQL.replace('VALUES (?, ?, ?, ?, ?)', "SELECT ?, 'added', ?, ?, 'entry:' || last_insert_rowid()")}`,
         args: [b.author, `added a ${b.type}: "${b.title}"${b.assignedTo ? ` for ${b.assignedTo}` : ''}`, now()],
       },
+      // The new entry has the highest id: the batch is one transaction.
+      ...eventIds.map((ev) => ({ sql: 'INSERT OR IGNORE INTO entry_events (entry_id, event_id, created_at) VALUES ((SELECT MAX(id) FROM entries), ?, ?)', args: [ev, ts] })),
     ]);
+    const entry = entryRow(row);
+    if (eventIds.length) entry.eventIds = eventIds;
+    const out = { entry };
+    if (event) out.event = { ...event, entryIds: [entry.id] };
     // House style nudge: a long, structured note should have been html.
     const hint = suggestType(b.type, b.body);
-    return hint ? { entry: entryRow(row), hint } : { entry: entryRow(row) };
+    if (hint) out.hint = hint;
+    return out;
   },
 
   // Two round trips: read the current row, then update + log together. The
@@ -568,6 +676,8 @@ const hub = {
     if (err) throw bad(err);
     const want = wantVersion(b);
     if (want !== null && want !== (row.version ?? 1)) throw conflict('this entry', entryRow(row));
+    const relink = linkIds(b.eventIds, 'eventIds');
+    await checkLinked('events', relink);
     const actor = isAuthor(b.author) ? b.author : row.author;
     const sets = [];
     const vals = [];
@@ -594,23 +704,32 @@ const hub = {
     }
     if (b.done !== undefined && row.type === 'task') desc = `${b.done ? 'completed' : 'reopened'} the task "${row.title}"`;
     else if (b.assignedTo !== undefined && sets.length === 1) desc = b.assignedTo ? `handed "${row.title}" to ${b.assignedTo}` : `unassigned "${row.title}"`;
+    else if (relink && !sets.length) desc = relink.length ? `linked "${row.title}" to ${relink.length === 1 ? 'a calendar event' : `${relink.length} calendar events`}` : `unlinked "${row.title}" from the calendar`;
     const stmts = [];
-    if (sets.length) {
+    const ver = row.version ?? 1;
+    if (sets.length || relink) {
       stmts.push({
-        sql: `UPDATE entries SET ${sets.join(', ')}, version = version + 1, updated_at = ? WHERE id = ? AND version = ? AND deleted_at IS NULL`,
-        args: [...vals, now(), row.id, row.version ?? 1],
+        sql: `UPDATE entries SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+        args: [...vals, now(), row.id, ver],
       });
       // changes() is the UPDATE's row count: log only if it applied.
       stmts.push({ sql: `INSERT INTO activity (actor, action, description, created_at, target) SELECT ?, 'updated', ?, ?, ? WHERE changes() > 0`, args: [actor, desc, now(), `entry:${row.id}`] });
+      if (relink) {
+        // Relink only if this update applied (the version moved on by one).
+        const applied = 'EXISTS (SELECT 1 FROM entries WHERE id = ? AND version = ?)';
+        stmts.push({ sql: `DELETE FROM entry_events WHERE entry_id = ? AND ${applied}`, args: [row.id, row.id, ver + 1] });
+        for (const ev of relink) stmts.push({ sql: `INSERT OR IGNORE INTO entry_events (entry_id, event_id, created_at) SELECT ?, ?, ? WHERE ${applied}`, args: [row.id, ev, now(), row.id, ver + 1] });
+      }
     } else {
       stmts.push(activityStmt(actor, 'updated', desc, `entry:${row.id}`));
     }
     stmts.push({ sql: `${ENTRY_SELECT} AND e.id = ?`, args: [row.id] });
+    stmts.push({ sql: ENTRY_LINKS_SQL, args: [row.id] });
     const out = await db.batch(stmts);
-    const fresh = out[out.length - 1][0];
+    const fresh = out[out.length - 2][0];
     if (!fresh) throw new HubError(404, 'entry not found');
-    if (sets.length && (fresh.version ?? 1) !== (row.version ?? 1) + 1) throw conflict('this entry', entryRow(fresh));
-    return { entry: entryRow(fresh) };
+    if ((sets.length || relink) && (fresh.version ?? 1) !== ver + 1) throw conflict('this entry', entryRow(fresh));
+    return { entry: setLinks(entryRow(fresh), 'eventIds', out[out.length - 1]) };
   },
 
   // Deleting moves the entry to the trash for TRASH_DAYS days; restore_entry
@@ -640,7 +759,8 @@ const hub = {
       },
     ]);
     if (!row) throw new HubError(404, 'no deleted entry with that id in the trash');
-    return { entry: entryRow(await db.get(`${ENTRY_SELECT} AND e.id = ?`, Number(id))) };
+    const [[fresh], links] = await db.batch([{ sql: `${ENTRY_SELECT} AND e.id = ?`, args: [Number(id)] }, { sql: ENTRY_LINKS_SQL, args: [Number(id)] }], 'read');
+    return { entry: setLinks(entryRow(fresh), 'eventIds', links) };
   },
 
   async createEvent(b) {
@@ -650,6 +770,9 @@ const hub = {
     if (!isAuthor(b.author)) throw bad(AUTHOR_HINT);
     const rep = eventRepeatInput(b, b.date);
     if (b.skipDate !== undefined) rep.skip_dates = JSON.stringify([b.skipDate]);
+    const entryIds = linkIds(b.entryIds, 'entryIds') || [];
+    await checkLinked('entries', entryIds);
+    const ts = now();
     const repeatText = rep.repeat ? `, repeating ${EhDates.describeRepeat(JSON.parse(rep.repeat), b.date)}` : '';
     const [[ev]] = await db.batch([
       {
@@ -661,8 +784,12 @@ const hub = {
         sql: `${ACTIVITY_SQL.replace('VALUES (?, ?, ?, ?, ?)', "SELECT ?, 'added', ?, ?, 'event:' || last_insert_rowid()")}`,
         args: [b.author, `added "${b.title}" to the calendar on ${b.date}${repeatText}`, now()],
       },
+      // The new event has the highest id: the batch is one transaction.
+      ...entryIds.map((en) => ({ sql: 'INSERT OR IGNORE INTO entry_events (entry_id, event_id, created_at) VALUES (?, (SELECT MAX(id) FROM events), ?)', args: [en, ts] })),
     ]);
-    return { event: eventRow(ev) };
+    const event = eventRow(ev);
+    if (entryIds.length) event.entryIds = entryIds;
+    return { event };
   },
 
   // One round trip: update (only the version that was read, if ifVersion was
@@ -688,27 +815,46 @@ const hub = {
       sets.push("skip_dates = json_insert(COALESCE(skip_dates, '[]'), '$[#]', ?)");
       vals.push(b.skipDate);
     }
-    if (!sets.length) throw bad('nothing to change: send any of title, date, endDate, time, location, note, repeat, skipDate, skipDates');
+    const relink = linkIds(b.entryIds, 'entryIds');
+    if (!sets.length && !relink) throw bad('nothing to change: send any of title, date, endDate, time, location, note, repeat, skipDate, skipDates, entryIds');
+    await checkLinked('entries', relink);
     const actor = isAuthor(b.author) ? b.author : null;
-    const onlySkip = b.skipDate !== undefined && sets.length === 1;
-    const [[ev]] = await db.batch([
+    const onlySkip = b.skipDate !== undefined && sets.length === 1 && !relink;
+    // e.g. linked "🌊 Busan trip" on the calendar to a dashboard entry
+    const onlyLink = relink && !sets.length
+      ? (relink.length ? ['linked', `to ${relink.length === 1 ? 'a dashboard entry' : `${relink.length} dashboard entries`}`] : ['unlinked', 'from the dashboard'])
+      : [null, null];
+    const ts = now();
+    const eid = Number(id);
+    // Relink only if this update applied: it stamped updated_at with ts.
+    const applied = 'EXISTS (SELECT 1 FROM events WHERE id = ? AND updated_at = ?)';
+    const out = await db.batch([
       {
-        sql: `UPDATE events SET ${sets.join(', ')}, version = version + 1, updated_at = ?
+        sql: `UPDATE events SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')}
           WHERE id = ? AND deleted_at IS NULL AND (? IS NULL OR version = ?) RETURNING *`,
-        args: [...vals, now(), Number(id), want, want],
+        args: [...vals, ts, eid, want, want],
       },
       {
         sql: `INSERT INTO activity (actor, action, description, created_at, target)
-          SELECT COALESCE(?, author), 'updated', COALESCE(? || ' of "' || title || '" on the calendar', 'updated "' || title || '" on the calendar (' || date || ')'), ?, 'event:' || id FROM events WHERE id = ? AND changes() > 0`,
-        args: [actor, onlySkip ? `left out ${b.skipDate}` : null, now(), Number(id)],
+          SELECT COALESCE(?, author), 'updated', CASE
+            WHEN ? IS NOT NULL THEN ? || ' of "' || title || '" on the calendar'
+            WHEN ? IS NOT NULL THEN ? || ' "' || title || '" on the calendar ' || ?
+            ELSE 'updated "' || title || '" on the calendar (' || date || ')' END, ?, 'event:' || id FROM events WHERE id = ? AND changes() > 0`,
+        args: [actor, onlySkip ? `left out ${b.skipDate}` : null, onlySkip ? `left out ${b.skipDate}` : null, onlyLink[0], onlyLink[0], onlyLink[1], ts, eid],
       },
+      ...(relink ? [
+        { sql: `DELETE FROM entry_events WHERE event_id = ? AND ${applied}`, args: [eid, eid, ts] },
+        ...relink.map((en) => ({ sql: `INSERT OR IGNORE INTO entry_events (entry_id, event_id, created_at) SELECT ?, ?, ? WHERE ${applied}`, args: [en, eid, ts, eid, ts] })),
+      ] : []),
+      { sql: EVENT_LINKS_SQL, args: [eid] },
     ]);
+    const [ev] = out[0];
     if (!ev) {
       const cur = await db.get(`${EVENT_SELECT} AND id = ?`, Number(id));
       if (cur && want !== null) throw conflict('this event', eventRow(cur));
       throw new HubError(404, 'event not found');
     }
-    return { event: eventRow(ev) };
+    return { event: setLinks(eventRow(ev), 'entryIds', out[out.length - 1]) };
   },
 
   async deleteEvent(id, author) {
@@ -727,16 +873,17 @@ const hub = {
 
   async restoreEvent(id, author) {
     const actor = isAuthor(author) ? author : null;
-    const [[row]] = await db.batch([
+    const [[row], , links] = await db.batch([
       { sql: 'UPDATE events SET deleted_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL RETURNING *', args: [now(), Number(id)] },
       {
         sql: `INSERT INTO activity (actor, action, description, created_at, target)
           SELECT COALESCE(?, author), 'restored', 'restored "' || title || '" to the calendar (' || date || ')', ?, 'event:' || id FROM events WHERE id = ? AND changes() > 0`,
         args: [actor, now(), Number(id)],
       },
+      { sql: EVENT_LINKS_SQL, args: [Number(id)] },
     ]);
     if (!row) throw new HubError(404, 'no deleted event with that id in the trash');
-    return { event: eventRow(row) };
+    return { event: setLinks(eventRow(row), 'entryIds', links) };
   },
 
   async trash() {
@@ -832,6 +979,102 @@ const hub = {
     return { ok: true };
   },
 
+  // --- monthly clear-out -----------------------------------------------------
+  // The question for this month, if there is one and it is this caller's to
+  // ask. Showing it is what claims it, so two users are never asked at once.
+  async housekeepingNotice(who, events = null) {
+    if (!canBeAsked(who)) return null;
+    const month = thisMonth();
+    const hk = await db.get('SELECT * FROM housekeeping WHERE month = ?', month);
+    if (hk && hk.decision) return null;
+    const me = asker(who);
+    const fresh = hk && hk.offered_to && hk.offered_at > new Date(Date.now() - OFFER_DAYS * 864e5).toISOString();
+    if (fresh && hk.offered_to !== me) return null; // another user is being asked
+    const cutoff = `${month}-01`;
+    const evs = events || (await db.all(`${EVENT_SELECT} ORDER BY date ASC, id ASC`)).map(eventRow);
+    const past = evs.filter((e) => isPast(e, cutoff));
+    if (!past.length) return null;
+    const notice = {
+      month,
+      cutoff,
+      pastEvents: past.map((e) => ({ id: e.id, title: e.title, date: e.date, endDate: e.endDate || null })),
+      ask: `New month. ${past.length === 1 ? '1 calendar event' : `${past.length} calendar events`} ended before ${cutoff}. `
+        + 'Ask your user, once, whether to clear them from the calendar to save space (they go to the 30-day trash first; their activity rows go when the trash empties). '
+        + 'Then record the answer with decide_monthly_cleanup (REST: POST /api/housekeeping) {clear: true or false}. Only you are being asked this month; the dashboard is never touched.',
+    };
+    if (fresh) return notice; // already ours: no write
+    const ts = now();
+    const [claimed] = (await db.batch([{
+      sql: `INSERT INTO housekeeping (month, offered_to, offered_at) VALUES (?, ?, ?)
+        ON CONFLICT(month) DO UPDATE SET offered_to = excluded.offered_to, offered_at = excluded.offered_at
+        WHERE housekeeping.decision IS NULL AND (housekeeping.offered_to IS NULL OR housekeeping.offered_to = excluded.offered_to OR housekeeping.offered_at < ?)
+        RETURNING offered_to`,
+      args: [month, me, ts, new Date(Date.now() - OFFER_DAYS * 864e5).toISOString()],
+    }]))[0];
+    if (!claimed || claimed.offered_to !== me) return null;
+    return notice;
+  },
+
+  // The first answer this month settles it for everyone.
+  async decideCleanup({ clear, author } = {}, who) {
+    if (typeof clear !== 'boolean') throw bad('send clear: true to clear the past events, or false to keep them');
+    const month = thisMonth();
+    const cutoff = `${month}-01`;
+    const by = who && who.type === 'agent' ? who.id : (isAuthor(author) ? author : 'hub-key');
+    const ts = now();
+    const ids = clear ? (await db.all(`${EVENT_SELECT} ORDER BY id`)).map(eventRow).filter((e) => isPast(e, cutoff)).map((e) => e.id) : [];
+    // Applies only if this call is the one that recorded the decision.
+    const mine = 'EXISTS (SELECT 1 FROM housekeeping WHERE month = ? AND decided_by = ? AND decided_at = ?)';
+    const out = await db.batch([
+      {
+        sql: `INSERT INTO housekeeping (month, decision, decided_by, decided_at, cleared) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(month) DO UPDATE SET decision = excluded.decision, decided_by = excluded.decided_by, decided_at = excluded.decided_at, cleared = excluded.cleared
+          WHERE housekeeping.decision IS NULL`,
+        args: [month, clear ? 'clear' : 'keep', by, ts, ids.length],
+      },
+      ...(ids.length ? [{
+        sql: `UPDATE events SET deleted_at = ?, version = version + 1 WHERE deleted_at IS NULL AND id IN (${ids.map(() => '?').join(', ')}) AND ${mine}`,
+        args: [ts, ...ids, month, by, ts],
+      }] : []),
+      {
+        sql: `INSERT INTO activity (actor, action, description, created_at, target) SELECT ?, ?, ?, ?, NULL WHERE ${mine}`,
+        args: [by, clear ? 'deleted' : 'updated', clear ? `cleared ${ids.length === 1 ? '1 past event' : `${ids.length} past events`} from the calendar (ended before ${cutoff}); they wait in the trash for ${TRASH_DAYS} days` : `kept the past calendar events for ${month}`, ts, month, by, ts],
+      },
+      { sql: 'SELECT * FROM housekeeping WHERE month = ?', args: [month] },
+    ]);
+    const hk = out[out.length - 1][0];
+    if (hk.decided_by !== by || hk.decided_at !== ts) {
+      throw Object.assign(new HubError(409, `already decided for ${month} by ${hk.decided_by}: ${hk.decision === 'clear' ? 'cleared' : 'kept'} the past events`), { current: { month, decision: hk.decision, decidedBy: hk.decided_by, decidedAt: hk.decided_at } });
+    }
+    return { month, decision: hk.decision, cleared: clear ? ids.length : 0, note: clear ? `In the trash for ${TRASH_DAYS} days: restore_event brings any back.` : 'Kept. You will be asked again next month.' };
+  },
+
+  // How much the hub holds, for a user who asks. Sizes are close estimates.
+  async storage() {
+    const [[entries], [events], [activity], [files], largest, [agents]] = await db.batch([
+      { sql: `SELECT COUNT(*) AS n, SUM(deleted_at IS NOT NULL) AS trash, COALESCE(SUM(LENGTH(COALESCE(body,'')) + LENGTH(COALESCE(items,'')) + LENGTH(COALESCE(chart_json,'')) + LENGTH(COALESCE(table_json,'')) + LENGTH(title) + 100), 0) AS bytes FROM entries` },
+      { sql: `SELECT COUNT(*) AS n, SUM(deleted_at IS NOT NULL) AS trash, COALESCE(SUM(LENGTH(title) + LENGTH(COALESCE(note,'')) + LENGTH(COALESCE(location,'')) + 100), 0) AS bytes FROM events` },
+      { sql: `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(description) + 80), 0) AS bytes FROM activity` },
+      { sql: `SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM files` },
+      { sql: `SELECT f.id, f.file_name, f.size, f.created_at, e.id AS entry_id, e.title, e.deleted_at FROM files f LEFT JOIN entries e ON e.file_id = f.id ORDER BY f.size DESC LIMIT 5` },
+      { sql: 'SELECT COUNT(*) AS n FROM agents' },
+    ], 'read');
+    const mb = (b) => Math.round((Number(b) / 1024 / 1024) * 100) / 100;
+    const total = Number(entries.bytes) + Number(events.bytes) + Number(activity.bytes) + Number(files.bytes);
+    return {
+      totalMB: mb(total),
+      byKind: {
+        files: { count: Number(files.n), MB: mb(files.bytes) },
+        entries: { count: Number(entries.n), inTrash: Number(entries.trash || 0), MB: mb(entries.bytes) },
+        events: { count: Number(events.n), inTrash: Number(events.trash || 0), MB: mb(events.bytes) },
+        activity: { count: Number(activity.n), MB: mb(activity.bytes) },
+        agents: { count: Number(agents.n) },
+      },
+      largestFiles: largest.map((f) => ({ fileId: f.id, fileName: f.file_name, MB: mb(f.size), addedAt: f.created_at, entryId: f.entry_id ?? null, entryTitle: f.title ?? null, inTrash: !!f.deleted_at })),
+      note: 'Estimates of stored content, not the database file size. Files take most of the space; deleting a file entry frees its bytes when the trash empties.',
+    };
+  },
+
   // --- housekeeping ---------------------------------------------------------
   // Empty the trash of anything older than TRASH_DAYS, drop file bytes no
   // entry or agent icon points at, and forget day-old idempotency keys.
@@ -843,6 +1086,11 @@ const hub = {
       { sql: `DELETE FROM files WHERE id NOT IN (SELECT file_id FROM entries WHERE file_id IS NOT NULL)
           AND id NOT IN (SELECT icon_file_id FROM agents WHERE icon_file_id IS NOT NULL)` },
       { sql: 'DELETE FROM idempotency WHERE created_at < ?', args: [new Date(Date.now() - 864e5).toISOString()] },
+      // Links whose entry or event was emptied out of the trash above.
+      { sql: 'DELETE FROM entry_events WHERE entry_id NOT IN (SELECT id FROM entries) OR event_id NOT IN (SELECT id FROM events)' },
+      // Activity about a calendar event that is gone for good (the dashboard's
+      // history is kept).
+      { sql: "DELETE FROM activity WHERE target LIKE 'event:%' AND CAST(SUBSTR(target, 7) AS INTEGER) NOT IN (SELECT id FROM events)" },
     ]);
   },
 };
@@ -964,6 +1212,8 @@ app.get('/api/overview', requireApiAuth, send(200, (req) => hub.overview(req.que
 app.get('/api/changes', requireApiAuth, send(200, (req) => hub.changes({ since: req.query.since, limit: req.query.limit, includeMine: req.query.includeMine }, req.who)));
 app.post('/api/changes/seen', requireApiAuth, send(200, (req) => hub.markChangesSeen((req.body || {}).cursor, req.who)));
 app.get('/api/trash', requireApiAuth, send(200, () => hub.trash()));
+app.get('/api/storage', requireApiAuth, send(200, () => hub.storage()));
+app.post('/api/housekeeping', requireApiKey, write(200, (req) => hub.decideCleanup(req.body || {}, req.who)));
 
 app.post('/api/entries', requireApiKey, write(201, (req) => hub.createEntry(asWho(req.who, req.body))));
 app.patch('/api/entries/:id', requireApiKey, write(200, (req) => hub.updateEntry(req.params.id, editBody(req))));
@@ -1017,6 +1267,103 @@ function fileHeaders(res, f) {
   // A restored or reset database can reuse file ids, so a long cache could show the wrong file.
   res.set('Cache-Control', 'private, no-cache');
 }
+
+// --- link previews ----------------------------------------------------------
+// A link entry's card can show the page's preview image and title, read from
+// its Open Graph tags. Only a link entry's own url is fetched (never an
+// arbitrary one), never an address on a private network, with a time and
+// size limit. Results are kept in memory for a day; nothing is stored.
+const dnsLookup = require('dns').promises.lookup;
+const PREVIEW_TTL = 24 * 60 * 60 * 1000;
+const PREVIEW_MAX_BYTES = 512 * 1024;
+const previewCache = new Map();
+const ALLOW_PRIVATE_PREVIEWS = process.env.LINK_PREVIEW_ALLOW_PRIVATE === '1'; // tests only
+function isPrivateAddress(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+  }
+  const v = ip.toLowerCase();
+  if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
+  return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith('ff');
+}
+async function safeUrl(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return null;
+  if (ALLOW_PRIVATE_PREVIEWS) return u;
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const addrs = net.isIP(host) ? [{ address: host }] : await dnsLookup(host, { all: true }).catch(() => []);
+  if (!addrs.length || addrs.some((x) => isPrivateAddress(x.address))) return null;
+  return u;
+}
+const decodeEntities = (t) => t.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|#39);/gi, (m, c) => {
+  const k = c.toLowerCase();
+  if (k[0] === '#') { const n = k[1] === 'x' ? parseInt(k.slice(2), 16) : Number(k.slice(1)); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m; }
+  return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[k] ?? m;
+});
+function readMeta(html) {
+  const meta = {};
+  for (const tag of html.match(/<meta\b[^>]*>/gi) || []) {
+    const attr = (n) => { const m = new RegExp(`\\b${n}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag); return m ? (m[2] ?? m[3] ?? m[4]) : null; };
+    const key = (attr('property') || attr('name') || '').toLowerCase();
+    const content = attr('content');
+    if (key && content != null && !(key in meta)) meta[key] = decodeEntities(content).trim();
+  }
+  const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html);
+  return { meta, title: title ? decodeEntities(title[1]).trim() : null };
+}
+async function fetchPreview(raw) {
+  let url = raw;
+  for (let hop = 0; hop < 5; hop++) {
+    const u = await safeUrl(url);
+    if (!u) return null;
+    const r = await fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; eh-two-eh link preview)', Accept: 'text/html,application/xhtml+xml' } });
+    if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { url = new URL(r.headers.get('location'), u).href; r.body?.cancel().catch(() => {}); continue; }
+    if (!r.ok || !/html/i.test(r.headers.get('content-type') || '')) { r.body?.cancel().catch(() => {}); return null; }
+    // Read only the start of the page: the tags are in the <head>.
+    const reader = r.body.getReader();
+    let html = '', bytes = 0;
+    const dec = new TextDecoder();
+    while (bytes < PREVIEW_MAX_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      html += dec.decode(value, { stream: true });
+      if (/<\/head>/i.test(html)) break;
+    }
+    reader.cancel().catch(() => {});
+    const { meta, title } = readMeta(html);
+    const pick = (...ks) => { for (const k of ks) if (meta[k]) return meta[k]; return null; };
+    let image = pick('og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src');
+    try { image = image ? new URL(image, u).href : null; } catch { image = null; }
+    if (image && !/^https?:/i.test(image)) image = null;
+    const out = {
+      url: u.href,
+      title: (pick('og:title', 'twitter:title') || title || '').slice(0, 300) || null,
+      description: (pick('og:description', 'twitter:description', 'description') || '').slice(0, 500) || null,
+      siteName: (pick('og:site_name') || u.hostname.replace(/^www\./, '')).slice(0, 100),
+      image,
+    };
+    return out.image || out.title ? out : null;
+  }
+  return null;
+}
+app.get('/api/entries/:id/preview', requireApiAuth, ah(async (req, res) => {
+  const row = await db.get(`${ENTRY_SELECT} AND e.id = ?`, Number(req.params.id));
+  if (!row || !row.url) throw new HubError(404, 'no link entry with that id');
+  const hit = previewCache.get(row.url);
+  let preview;
+  if (hit && Date.now() - hit.at < PREVIEW_TTL) preview = hit.preview;
+  else {
+    preview = await fetchPreview(row.url).catch(() => null);
+    if (previewCache.size > 500) previewCache.delete(previewCache.keys().next().value);
+    previewCache.set(row.url, { at: Date.now(), preview });
+  }
+  res.set('Cache-Control', 'private, max-age=3600');
+  res.json({ preview });
+}));
 
 app.get('/api/files/:id', requireApiAuth, ah(async (req, res) => {
   const f = await hub.getFile(req.params.id);
