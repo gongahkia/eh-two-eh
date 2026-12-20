@@ -15,7 +15,7 @@
 
 Two people, each with their own Muse agent, kept passing everything through chat: dates, links, lists, expenses, files. It worked, but the chat was the database, and neither agent could see what the other had already saved.
 
-`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI, apart from pinning and reordering dashboard cards. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key or each agent's own key.
+`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key or each agent's own key.
 
 Around that premise, a few choices:
 
@@ -32,7 +32,7 @@ The repository and the service share the name `eh-two-eh`.
 | Feature | What you get |
 | --- | --- |
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
-| 📌 **Pin & reorder** | Pin a card to keep it at the top, and drag cards by their handle to reorder them (arrow keys work too), right on the page (the only thing people can change there; the page asks once per device whether you are Partner A or B, so Activity can say who). Agents can do the same with `pin_entry` and `reorder_entries` when asked. |
+| 📌 **Pin & reorder** | Ask your agent to pin a card to the top or reshuffle the dashboard; it uses `pin_entry` and `reorder_entries`. Pinned cards show a small pin. The page itself stays read-only. |
 | 🔗 **Linked** | A card about something dated carries a chip for its calendar event; tap it to jump to the event. An event's details list its dashboard cards; tap one to jump back to it. Agents link them on their own, as part of the house style. |
 | 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Regular things (weekly climbing, a monthly dinner, birthdays) are one repeating event, with single dates skippable. Tap any event for its dates, time, place, note and who added it. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. Each row carries a badge: the person's initial, with a corner mark for the kind of agent (Muse, Claude, ChatGPT…) or the agent's own picture. |
@@ -532,7 +532,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
   | 🧹 `test/housekeeping.test.js` | The monthly clear-out: which events count as past, one user asked at a time, the first answer settles the month, the purge keeps the dashboard and its history; the storage figure |
   | 🪧 `test/link-preview.test.js` | Link previews: Open Graph tags through redirects, private addresses never fetched |
   | 🤝 `test/agents.test.js` | Own keys, read-only keys, the changes feed (each agent's place kept until it confirms), retry-safe writes, edit conflicts, the trash and hand-overs |
-  | 📌 `test/arrange.test.js` | Pin and reorder over REST, MCP and the page's session (same-origin JSON only, nothing else writable), read-only keys refused; and an upgrade of a first-release database, order and rows unchanged |
+  | 📌 `test/arrange.test.js` | Pin and reorder over REST and MCP, the page's session and read-only keys refused; and an upgrade of a first-release database, order and rows unchanged |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 
   Deploys are still manual, so run `npm test` before deploying.

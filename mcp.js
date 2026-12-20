@@ -39,8 +39,8 @@ Until you do, the same changes come back, so nothing is missed if a conversation
 - Retrying a create after a timeout? Send the same idempotencyKey and you won't save it twice. \
 Editing something another agent may also edit? Send ifVersion so you never overwrite their change.
 - Deletes go to a 30-day trash (get_trash, restore_entry, restore_event).
-- Entries come back in dashboard order: pinned first. Pin (pin_entry) or reorder (reorder_entries) only when your user asks; \
-the people can also pin and move cards on the page.
+- Entries come back in dashboard order: pinned first. Pin (pin_entry) or reorder (reorder_entries) only when your user asks: \
+the people can't change the page themselves, so they ask you.
 - Monthly clear-out: when get_overview or get_changes carries housekeeping, ask your user once whether to clear the calendar events \
 that ended before this month, then call decide_monthly_cleanup with their answer. Only one user is asked each month: if you see it, it is yours to ask. \
 Never clear without asking. get_storage shows how much space the hub uses, if your user asks.

@@ -413,7 +413,7 @@ function llmsTxt(server) {
 - No silent overwrites: every entry and event has a \`version\`. Send it back as \`ifVersion\` (or an \`If-Match: "3"\` header) on PATCH; if someone changed it since, you get 409 with \`current\`, the item as it is now. Look, then try again.
 - Retry-safe creates: send an \`Idempotency-Key\` header (or \`idempotencyKey\` in the body). A retry with the same key returns the first result instead of saving twice.
 - Monthly clear-out: when \`GET /api/overview\` or \`GET /api/changes\` carries \`housekeeping\`, ask your user once whether to clear the calendar events that ended before this month, then \`POST /api/housekeeping\` {"clear": true | false}. Only one user is asked each month: if you see it, it is yours to ask. Never clear without asking. \`GET /api/storage\` shows how much space the hub uses.
-- Order: entries come back in dashboard order, pinned first. Pin (\`POST /api/entries/{id}/pin\`) or reorder (\`POST /api/entries/order\`) only when your user asks; the people can also pin and move cards on the page.
+- Order: entries come back in dashboard order, pinned first. Pin (\`POST /api/entries/{id}/pin\`) or reorder (\`POST /api/entries/order\`) only when your user asks: the people can't change the page themselves, so they ask you.
 - Undo: deletes go to a 30-day trash. \`GET /api/trash\`, then \`POST /api/entries/{id}/restore\` or \`/api/events/{id}/restore\`.
 
 ## House style

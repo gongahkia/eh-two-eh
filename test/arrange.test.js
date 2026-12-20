@@ -1,4 +1,4 @@
-// Pin and reorder on the dashboard: over REST, MCP and the browser session,
+// Pin and reorder on the dashboard: agents only (REST and MCP); the page stays read-only;
 // and an existing database keeping its data and its order after the upgrade.
 'use strict';
 
@@ -72,29 +72,14 @@ test('a read-only agent key cannot pin or reorder', async () => {
   assert.equal((await api('POST', '/api/entries/order', { ids: [e.id] }, { key: apiKey })).status, 403);
 });
 
-test('the page can pin and reorder, but nothing else, and only same-origin JSON', async () => {
+test('the page stays read-only: its session cannot pin or reorder', async () => {
   const cookie = await login();
   const e = await add('G');
-  const as = (body, headers = {}) => ({ key: null, headers: { Cookie: cookie, ...headers } });
-  let r = await api('POST', `/api/entries/${e.id}/pin`, { pinned: true, author: 'partner-b' }, as());
-  assert.equal(r.status, 200, r.text);
-  assert.equal((await api('GET', '/api/activity')).body.activity[0].actor, 'partner-b');
-  assert.equal((await api('POST', `/api/entries/${e.id}/pin`, { pinned: false }, as())).status, 400, 'the page must say which person');
-  assert.equal((await api('POST', `/api/entries/${e.id}/pin`, { pinned: false, author: 'partner-a-muse' }, as())).status, 400);
-  r = await api('POST', '/api/entries/order', { ids: [e.id], author: 'partner-a' }, as({ Origin: server.base }));
-  assert.equal(r.status, 200, r.text);
-  // fetch drops a forged Origin header, so send it with plain http
-  const cross = await new Promise((resolve, reject) => {
-    const body = JSON.stringify({ ids: [e.id], author: 'partner-a' });
-    const req = require('node:http').request(`${server.base}/api/entries/order`, { method: 'POST', headers: { Cookie: cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); resolve(res.statusCode); });
-    req.on('error', reject);
-    req.end(body);
-  });
-  assert.equal(cross, 403);
-  const form = await fetch(`${server.base}/api/entries/order`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'ids=1&author=partner-a' });
-  assert.equal(form.status, 415);
-  assert.equal((await api('POST', '/api/entries', { type: 'note', title: 'x', author: 'partner-a' }, as())).status, 401, 'other writes still need a key');
-  assert.equal((await api('PATCH', `/api/entries/${e.id}`, { title: 'x', author: 'partner-a' }, as())).status, 401);
+  const as = { key: null, headers: { Cookie: cookie } };
+  assert.equal((await api('GET', '/api/dashboard', undefined, as)).status, 200, 'the page can still read');
+  assert.equal((await api('POST', `/api/entries/${e.id}/pin`, { pinned: true, author: 'partner-b' }, as)).status, 401);
+  assert.equal((await api('POST', '/api/entries/order', { ids: [e.id], author: 'partner-a' }, as)).status, 401);
+  assert.equal((await api('GET', '/api/dashboard')).body.entries.find((x) => x.id === e.id).pinned, undefined);
 });
 
 test('MCP pin_entry and reorder_entries', async () => {

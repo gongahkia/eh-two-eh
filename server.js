@@ -275,25 +275,6 @@ function requireApiAuth(req, res, next) {
   if (req.who) return next();
   return res.status(401).json({ error: 'unauthorized' });
 }
-// Pin and reorder: a key that may write, or the browser session. These two
-// are the only writes the page can make. Session writes must be JSON from the
-// page's own origin, so another site can't make them with the cookie.
-function requireArrange(req, res, next) {
-  const k = principalForKey(bearer(req));
-  if (k) {
-    if (!k.canWrite) return res.status(403).json({ error: 'this key is read-only' });
-    req.who = k;
-    return next();
-  }
-  if (!hasSession(req)) return res.status(401).json({ error: 'unauthorized' });
-  if (!req.is('application/json')) return res.status(415).json({ error: 'send JSON' });
-  const origin = req.get('Origin');
-  let sameHost = true;
-  if (origin) { try { sameHost = new URL(origin).host === req.get('host'); } catch { sameHost = false; } }
-  if (!sameHost) return res.status(403).json({ error: 'cross-origin request refused' });
-  req.who = { type: 'human', id: null, canWrite: true };
-  return next();
-}
 // Writes need a key that may write.
 function requireApiKey(req, res, next) {
   req.who = principalForKey(bearer(req));
@@ -1269,13 +1250,7 @@ function editBody(req) {
   if (m && b.ifVersion === undefined) b.ifVersion = Number(m[1]);
   return b;
 }
-// Who is pinning or reordering: the agent, the hub key's author, or on the
-// page the person who picked partner-a or partner-b.
-function arranger(req) {
-  const author = req.body?.author;
-  if (req.who.type === 'human' && !PAYERS.includes(author)) throw bad('author must be partner-a or partner-b');
-  return asWho(req.who, { author }).author;
-}
+const arranger = (req) => asWho(req.who, { author: req.body?.author }).author;
 const deleter = (req) => asWho(req.who, { author: req.body?.author ?? req.query.author }).author;
 
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'eh-two-eh' }));
@@ -1290,8 +1265,8 @@ app.get('/api/storage', requireApiAuth, send(200, () => hub.storage()));
 app.post('/api/housekeeping', requireApiKey, write(200, (req) => hub.decideCleanup(req.body || {}, req.who)));
 
 app.post('/api/entries', requireApiKey, write(201, (req) => hub.createEntry(asWho(req.who, req.body))));
-app.post('/api/entries/order', requireArrange, write(200, (req) => hub.reorderEntries(req.body?.ids, arranger(req))));
-app.post('/api/entries/:id/pin', requireArrange, write(200, (req) => hub.pinEntry(req.params.id, req.body?.pinned, arranger(req))));
+app.post('/api/entries/order', requireApiKey, write(200, (req) => hub.reorderEntries(req.body?.ids, arranger(req))));
+app.post('/api/entries/:id/pin', requireApiKey, write(200, (req) => hub.pinEntry(req.params.id, req.body?.pinned, arranger(req))));
 app.patch('/api/entries/:id', requireApiKey, write(200, (req) => hub.updateEntry(req.params.id, editBody(req))));
 app.delete('/api/entries/:id', requireApiKey, write(200, (req) => hub.deleteEntry(req.params.id, deleter(req))));
 app.post('/api/entries/:id/restore', requireApiKey, write(200, (req) => hub.restoreEntry(req.params.id, deleter(req))));
