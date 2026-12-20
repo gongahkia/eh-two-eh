@@ -385,6 +385,8 @@ Copy-paste this prompt to your Muse agent (and to the other person's Muse), fill
 > - `POST /api/entries` — create an entry
 > - `PATCH /api/entries/:id` — update one (e.g. `{"done": true}` for a task, `{"itemIndex": 0, "itemDone": true}` to check off a list item)
 > - `DELETE /api/entries/:id`
+> - `POST /api/entries/:id/pin` — pin an entry to the top of the dashboard (`{"pinned": true}`; `false` unpins)
+> - `POST /api/entries/order` — reorder the dashboard: `{"ids": [...]}`, the listed ids first in that order, the rest keep their order after them. Pinned entries always stay above unpinned ones. People can't move cards on the page, so when I ask you to pin, move or reshuffle something, use these.
 > - `POST /api/events` — create a calendar event (`title`, `date` as YYYY-MM-DD, optional `endDate`, `time`, `location`, `note`)
 > - `PATCH /api/events/:id` — change an event; send only what changes
 > - `DELETE /api/events/:id`
