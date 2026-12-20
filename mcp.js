@@ -39,6 +39,8 @@ Until you do, the same changes come back, so nothing is missed if a conversation
 - Retrying a create after a timeout? Send the same idempotencyKey and you won't save it twice. \
 Editing something another agent may also edit? Send ifVersion so you never overwrite their change.
 - Deletes go to a 30-day trash (get_trash, restore_entry, restore_event).
+- Entries come back in dashboard order: pinned first. Pin (pin_entry) or reorder (reorder_entries) only when your user asks; \
+the people can also pin and move cards on the page.
 - Monthly clear-out: when get_overview or get_changes carries housekeeping, ask your user once whether to clear the calendar events \
 that ended before this month, then call decide_monthly_cleanup with their answer. Only one user is asked each month: if you see it, it is yours to ask. \
 Never clear without asking. get_storage shows how much space the hub uses, if your user asks.
@@ -141,7 +143,7 @@ function buildTools(hub) {
       description: `Add a dashboard entry; fill only the fields its type uses. House style: ${GUIDE_SHORT}`,
       inputSchema: {
         type: 'object',
-        properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, eventIds, event: newEvent, assignedTo, author, idempotencyKey },
+        properties: { type: { type: 'string', enum: writeTypes }, ...entryFields, eventIds, event: newEvent, assignedTo, pinned: { type: 'boolean', description: 'Optional: pin it to the top of the dashboard. Only when your user asks.' }, author, idempotencyKey },
         required: ['type', 'title'],
       },
       annotations: WRITE,
@@ -172,6 +174,23 @@ function buildTools(hub) {
       inputSchema: { type: 'object', properties: { id, author }, required: ['id'] },
       annotations: DELETE,
       run: (a) => hub.deleteEntry(a.id, a.author),
+    },
+    pin_entry: {
+      description: 'Pin a dashboard entry to the top, or unpin it (pinned: false). Pinned entries come first, in their own order. Only when your user asks.',
+      inputSchema: { type: 'object', properties: { id, pinned: { type: 'boolean' }, author }, required: ['id', 'pinned'] },
+      annotations: { ...WRITE, idempotentHint: true },
+      run: (a) => hub.pinEntry(a.id, a.pinned, a.author),
+    },
+    reorder_entries: {
+      description: 'Reorder the dashboard: the ids you list go first, in that order; every other entry keeps its order after them. '
+        + 'Pinned entries always stay above unpinned ones. Send every id (from get_dashboard) to set the whole order. Only when your user asks.',
+      inputSchema: {
+        type: 'object',
+        properties: { ids: { type: 'array', items: { type: 'integer' }, description: 'Entry ids in the order they should appear.' }, author },
+        required: ['ids'],
+      },
+      annotations: { ...WRITE, idempotentHint: true },
+      run: (a) => hub.reorderEntries(a.ids, a.author),
     },
     add_event: {
       description: 'Add a calendar event. Start the title with one emoji that fits, e.g. "✈️ Fly to Seoul". A multi-day trip is one event with endDate. '

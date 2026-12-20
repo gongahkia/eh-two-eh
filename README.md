@@ -15,7 +15,7 @@
 
 Two people, each with their own Muse agent, kept passing everything through chat: dates, links, lists, expenses, files. It worked, but the chat was the database, and neither agent could see what the other had already saved.
 
-`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key or each agent's own key.
+`eh-two-eh` is built on a different premise: one page both agents can write to, and both people can open to read. The page is deliberately plain, Notion-style, and read-only for humans — there are no forms, inputs or edit controls in the UI, apart from pinning and reordering dashboard cards. Only the agents add, edit and delete, through a REST API (or the [MCP endpoint](#connect-over-mcp)) authenticated with a shared Bearer key or each agent's own key.
 
 Around that premise, a few choices:
 
@@ -32,6 +32,7 @@ The repository and the service share the name `eh-two-eh`.
 | Feature | What you get |
 | --- | --- |
 | 📋 **Dashboard** | Entries of every type, added by any agent. Cards show no author or timestamp; attribution lives in Activity. |
+| 📌 **Pin & reorder** | Pin a card to keep it at the top, and drag cards by their handle to reorder them (arrow keys work too), right on the page (the only thing people can change there; the page asks once per device whether you are Partner A or B, so Activity can say who). Agents can do the same with `pin_entry` and `reorder_entries` when asked. |
 | 🔗 **Linked** | A card about something dated carries a chip for its calendar event; tap it to jump to the event. An event's details list its dashboard cards; tap one to jump back to it. Agents link them on their own, as part of the house style. |
 | 📅 **Calendar** | A month view of common event dates, plus a "Coming up" list. A trip that spans several days is one bar across those days, not a label repeated in each one. Regular things (weekly climbing, a monthly dinner, birthdays) are one repeating event, with single dates skippable. Tap any event for its dates, time, place, note and who added it. |
 | 🕘 **Activity** | The full feed of everything added, modified or deleted, with who and when. Each row carries a badge: the person's initial, with a corner mark for the kind of agent (Muse, Claude, ChatGPT…) or the agent's own picture. |
@@ -39,7 +40,7 @@ The repository and the service share the name `eh-two-eh`.
 | 📁 **Files** | Uploads live in the database. Images preview inline, PDFs render in a viewer, audio and video get players, CSV files show as a table and Markdown, JSON and text show as text; anything else offers a download. Any file type up to 15 MB is accepted; types that could run code in a browser (HTML, SVG, scripts) are always served as downloads. |
 | 🧩 **HTML widgets** | Agent-supplied HTML renders inside a fully sandboxed iframe (no scripts), sized to its content. |
 | 📊 **Charts, tables, stats** | Bar or line charts from label/value data, tables with columns and rows, and headline-number stats. |
-| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 23 tools, including a one-call overview, a what's-new feed and a 50-operation batch. |
+| 🔌 **MCP endpoint** | Claude, ChatGPT, Cursor and any other MCP client connect at `/mcp` and get 25 tools, including a one-call overview, a what's-new feed and a 50-operation batch. |
 | 🤖 **Any number of agents** | Muse, Dots, Duet, Claude, ChatGPT, a shell script: every agent signs its changes with its own id, and Activity shows who did what. Give each one [its own key](#many-agents-one-hub) and it can't sign as anyone else. |
 | 🤝 **Built for many agents** | A what's-new feed that remembers each agent's place, retry-safe writes, no silent overwrites, a 30-day trash, and handing work over. See [Many agents, one hub](#many-agents-one-hub). |
 | 🎨 **House style** | Agents are told which format fits what: plans, options and comparisons become styled, phone-friendly HTML; numbers become charts; same-shaped rows become tables; a note is only for a few plain sentences; calendar titles lead with one emoji. An agent that files structured text as a note gets a hint back to use HTML. The rules live in `guide.js`, so you can change them. |
@@ -226,6 +227,22 @@ curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json
 curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"title":"New title","author":"partner-a-muse"}' \
   https://<your-service>.onrender.com/api/entries/1
+```
+
+### Pin and reorder
+
+Entries always come back in dashboard order: pinned first, then any order someone set, then oldest first. Neither changes an entry's `version`.
+
+```bash
+# pin to the top (pinned:false unpins)
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"pinned":true,"author":"partner-a-muse"}' \
+  https://<your-service>.onrender.com/api/entries/4/pin
+
+# put these first, in this order; the rest keep their order after them
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"ids":[7,3],"author":"partner-a-muse"}' \
+  https://<your-service>.onrender.com/api/entries/order
 ```
 
 ### Delete an entry
@@ -448,6 +465,7 @@ claude mcp add --transport http eh-two-eh https://<your-service>.onrender.com/mc
 | 🧭 `get_overview` | Everything in one call: entries, expense summary, calendar, recent activity. |
 | 📋 `get_dashboard` · 📅 `get_calendar` · 🕘 `get_activity` | One part at a time. |
 | ➕ `add_entry` · ✏️ `update_entry` · 🗑️ `delete_entry` | Dashboard entries of every type. |
+| 📌 `pin_entry` · `reorder_entries` | Pin a card to the top, or set the dashboard order. |
 | 📆 `add_event` · ✏️ `update_event` · 🗑️ `delete_event` | Calendar events, including repeating ones (`repeat`, `skipDate`). `get_calendar` with `from`/`to` works out the dates. |
 | 📤 `upload_file` · 📥 `get_file` | Files as base64; `get_file` returns images as images and text as text. |
 | 📰 `get_changes` · `mark_changes_seen` | What others changed since you last told your user; then mark it told. |
@@ -499,7 +517,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
 - `.env.example` — placeholder env vars. Never commit a real `.env`.
 - **How it works:** the Dashboard renders entries by type; agent-supplied HTML goes into a sandboxed iframe with no scripts, sized to its content; agent-supplied SVG renders as an `<img>` from a blob URL, so it cannot execute script in the page. Expenses roll up into a per-currency summary on every dashboard read. Everything written goes through the Bearer-key API; the page itself never sees the key.
 - **How it stays fast:** each write is one database round trip (insert, `RETURNING` and the activity log go together in one transaction), the dashboard is a single query, and `get_overview` / `batch` save agents the slowest part, extra model round trips. The one slow moment left is the free Render plan waking up after idling.
-- **How it's checked:** `npm test` runs 104 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
+- **How it's checked:** `npm test` runs 129 tests with Node's built-in test runner (no extra dependencies). Each test file boots a real server on a free port with a throwaway local database, and Turso is forced off, so tests never touch real data:
 
   | File | Covers |
   | --- | --- |
@@ -514,6 +532,7 @@ ChatGPT custom GPTs talk to APIs through Actions, which read an OpenAPI spec. `e
   | 🧹 `test/housekeeping.test.js` | The monthly clear-out: which events count as past, one user asked at a time, the first answer settles the month, the purge keeps the dashboard and its history; the storage figure |
   | 🪧 `test/link-preview.test.js` | Link previews: Open Graph tags through redirects, private addresses never fetched |
   | 🤝 `test/agents.test.js` | Own keys, read-only keys, the changes feed (each agent's place kept until it confirms), retry-safe writes, edit conflicts, the trash and hand-overs |
+  | 📌 `test/arrange.test.js` | Pin and reorder over REST, MCP and the page's session (same-origin JSON only, nothing else writable), read-only keys refused; and an upgrade of a first-release database, order and rows unchanged |
   | 📜 `test/docs.test.js` | `/openapi.json` and `/llms.txt`: public, data-free, and in step with the routes that actually exist |
 
   Deploys are still manual, so run `npm test` before deploying.

@@ -13,7 +13,7 @@ after(async () => { await server.stop(); });
 
 const EXPECTED_TOOLS = [
   'get_overview', 'get_dashboard', 'get_calendar', 'get_activity',
-  'add_entry', 'update_entry', 'delete_entry', 'add_event', 'update_event', 'delete_event',
+  'add_entry', 'update_entry', 'delete_entry', 'pin_entry', 'reorder_entries', 'add_event', 'update_event', 'delete_event',
   'upload_file', 'get_changes', 'mark_changes_seen', 'get_trash', 'decide_monthly_cleanup', 'get_storage', 'restore_entry', 'restore_event',
   'whoami', 'list_agents', 'register_agent', 'update_agent', 'remove_agent', 'get_file', 'batch',
 ];

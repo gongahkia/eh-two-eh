@@ -189,6 +189,8 @@ const MIGRATIONS = [
   ['events', 'repeat', 'TEXT'],
   ['events', 'skip_dates', 'TEXT'],
   ['activity', 'target', 'TEXT'],
+  ['entries', 'pinned', 'INTEGER NOT NULL DEFAULT 0'], // pinned cards come first
+  ['entries', 'position', 'REAL'], // set by reorder; NULL keeps the old id order
 ];
 async function migrate() {
   for (const [table, col, def] of MIGRATIONS) {
@@ -273,6 +275,25 @@ function requireApiAuth(req, res, next) {
   if (req.who) return next();
   return res.status(401).json({ error: 'unauthorized' });
 }
+// Pin and reorder: a key that may write, or the browser session. These two
+// are the only writes the page can make. Session writes must be JSON from the
+// page's own origin, so another site can't make them with the cookie.
+function requireArrange(req, res, next) {
+  const k = principalForKey(bearer(req));
+  if (k) {
+    if (!k.canWrite) return res.status(403).json({ error: 'this key is read-only' });
+    req.who = k;
+    return next();
+  }
+  if (!hasSession(req)) return res.status(401).json({ error: 'unauthorized' });
+  if (!req.is('application/json')) return res.status(415).json({ error: 'send JSON' });
+  const origin = req.get('Origin');
+  let sameHost = true;
+  if (origin) { try { sameHost = new URL(origin).host === req.get('host'); } catch { sameHost = false; } }
+  if (!sameHost) return res.status(403).json({ error: 'cross-origin request refused' });
+  req.who = { type: 'human', id: null, canWrite: true };
+  return next();
+}
 // Writes need a key that may write.
 function requireApiKey(req, res, next) {
   req.who = principalForKey(bearer(req));
@@ -314,6 +335,10 @@ const activityStmt = (actor, action, description, target = null) => ({ sql: ACTI
 const ENTRY_FROM = `SELECT e.*, f.file_name AS f_name, f.mime_type AS f_mime, f.size AS f_size
   FROM entries e LEFT JOIN files f ON f.id = e.file_id`;
 const ENTRY_SELECT = `${ENTRY_FROM} WHERE e.deleted_at IS NULL`;
+// Dashboard order: pinned first, then any order set by reorder, then oldest
+// first. Never reordered = every position NULL = plain id order, as before.
+const ENTRY_ORDER = 'ORDER BY e.pinned DESC, e.position IS NULL, e.position, e.id';
+const MAX_ORDER = 1000;
 const EVENT_SELECT = 'SELECT * FROM events WHERE deleted_at IS NULL';
 // Links between live entries and live events. A link to something in the
 // trash is hidden, and comes back when it is restored.
@@ -368,6 +393,7 @@ function entryRow(r) {
     e.file = { id: r.file_id, fileName: r.f_name, mimeType: r.f_mime, size: r.f_size, url: `/api/files/${r.file_id}` };
   }
   if (r.assigned_to != null) e.assignedTo = r.assigned_to;
+  if (r.pinned) e.pinned = true; // only when pinned, so other entries look as they always have
   e.version = r.version ?? 1;
   if (r.updated_at != null) e.updatedAt = r.updated_at;
   if (r.deleted_at != null) e.deletedAt = r.deleted_at;
@@ -464,6 +490,7 @@ function validateEntryInput(b, isCreate) {
     if (!isAuthor(b.author)) return AUTHOR_HINT;
   }
   if (b.author !== undefined && !isAuthor(b.author)) return AUTHOR_HINT;
+  if (b.pinned !== undefined && typeof b.pinned !== 'boolean') return 'pinned must be true or false';
   if (b.assignedTo !== undefined && b.assignedTo !== null && b.assignedTo !== '' && !isAuthor(b.assignedTo)) return 'assignedTo must be a person or agent id, e.g. partner-b or partner-b-muse';
   if (b.type === 'expense') {
     if (typeof b.amount !== 'number' || !(b.amount > 0)) return 'expense amount must be a number > 0';
@@ -514,7 +541,7 @@ const hub = {
   AUTHOR_HINT,
 
   async dashboard() {
-    const [rows, links] = await db.batch([{ sql: `${ENTRY_SELECT} ORDER BY e.id ASC` }, { sql: LINKS_SQL }], 'read');
+    const [rows, links] = await db.batch([{ sql: `${ENTRY_SELECT} ${ENTRY_ORDER}` }, { sql: LINKS_SQL }], 'read');
     const entries = rows.map(entryRow);
     withLinks(entries, [], links);
     return { entries, expenseSummary: expenseSummary(entries) };
@@ -549,7 +576,7 @@ const hub = {
   async overview(activityLimit = 20, who = null) {
     const n = Math.max(1, Math.min(500, Number(activityLimit) || 20));
     const [entryRows, eventRows, actRows, [top], links] = await db.batch([
-      { sql: `${ENTRY_SELECT} ORDER BY e.id ASC` },
+      { sql: `${ENTRY_SELECT} ${ENTRY_ORDER}` },
       { sql: `${EVENT_SELECT} ORDER BY date ASC, id ASC` },
       { sql: 'SELECT * FROM activity ORDER BY id DESC LIMIT ?', args: [n] },
       { sql: 'SELECT COALESCE(MAX(id), 0) AS id FROM activity' },
@@ -642,12 +669,12 @@ const hub = {
     const [[row]] = await db.batch([
       {
         sql: `INSERT INTO entries
-          (type, title, author, created_at, body, url, items, done, amount, currency, paid_by, chart_json, table_json, assigned_to)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          (type, title, author, created_at, body, url, items, done, amount, currency, paid_by, chart_json, table_json, assigned_to, pinned)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         args: [b.type, b.title, b.author, now(),
           b.body ?? null, b.url ?? null, items ? JSON.stringify(items) : null,
           b.done ? 1 : 0, b.amount ?? null, b.currency ?? null, b.paidBy ?? null,
-          b.chart ? JSON.stringify(b.chart) : null, b.table ? JSON.stringify(b.table) : null, b.assignedTo || null],
+          b.chart ? JSON.stringify(b.chart) : null, b.table ? JSON.stringify(b.table) : null, b.assignedTo || null, b.pinned ? 1 : 0],
       },
       {
         sql: `${ACTIVITY_SQL.replace('VALUES (?, ?, ?, ?, ?)', "SELECT ?, 'added', ?, ?, 'entry:' || last_insert_rowid()")}`,
@@ -746,6 +773,46 @@ const hub = {
     ]);
     if (!gone.length) throw new HubError(404, 'entry not found');
     return { ok: true };
+  },
+
+  // Pin or unpin a card. Arrangement, not content: the version is left alone,
+  // so it never makes another agent's edit conflict.
+  async pinEntry(id, pinned, author) {
+    if (typeof pinned !== 'boolean') throw bad('pinned must be true or false');
+    if (!isAuthor(author)) throw bad(AUTHOR_HINT);
+    const p = pinned ? 1 : 0;
+    const [, , [row], links] = await db.batch([
+      { sql: 'UPDATE entries SET pinned = ? WHERE id = ? AND deleted_at IS NULL AND pinned != ?', args: [p, Number(id), p] },
+      {
+        sql: `INSERT INTO activity (actor, action, description, created_at, target)
+          SELECT ?, 'updated', ? || ' "' || title || '"', ?, 'entry:' || id FROM entries WHERE id = ? AND changes() > 0`,
+        args: [author, pinned ? 'pinned' : 'unpinned', now(), Number(id)],
+      },
+      { sql: `${ENTRY_SELECT} AND e.id = ?`, args: [Number(id)] },
+      { sql: ENTRY_LINKS_SQL, args: [Number(id)] },
+    ]);
+    if (!row) throw new HubError(404, 'entry not found');
+    return { entry: setLinks(entryRow(row), 'eventIds', links) };
+  },
+
+  // Put the listed entries first, in that order; the rest keep their order
+  // behind them. Pinned cards still come before unpinned ones. Versions are
+  // left alone (see pinEntry).
+  async reorderEntries(ids, author) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_ORDER || ids.some((x) => !Number.isInteger(Number(x)) || Number(x) < 1)) {
+      throw bad(`ids must be a non-empty list of dashboard entry ids (at most ${MAX_ORDER}), in the order they should appear`);
+    }
+    if (!isAuthor(author)) throw bad(AUTHOR_HINT);
+    const want = [...new Set(ids.map(Number))];
+    await checkLinked('entries', want);
+    const rows = await db.all(`SELECT e.id FROM entries e WHERE e.deleted_at IS NULL ${ENTRY_ORDER}`);
+    const order = [...want, ...rows.map((r) => Number(r.id)).filter((i) => !want.includes(i))];
+    await db.batch([
+      ...order.map((eid, i) => ({ sql: 'UPDATE entries SET position = ? WHERE id = ?', args: [i + 1, eid] })),
+      activityStmt(author, 'updated', 'reordered the dashboard'),
+    ]);
+    const after = await db.all(`SELECT e.id FROM entries e WHERE e.deleted_at IS NULL ${ENTRY_ORDER}`);
+    return { order: after.map((r) => Number(r.id)) };
   },
 
   async restoreEntry(id, author) {
@@ -1202,6 +1269,13 @@ function editBody(req) {
   if (m && b.ifVersion === undefined) b.ifVersion = Number(m[1]);
   return b;
 }
+// Who is pinning or reordering: the agent, the hub key's author, or on the
+// page the person who picked partner-a or partner-b.
+function arranger(req) {
+  const author = req.body?.author;
+  if (req.who.type === 'human' && !PAYERS.includes(author)) throw bad('author must be partner-a or partner-b');
+  return asWho(req.who, { author }).author;
+}
 const deleter = (req) => asWho(req.who, { author: req.body?.author ?? req.query.author }).author;
 
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'eh-two-eh' }));
@@ -1216,6 +1290,8 @@ app.get('/api/storage', requireApiAuth, send(200, () => hub.storage()));
 app.post('/api/housekeeping', requireApiKey, write(200, (req) => hub.decideCleanup(req.body || {}, req.who)));
 
 app.post('/api/entries', requireApiKey, write(201, (req) => hub.createEntry(asWho(req.who, req.body))));
+app.post('/api/entries/order', requireArrange, write(200, (req) => hub.reorderEntries(req.body?.ids, arranger(req))));
+app.post('/api/entries/:id/pin', requireArrange, write(200, (req) => hub.pinEntry(req.params.id, req.body?.pinned, arranger(req))));
 app.patch('/api/entries/:id', requireApiKey, write(200, (req) => hub.updateEntry(req.params.id, editBody(req))));
 app.delete('/api/entries/:id', requireApiKey, write(200, (req) => hub.deleteEntry(req.params.id, deleter(req))));
 app.post('/api/entries/:id/restore', requireApiKey, write(200, (req) => hub.restoreEntry(req.params.id, deleter(req))));

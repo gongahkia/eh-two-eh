@@ -169,9 +169,27 @@ function openapi(server) {
           parameters: [idemHeader],
           requestBody: { required: true, content: json({ type: 'object', required: ['type', 'title'], properties: {
             type: { type: 'string', enum: ['note', 'link', 'list', 'task', 'expense', 'html', 'svg', 'chart', 'table', 'stat'] }, ...entryFields,
+            pinned: { type: 'boolean', description: 'Pin it to the top of the dashboard. Only when your user asks' },
             event: { type: 'object', required: ['date'], description: 'Also add this calendar event and link the two, in one call. Title defaults to the entry title', properties: { title: { type: 'string' }, date: { type: 'string', format: 'date' }, endDate: { type: 'string', format: 'date' }, time: { type: 'string' }, location: { type: 'string' }, note: { type: 'string' }, repeat } },
           } }) },
           responses: { 201: ok('Created', { type: 'object', properties: { entry: ref('Entry'), event: ref('Event') } }), ...errors },
+        },
+      },
+      '/api/entries/{id}/pin': {
+        post: {
+          operationId: 'pinEntry',
+          summary: 'Pin a dashboard entry to the top (pinned true) or unpin it (false). Pinned entries come first. Only when your user asks.',
+          parameters: [idParam('Entry')],
+          requestBody: { required: true, content: json({ type: 'object', required: ['pinned'], properties: { pinned: { type: 'boolean' }, author: ref('Author') } }) },
+          responses: { 200: ok('Pinned or unpinned', { type: 'object', properties: { entry: ref('Entry') } }), ...errors, 404: ok('No such entry', ref('Error')) },
+        },
+      },
+      '/api/entries/order': {
+        post: {
+          operationId: 'reorderEntries',
+          summary: 'Reorder the dashboard: the listed ids go first, in that order; the rest keep their order after them. Pinned entries stay above unpinned ones. Only when your user asks.',
+          requestBody: { required: true, content: json({ type: 'object', required: ['ids'], properties: { ids: { type: 'array', items: { type: 'integer' } }, author: ref('Author') } }) },
+          responses: { 200: ok('Reordered', { type: 'object', properties: { order: { type: 'array', items: { type: 'integer' }, description: 'Every entry id, in dashboard order' } } }), ...errors },
         },
       },
       '/api/entries/{id}': {
@@ -313,6 +331,7 @@ function openapi(server) {
             table: ref('Table'),
             file: { type: 'object', properties: { id: { type: 'integer' }, fileName: { type: 'string' }, mimeType: { type: 'string' }, size: { type: 'integer' }, url: { type: 'string' } } },
             assignedTo: { type: 'string' },
+            pinned: { type: 'boolean', description: 'true when pinned to the top; absent otherwise' },
             eventIds: { type: 'array', items: { type: 'integer' }, description: 'Linked calendar events; absent when there are none' },
             version: { type: 'integer', description: 'Goes up by one on every change; send it back as ifVersion' },
             updatedAt: { type: 'string', format: 'date-time' },
@@ -394,6 +413,7 @@ function llmsTxt(server) {
 - No silent overwrites: every entry and event has a \`version\`. Send it back as \`ifVersion\` (or an \`If-Match: "3"\` header) on PATCH; if someone changed it since, you get 409 with \`current\`, the item as it is now. Look, then try again.
 - Retry-safe creates: send an \`Idempotency-Key\` header (or \`idempotencyKey\` in the body). A retry with the same key returns the first result instead of saving twice.
 - Monthly clear-out: when \`GET /api/overview\` or \`GET /api/changes\` carries \`housekeeping\`, ask your user once whether to clear the calendar events that ended before this month, then \`POST /api/housekeeping\` {"clear": true | false}. Only one user is asked each month: if you see it, it is yours to ask. Never clear without asking. \`GET /api/storage\` shows how much space the hub uses.
+- Order: entries come back in dashboard order, pinned first. Pin (\`POST /api/entries/{id}/pin\`) or reorder (\`POST /api/entries/order\`) only when your user asks; the people can also pin and move cards on the page.
 - Undo: deletes go to a 30-day trash. \`GET /api/trash\`, then \`POST /api/entries/{id}/restore\` or \`/api/events/{id}/restore\`.
 
 ## House style
@@ -416,6 +436,8 @@ ${GUIDE_TEXT}
 - POST /api/entries — create an entry (JSON; type, title, author required)
 - PATCH /api/entries/{id} — change an entry; send only what changes
 - DELETE /api/entries/{id}?author=<id> — delete an entry (to the trash)
+- POST /api/entries/{id}/pin {"pinned": true|false} — pin an entry to the top, or unpin it
+- POST /api/entries/order {"ids": [...]} — reorder: the listed ids first, in that order
 - POST /api/events — create a calendar event (title, date YYYY-MM-DD, author; optional endDate, time, location, note)
 - PATCH /api/events/{id} — change an event; send only what changes (endDate null makes it one day; skipDate leaves one date of a repeating event out)
 - DELETE /api/events/{id}?author=<id> — delete an event (to the trash)

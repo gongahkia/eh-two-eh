@@ -54,6 +54,13 @@ async function loadAgents() {
 }
 
 // --- dashboard ------------------------------------------------------------
+// Lucide icons (lucide-static 1.94.0, ISC licence), inline like the tab icons.
+const icon = (cls, inner) => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
+const ICONS = {
+  pin: icon('i-pin', '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>'),
+  pinOff: icon('i-pin-off', '<path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/>'),
+  grip: icon('i-grip', '<circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>'),
+};
 // Linked calendar events show as chips under the title; tapping one opens it.
 function eventChips(e) {
   const evs = (e.eventIds || []).map((id) => allEvents.find((x) => x.id === id)).filter(Boolean);
@@ -65,9 +72,12 @@ function eventChips(e) {
 }
 function renderEntry(e) {
   const d = document.createElement('div');
-  d.className = 'entry';
+  d.className = e.pinned ? 'entry pinned' : 'entry';
   d.id = `entry-${e.id}`;
-  let inner = `<h3>${esc(e.title)}</h3>` + eventChips(e);
+  const tools = `<div class="entry-tools">`
+    + `<button type="button" class="pin${e.pinned ? ' on' : ''}" data-pin="${e.id}" aria-pressed="${!!e.pinned}" title="${e.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="${e.pinned ? 'Unpin' : 'Pin to the top'}">${ICONS.pin}${ICONS.pinOff}</button>`
+    + `<button type="button" class="grip" data-grip="${e.id}" title="Drag to reorder (or use the arrow keys)" aria-label="Reorder: drag, or press the up and down arrow keys">${ICONS.grip}</button></div>`;
+  let inner = `<div class="entry-head"><h3>${esc(e.title)}</h3>${tools}</div>` + eventChips(e);
   if (e.assignedTo && !(e.type === 'task' && e.done)) inner += `<div class="for-tag">For ${esc(nameOf(whoIs(e.assignedTo).person))}</div>`;
   switch (e.type) {
     case 'note':
@@ -257,9 +267,11 @@ async function loadTextPreview(el, size) {
 }
 
 let entriesById = new Map();
+let dashEntries = []; // the cards in page order, for pin and move
 async function loadDashboard() {
   const [{ entries, expenseSummary }] = await Promise.all([api('/api/dashboard'), calendarReady.catch(() => {})]);
   entriesById = new Map(entries.map((e) => [e.id, e]));
+  dashEntries = entries.slice();
   const sumEl = $('#expense-summary');
   if (expenseSummary && expenseSummary.length) {
     sumEl.innerHTML = '<div class="expense-summary">' + expenseSummary.map((s) => {
@@ -274,6 +286,118 @@ async function loadDashboard() {
   if (!entries.length) { el.innerHTML = '<div class="empty">Nothing here yet.</div>'; return; }
   entries.forEach((e) => el.appendChild(renderEntry(e)));
 }
+
+// --- pin and reorder ----------------------------------------------------------
+// The only writes the page makes. Who did it is asked once per device, so
+// Activity can name them. Moves are saved together after a short pause.
+const WHO_KEY = 'eh-two-eh-me';
+function whoAmI() {
+  const saved = localStorage.getItem(WHO_KEY);
+  if (saved === 'partner-a' || saved === 'partner-b') return Promise.resolve(saved);
+  const dlg = $('#who-sheet');
+  dlg.returnValue = '';
+  dlg.showModal();
+  return new Promise((resolve) => dlg.addEventListener('close', () => {
+    const v = dlg.returnValue;
+    if (v === 'partner-a' || v === 'partner-b') { localStorage.setItem(WHO_KEY, v); resolve(v); } else resolve(null);
+  }, { once: true }));
+}
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${path} -> ${r.status}`);
+  return r.json();
+}
+function toast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.setAttribute('role', 'status');
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3000);
+}
+let saveTimer = null;
+let saving = Promise.resolve();
+function flushOrder() {
+  if (!saveTimer) return saving;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const ids = dashEntries.map((e) => e.id);
+  saving = whoAmI().then((author) => {
+    if (!author) return loadDashboard(); // cancelled: put the cards back
+    return post('/api/entries/order', { ids, author }).then(() => loadActivity().catch(() => {}));
+  }).catch(() => { toast('Could not save the new order.'); return loadDashboard().catch(() => {}); });
+  return saving;
+}
+// A card moves only within its group: pinned among pinned, the rest among the rest.
+// Arrow keys on the grip move it one place (the keyboard way to reorder).
+function moveEntry(id, dir) {
+  const i = dashEntries.findIndex((x) => x.id === id);
+  const j = dir === 'up' ? i - 1 : i + 1;
+  const a = dashEntries[i], b = dashEntries[j];
+  if (!a || !b || !!a.pinned !== !!b.pinned) return;
+  [dashEntries[i], dashEntries[j]] = [b, a];
+  const ca = document.getElementById(`entry-${a.id}`), cb = document.getElementById(`entry-${b.id}`);
+  if (dir === 'up') cb.before(ca); else cb.after(ca);
+  ca.querySelector('[data-grip]').focus();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushOrder, 800);
+}
+// Drag the grip (mouse or touch): the card follows the pointer among its group.
+let drag = null;
+$('#entries').addEventListener('pointerdown', (ev) => {
+  const g = ev.target.closest('[data-grip]');
+  if (!g || ev.button > 0) return;
+  const e = dashEntries.find((x) => x.id === Number(g.dataset.grip));
+  if (!e) return;
+  ev.preventDefault();
+  g.setPointerCapture(ev.pointerId);
+  drag = { card: g.closest('.entry'), pinned: !!e.pinned, before: dashEntries.map((x) => x.id).join() };
+  drag.card.classList.add('dragging');
+});
+$('#entries').addEventListener('pointermove', (ev) => {
+  if (!drag) return;
+  const y = ev.clientY;
+  if (y < 60) window.scrollBy(0, -12); else if (y > innerHeight - 60) window.scrollBy(0, 12);
+  const peers = [...$('#entries').children].filter((c) => c !== drag.card && c.classList.contains('pinned') === drag.pinned);
+  const next = peers.find((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  if (next) { if (drag.card.nextElementSibling !== next) next.before(drag.card); }
+  else { const last = peers[peers.length - 1]; if (last && last.nextElementSibling !== drag.card) last.after(drag.card); }
+});
+function endDrag() {
+  if (!drag) return;
+  drag.card.classList.remove('dragging');
+  const byId = new Map(dashEntries.map((x) => [x.id, x]));
+  dashEntries = [...$('#entries').children].map((c) => byId.get(Number(c.id.slice('entry-'.length)))).filter(Boolean);
+  const changed = dashEntries.map((x) => x.id).join() !== drag.before;
+  drag = null;
+  if (changed) { clearTimeout(saveTimer); saveTimer = setTimeout(flushOrder, 0); }
+}
+$('#entries').addEventListener('pointerup', endDrag);
+$('#entries').addEventListener('pointercancel', endDrag);
+$('#entries').addEventListener('keydown', (ev) => {
+  const g = ev.target.closest('[data-grip]');
+  if (!g || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
+  ev.preventDefault();
+  moveEntry(Number(g.dataset.grip), ev.key === 'ArrowUp' ? 'up' : 'down');
+});
+async function togglePin(id) {
+  const e = dashEntries.find((x) => x.id === id);
+  if (!e) return;
+  await flushOrder();
+  const author = await whoAmI();
+  if (!author) return;
+  try {
+    await post(`/api/entries/${id}/pin`, { pinned: !e.pinned, author });
+  } catch { toast(e.pinned ? 'Could not unpin that.' : 'Could not pin that.'); }
+  await loadDashboard().catch(() => {});
+  document.querySelector(`#entry-${id} [data-pin]`)?.focus();
+  loadActivity().catch(() => {});
+}
+$('#entries').addEventListener('click', (ev) => {
+  const pin = ev.target.closest('[data-pin]');
+  if (pin) togglePin(Number(pin.dataset.pin));
+});
+$('#who-sheet').addEventListener('click', (e) => { if (e.target.id === 'who-sheet') e.target.close(); });
 
 // --- calendar -------------------------------------------------------------
 let calCursor = new Date();
